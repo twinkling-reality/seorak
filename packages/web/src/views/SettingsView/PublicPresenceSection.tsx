@@ -1,18 +1,10 @@
-import {
-  useEffect,
-  useMemo,
-  useState,
-  type ChangeEvent,
-} from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   OwnerPublicationActivitySelection,
   OwnerPublicationManifest,
   OwnerPublicationProjectSelection,
   OwnerPublicationTokenUsageSelection,
-  PublicationActivityRangeDays,
-  PublicationEvidenceRangeDays,
   PublicationSurface,
-  PublicationTokenUsageRangeDays,
   PublicActivityField,
   PublicProfileField,
   PublicProfileValues,
@@ -29,19 +21,10 @@ import {
   type PublicPresenceProjectOption,
 } from '../../lib/publicationApi.js';
 import {
-  profileTokenUsageSvgUrl,
-  projectTokenUsageSvgUrl,
-  publicDirectoryOrigin,
-  tokenUsageHtmlSnippet,
-  tokenUsageReadmeSnippet,
-} from '../../lib/publicDirectoryOrigin.js';
-import {
   ACTIVITY_FIELDS,
   EVIDENCE_FIELDS,
-  EVIDENCE_LABELS,
   SURFACES,
   SURFACE_COPY,
-  TOKEN_USAGE_FIELD_LABELS,
   TOKEN_USAGE_FIELDS,
   activityGrants,
   commandId,
@@ -57,9 +40,10 @@ import {
   projectGrant,
   publicPresenceStatusMessage,
   selectedProject,
-  slugFor,
   validateDraft,
 } from './publicPresenceDraft.js';
+import PublicPresenceActivityAndTokens from './PublicPresenceActivityAndTokens.js';
+import PublicPresenceProjectsPanel from './PublicPresenceProjectsPanel.js';
 import styles from './PublicPresenceSection.module.css';
 
 export { publicPresenceStatusMessage } from './publicPresenceDraft.js';
@@ -618,10 +602,6 @@ export default function PublicPresenceSection({
   const statusState = document.status.state;
   const contactAvailable = Boolean(draft.profile.contactUrl);
   const appliedPublicly = document.status.appliedVersion > 0 && statusState !== 'revoked';
-  const directoryOrigin = publicDirectoryOrigin();
-  const profileEmbedUrl = draft.tokenUsage?.grants.web.enabled
-    ? profileTokenUsageSvgUrl(draft.profileSlug, { days: draft.tokenUsage.rangeDays })
-    : null;
   return (
     <section className={styles.section} aria-labelledby="public-presence-title">
       <div className={styles.heading}>
@@ -792,605 +772,38 @@ export default function PublicPresenceSection({
         </div>
       </fieldset>
 
-      <fieldset className={styles.card}>
-        <legend>Activity calendar</legend>
-        <label className={styles.choice}>
-          <input
-            name="activity-enabled"
-            type="checkbox"
-            checked={draft.activity !== null}
-            onChange={(event) => toggleActivity(event.target.checked)}
-          />
-          <span>
-            <strong>Publish frozen activity</strong>
-            <small>Distinct active sessions only, never tokens, cost, or output volume.</small>
-          </span>
-        </label>
-        {draft.activity ? (
-          <div className={styles.subpanel}>
-            <div className={styles.gridTwo}>
-              <label>
-                <span>Timezone</span>
-                <input
-                  name="activity-timezone"
-                  value={draft.activity.timeZone}
-                  onChange={(event) => updateActivity({ timeZone: event.target.value })}
-                />
-              </label>
-              <label>
-                <span>Calendar window</span>
-                <select
-                  name="activity-range"
-                  value={draft.activity.rangeDays}
-                  onChange={(event: ChangeEvent<HTMLSelectElement>) => updateActivity({
-                    rangeDays: Number(event.target.value) as PublicationActivityRangeDays,
-                  })}
-                >
-                  <option value={30}>30 days</option>
-                  <option value={90}>90 days</option>
-                  <option value={365}>365 days</option>
-                </select>
-              </label>
-              <label>
-                <span>Incomplete coverage</span>
-                <select
-                  name="activity-unavailable"
-                  value={draft.activity.unavailable}
-                  onChange={(event) => updateActivity({
-                    unavailable: event.target.value as OwnerPublicationActivitySelection['unavailable'],
-                  })}
-                >
-                  <option value="publish-unavailable">Show it as unavailable</option>
-                  <option value="refuse">Stop publication</option>
-                </select>
-              </label>
-            </div>
-            <div className={styles.choiceList}>
-              {(['web', 'api', 'mcp'] as const).map((surface) => {
-                const grant = draft.activity!.grants[surface];
-                return (
-                  <div className={styles.subpanel} key={surface}>
-                    <label className={styles.choice}>
-                      <input
-                        type="checkbox"
-                        checked={grant.enabled}
-                        disabled={!draft.grants[surface].enabled}
-                        onChange={(event) => setActivitySurface(surface, event.target.checked)}
-                      />
-                      <span><strong>{SURFACE_COPY[surface].label}</strong></span>
-                    </label>
-                    {grant.enabled ? (
-                      <div className={styles.inlineChoices}>
-                        {ACTIVITY_FIELDS.map((field) => (
-                          <label key={field}>
-                            <input
-                              type="checkbox"
-                              checked={grant.fields.includes(field)}
-                              onChange={(event) => setActivityField(
-                                surface,
-                                field,
-                                event.target.checked,
-                              )}
-                            />
-                            {field === 'calendar' ? 'Calendar' : 'Current streak'}
-                          </label>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-      </fieldset>
+      <PublicPresenceActivityAndTokens
+        draft={draft}
+        appliedPublicly={appliedPublicly}
+        onToggleActivity={toggleActivity}
+        onUpdateActivity={updateActivity}
+        onSetActivitySurface={setActivitySurface}
+        onSetActivityField={setActivityField}
+        onToggleTokenUsage={toggleTokenUsage}
+        onUpdateTokenUsage={updateTokenUsage}
+        onSetTokenUsageSurface={setTokenUsageSurface}
+        onSetTokenUsageField={setTokenUsageField}
+        onCopyText={copyText}
+      />
 
-      <fieldset className={styles.card}>
-        <legend>Token usage</legend>
-        <label className={styles.choice}>
-          <input
-            name="token-usage-enabled"
-            type="checkbox"
-            checked={draft.tokenUsage !== null}
-            onChange={(event) => toggleTokenUsage(event.target.checked)}
-          />
-          <span>
-            <strong>Publish token usage</strong>
-            <small>
-              Frozen input and output tokens for a chosen window. Portable for README embeds.
-              Never a productivity score.
-            </small>
-          </span>
-        </label>
-        {draft.tokenUsage ? (
-          <div className={styles.subpanel}>
-            <div className={styles.gridTwo}>
-              <label>
-                <span>Usage window</span>
-                <select
-                  name="token-usage-range"
-                  value={draft.tokenUsage.rangeDays}
-                  onChange={(event: ChangeEvent<HTMLSelectElement>) => updateTokenUsage({
-                    rangeDays: Number(event.target.value) as PublicationTokenUsageRangeDays,
-                  })}
-                >
-                  <option value={30}>30 days</option>
-                  <option value={90}>90 days</option>
-                </select>
-              </label>
-              <label>
-                <span>Incomplete coverage</span>
-                <select
-                  name="token-usage-unavailable"
-                  value={draft.tokenUsage.unavailable}
-                  onChange={(event) => updateTokenUsage({
-                    unavailable: event.target.value as OwnerPublicationTokenUsageSelection['unavailable'],
-                  })}
-                >
-                  <option value="publish-unavailable">Show it as unavailable</option>
-                  <option value="refuse">Stop publication</option>
-                </select>
-              </label>
-            </div>
-            <div className={styles.choiceList}>
-              {(['web', 'api', 'mcp'] as const).map((surface) => {
-                const grant = draft.tokenUsage!.grants[surface];
-                return (
-                  <div className={styles.subpanel} key={surface}>
-                    <label className={styles.choice}>
-                      <input
-                        type="checkbox"
-                        checked={grant.enabled}
-                        disabled={!draft.grants[surface].enabled}
-                        onChange={(event) => setTokenUsageSurface(surface, event.target.checked)}
-                      />
-                      <span><strong>{SURFACE_COPY[surface].label}</strong></span>
-                    </label>
-                    {grant.enabled ? (
-                      <div className={styles.inlineChoices}>
-                        {TOKEN_USAGE_FIELDS.map((field) => (
-                          <label key={field}>
-                            <input
-                              type="checkbox"
-                              checked={grant.fields.includes(field)}
-                              onChange={(event) => setTokenUsageField(
-                                surface,
-                                field,
-                                event.target.checked,
-                              )}
-                            />
-                            {TOKEN_USAGE_FIELD_LABELS[field]}
-                          </label>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-            {appliedPublicly && profileEmbedUrl ? (
-              <div className={styles.embedPanel}>
-                <p className={styles.help}>
-                  Profile embed URL after the applied public version.
-                </p>
-                <code className={styles.embedUrl}>{profileEmbedUrl}</code>
-                <div className={styles.embedActions}>
-                  <OutlineActionButton
-                    size="sm"
-                    onClick={() => void copyText('README snippet', tokenUsageReadmeSnippet(profileEmbedUrl))}
-                  >
-                    Copy README snippet
-                  </OutlineActionButton>
-                  <OutlineActionButton
-                    size="sm"
-                    onClick={() => void copyText('HTML snippet', tokenUsageHtmlSnippet(profileEmbedUrl))}
-                  >
-                    Copy HTML
-                  </OutlineActionButton>
-                </div>
-                <img
-                  className={styles.embedPreview}
-                  src={profileEmbedUrl}
-                  alt="Seorak token usage"
-                />
-              </div>
-            ) : draft.tokenUsage.grants.web.enabled ? (
-              <p className={styles.help}>
-                {directoryOrigin
-                  ? 'Preview and embed URLs appear after this version is publicly applied.'
-                  : 'Preview and embed URLs need a configured public directory origin after publish.'}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-      </fieldset>
-
-      <fieldset className={styles.card}>
-        <legend>Projects and evidence</legend>
-        <p className={styles.help}>
-          Internal project IDs stay private. Visitors see only the public slug and fields below.
-        </p>
-        {document.availableProjects.length === 0 ? (
-          <p className={styles.empty}>No captured projects are available to select.</p>
-        ) : (
-          <div className={styles.choiceList}>
-            {document.availableProjects.map((option) => {
-              const checked = draft.projects.some((project) =>
-                project.sourceProjectId === option.sourceProjectId
-              );
-              return (
-                <label className={styles.choice} key={option.sourceProjectId}>
-                  <input
-                    name={`project-${slugFor(option.label)}`}
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(event) => toggleProject(option, event.target.checked)}
-                  />
-                  <span><strong>{option.label}</strong></span>
-                </label>
-              );
-            })}
-          </div>
-        )}
-        <div className={styles.projectList}>
-          {draft.projects.map((selection) => (
-            <fieldset className={styles.projectCard} key={selection.sourceProjectId}>
-              <legend>{projectLabels.get(selection.sourceProjectId) ?? 'Selected project'}</legend>
-              <div className={styles.gridTwo}>
-                <label>
-                  <span>Public project slug</span>
-                  <input
-                    name={`project-slug-${slugFor(projectLabels.get(selection.sourceProjectId) ?? 'selected')}`}
-                    value={selection.projectSlug}
-                    onChange={(event) => updateProject(
-                      selection.sourceProjectId,
-                      (current) => ({ ...current, projectSlug: event.target.value.toLowerCase() }),
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Public name</span>
-                  <input
-                    value={selection.project.name ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'name',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label className={styles.spanTwo}>
-                  <span>Public summary</span>
-                  <textarea
-                    value={selection.project.summary ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'summary',
-                      event.target.value,
-                    )}
-                    rows={3}
-                  />
-                </label>
-                <label>
-                  <span>Role</span>
-                  <input
-                    value={selection.project.role ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'role',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Technologies (comma separated)</span>
-                  <input
-                    value={selection.project.technologies?.join(', ') ?? ''}
-                    onChange={(event) => updateProjectTechnologies(
-                      selection.sourceProjectId,
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Started</span>
-                  <input
-                    type="date"
-                    value={selection.project.startedOn ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'startedOn',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Ended</span>
-                  <input
-                    type="date"
-                    value={selection.project.endedOn ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'endedOn',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Project URL</span>
-                  <input
-                    type="url"
-                    value={selection.project.projectUrl ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'projectUrl',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Source URL</span>
-                  <input
-                    type="url"
-                    value={selection.project.sourceUrl ?? ''}
-                    onChange={(event) => updateProjectValue(
-                      selection.sourceProjectId,
-                      'sourceUrl',
-                      event.target.value,
-                    )}
-                  />
-                </label>
-                <label>
-                  <span>Evidence window</span>
-                  <select
-                    value={selection.evidence.rangeDays}
-                    onChange={(event) => updateProject(
-                      selection.sourceProjectId,
-                      (current) => ({
-                        ...current,
-                        evidence: {
-                          ...current.evidence,
-                          rangeDays: Number(event.target.value) as PublicationEvidenceRangeDays,
-                        },
-                      }),
-                    )}
-                  >
-                    <option value={7}>7 days</option>
-                    <option value={30}>30 days</option>
-                    <option value={90}>90 days</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Unavailable evidence</span>
-                  <select
-                    value={selection.evidence.unavailable}
-                    onChange={(event) => updateProject(
-                      selection.sourceProjectId,
-                      (current) => ({
-                        ...current,
-                        evidence: {
-                          ...current.evidence,
-                          unavailable: event.target.value as typeof current.evidence.unavailable,
-                        },
-                      }),
-                    )}
-                  >
-                    <option value="publish-unavailable">Show it as unavailable</option>
-                    <option value="refuse">Stop publication</option>
-                  </select>
-                </label>
-              </div>
-              <div className={styles.choiceList}>
-                {SURFACES.map((surface) => {
-                  const grant = selection.grants[surface];
-                  return (
-                    <div className={styles.subpanel} key={surface}>
-                      <label className={styles.choice}>
-                        <input
-                          type="checkbox"
-                          checked={grant.enabled}
-                          disabled={!draft.grants[surface].enabled}
-                          onChange={(event) => setProjectSurface(
-                            selection,
-                            surface,
-                            event.target.checked,
-                          )}
-                        />
-                        <span><strong>{SURFACE_COPY[surface].label}</strong></span>
-                      </label>
-                      {grant.enabled ? (
-                        <>
-                          <div className={styles.inlineChoices} aria-label={`${surface} project fields`}>
-                            {presentProjectFields(selection.project).map((field) => (
-                              <label key={field}>
-                                <input
-                                  type="checkbox"
-                                  checked={grant.fields.includes(field)}
-                                  onChange={(event) => setProjectField(
-                                    selection,
-                                    surface,
-                                    field,
-                                    event.target.checked,
-                                  )}
-                                />
-                                {field}
-                              </label>
-                            ))}
-                          </div>
-                          <div className={styles.evidenceChoices} aria-label={`${surface} project evidence`}>
-                            {EVIDENCE_FIELDS.map((field) => (
-                              <label key={field}>
-                                <input
-                                  type="checkbox"
-                                  checked={grant.evidence.includes(field)}
-                                  onChange={(event) => setProjectEvidence(
-                                    selection,
-                                    surface,
-                                    field,
-                                    event.target.checked,
-                                  )}
-                                />
-                                {EVIDENCE_LABELS[field]}
-                              </label>
-                            ))}
-                          </div>
-                        </>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className={styles.subpanel}>
-                <label className={styles.choice}>
-                  <input
-                    name={`project-token-usage-${slugFor(projectLabels.get(selection.sourceProjectId) ?? 'selected')}`}
-                    type="checkbox"
-                    checked={selection.tokenUsage !== null}
-                    onChange={(event) => toggleProjectTokenUsage(
-                      selection.sourceProjectId,
-                      event.target.checked,
-                    )}
-                  />
-                  <span>
-                    <strong>Publish this project&apos;s token usage</strong>
-                    <small>
-                      Uses its own window. Search stays off. Enable web for README embeds.
-                    </small>
-                  </span>
-                </label>
-                {selection.tokenUsage ? (
-                  <>
-                    <div className={styles.gridTwo}>
-                      <label>
-                        <span>Usage window</span>
-                        <select
-                          name={`project-token-usage-range-${slugFor(selection.projectSlug)}`}
-                          value={selection.tokenUsage.rangeDays}
-                          onChange={(event: ChangeEvent<HTMLSelectElement>) =>
-                            updateProjectTokenUsage(selection.sourceProjectId, {
-                              rangeDays: Number(event.target.value) as PublicationTokenUsageRangeDays,
-                            })
-                          }
-                        >
-                          <option value={30}>30 days</option>
-                          <option value={90}>90 days</option>
-                        </select>
-                      </label>
-                      <label>
-                        <span>Incomplete coverage</span>
-                        <select
-                          value={selection.tokenUsage.unavailable}
-                          onChange={(event) => updateProjectTokenUsage(
-                            selection.sourceProjectId,
-                            {
-                              unavailable: event.target.value as
-                                OwnerPublicationTokenUsageSelection['unavailable'],
-                            },
-                          )}
-                        >
-                          <option value="publish-unavailable">Show it as unavailable</option>
-                          <option value="refuse">Stop publication</option>
-                        </select>
-                      </label>
-                    </div>
-                    <div className={styles.choiceList}>
-                      {(['web', 'api', 'mcp'] as const).map((surface) => {
-                        const grant = selection.tokenUsage!.grants[surface];
-                        return (
-                          <div className={styles.subpanel} key={surface}>
-                            <label className={styles.choice}>
-                              <input
-                                type="checkbox"
-                                checked={grant.enabled}
-                                disabled={!draft.grants[surface].enabled}
-                                onChange={(event) => setProjectTokenUsageSurface(
-                                  selection.sourceProjectId,
-                                  surface,
-                                  event.target.checked,
-                                )}
-                              />
-                              <span><strong>{SURFACE_COPY[surface].label}</strong></span>
-                            </label>
-                            {grant.enabled ? (
-                              <div className={styles.inlineChoices}>
-                                {TOKEN_USAGE_FIELDS.map((field) => (
-                                  <label key={field}>
-                                    <input
-                                      type="checkbox"
-                                      checked={grant.fields.includes(field)}
-                                      onChange={(event) => setProjectTokenUsageField(
-                                        selection.sourceProjectId,
-                                        surface,
-                                        field,
-                                        event.target.checked,
-                                      )}
-                                    />
-                                    {TOKEN_USAGE_FIELD_LABELS[field]}
-                                  </label>
-                                ))}
-                              </div>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {(() => {
-                      const projectEmbedUrl = selection.tokenUsage.grants.web.enabled
-                        ? projectTokenUsageSvgUrl(
-                          draft.profileSlug,
-                          selection.projectSlug,
-                          { days: selection.tokenUsage.rangeDays },
-                        )
-                        : null;
-                      if (appliedPublicly && projectEmbedUrl) {
-                        return (
-                          <div className={styles.embedPanel}>
-                            <p className={styles.help}>Project embed URL after the applied public version.</p>
-                            <code className={styles.embedUrl}>{projectEmbedUrl}</code>
-                            <div className={styles.embedActions}>
-                              <OutlineActionButton
-                                size="sm"
-                                onClick={() => void copyText(
-                                  'README snippet',
-                                  tokenUsageReadmeSnippet(projectEmbedUrl),
-                                )}
-                              >
-                                Copy README snippet
-                              </OutlineActionButton>
-                              <OutlineActionButton
-                                size="sm"
-                                onClick={() => void copyText(
-                                  'HTML snippet',
-                                  tokenUsageHtmlSnippet(projectEmbedUrl),
-                                )}
-                              >
-                                Copy HTML
-                              </OutlineActionButton>
-                            </div>
-                            <img
-                              className={styles.embedPreview}
-                              src={projectEmbedUrl}
-                              alt="Seorak token usage"
-                            />
-                          </div>
-                        );
-                      }
-                      if (selection.tokenUsage.grants.web.enabled) {
-                        return (
-                          <p className={styles.help}>
-                            Preview and embed URLs appear after this version is publicly applied.
-                          </p>
-                        );
-                      }
-                      return null;
-                    })()}
-                  </>
-                ) : null}
-              </div>
-            </fieldset>
-          ))}
-        </div>
-      </fieldset>
+      <PublicPresenceProjectsPanel
+        draft={draft}
+        availableProjects={document.availableProjects}
+        projectLabels={projectLabels}
+        appliedPublicly={appliedPublicly}
+        onToggleProject={toggleProject}
+        onUpdateProject={updateProject}
+        onUpdateProjectValue={updateProjectValue}
+        onUpdateProjectTechnologies={updateProjectTechnologies}
+        onSetProjectSurface={setProjectSurface}
+        onSetProjectField={setProjectField}
+        onSetProjectEvidence={setProjectEvidence}
+        onToggleProjectTokenUsage={toggleProjectTokenUsage}
+        onUpdateProjectTokenUsage={updateProjectTokenUsage}
+        onSetProjectTokenUsageSurface={setProjectTokenUsageSurface}
+        onSetProjectTokenUsageField={setProjectTokenUsageField}
+        onCopyText={copyText}
+      />
 
       <div className={styles.actions}>
         <OutlineActionButton

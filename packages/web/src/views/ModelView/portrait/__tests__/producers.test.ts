@@ -277,7 +277,7 @@ describe('habits producer (verification + how sessions end)', () => {
     // session count to divide twelve runs by. The weaker adverb is what an
     // unmeasurable frequency gets.
     expect(textOf(habitsProducer, snap)).toBe(
-      'You often run the tests, then close the chat when you’re done. ',
+      'You often run the tests, then clear the session when you’re done. ',
     );
   });
 
@@ -300,7 +300,7 @@ describe('habits producer (verification + how sessions end)', () => {
       tools: { ...BASE.tools, verification: [{ kind: 'test', runs: 2, passed: 2 }] },
     };
     expect(textOf(habitsProducer, snap)).toBe(
-      'You usually pick a session back up when you’re done. ',
+      'You usually resume a prior run when you’re done. ',
     );
   });
 });

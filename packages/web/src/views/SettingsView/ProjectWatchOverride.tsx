@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import clsx from 'clsx';
+import SegmentedControl from '../../components/SegmentedControl/SegmentedControl.js';
 import {
   SIGNAL_CATALOG,
+  notificationAvailabilityExplanation,
   resolveProjectSignal,
   type InterventionThresholds,
   type NotificationSettings,
+  type NotificationSignalAvailability,
   type SignalId,
 } from '@seorak/types';
 import { thresholdBoundLead, thresholdBoundTail } from './alertSettingsCopy.js';
@@ -34,6 +36,10 @@ interface ThresholdProps {
   thresholdKey: keyof InterventionThresholds;
   thresholdLabel: string;
   unit: string;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  step?: number;
   signalId: SignalId;
   /** What this project uses today when it sets nothing of its own. */
   inherited: number;
@@ -48,6 +54,10 @@ function ProjectThresholdBound({
   thresholdKey,
   thresholdLabel,
   unit,
+  min,
+  max,
+  integer,
+  step,
   signalId,
   inherited,
   override,
@@ -65,14 +75,21 @@ function ProjectThresholdBound({
   function commitDraft(): void {
     const trimmed = draft.trim();
     // Empty is the INHERIT choice, not a rejected number. Anything non-positive
-    // is a rejection and re-seeds, matching the coerce that would drop it anyway.
+    // or outside the catalog bounds is a rejection and re-seeds, matching the
+    // coerce that would drop it anyway.
     if (trimmed === '') {
       setDraft('');
       if (override !== undefined) onCommit(undefined);
       return;
     }
     const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    const valid =
+      Number.isFinite(parsed) &&
+      parsed > 0 &&
+      (min === undefined || parsed >= min) &&
+      (max === undefined || parsed <= max) &&
+      (!integer || Number.isInteger(parsed));
+    if (!valid) {
       setDraft(override === undefined ? '' : String(override));
       return;
     }
@@ -89,8 +106,9 @@ function ProjectThresholdBound({
         <input
           type="number"
           className={styles.settingsBoundInput}
-          min={0}
-          step="any"
+          min={min ?? 0}
+          max={max}
+          step={step ?? (integer ? 1 : 'any')}
           value={draft}
           disabled={disabled}
           placeholder={String(inherited)}
@@ -105,6 +123,17 @@ function ProjectThresholdBound({
       <span className={styles.settingsBoundTail}>
         {thresholdBoundTail(signalId, thresholdKey, unit)}
       </span>
+      {override !== undefined ? (
+        <button
+          type="button"
+          className={styles.projectThresholdReset}
+          disabled={disabled}
+          aria-label={`Reset ${signalLabel} ${thresholdLabel} for this project`}
+          onClick={() => onCommit(undefined)}
+        >
+          Reset
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -114,6 +143,7 @@ interface Props {
   projectLabel: string;
   signalId: SignalId;
   settings: NotificationSettings;
+  watchAvailability?: NotificationSignalAvailability;
   disabled: boolean;
   onEnable: (repoId: string, signalId: SignalId, value: boolean | undefined) => void;
   onThreshold: (
@@ -129,6 +159,7 @@ export default function ProjectWatchOverride({
   projectLabel,
   signalId,
   settings,
+  watchAvailability,
   disabled,
   onEnable,
   onThreshold,
@@ -136,16 +167,20 @@ export default function ProjectWatchOverride({
   const meta = SIGNAL_CATALOG[signalId];
   const resolved = resolveProjectSignal(settings, repoId, signalId);
   const stored = settings.perProject[repoId]?.overrides?.[signalId];
-  const globalEnabled = settings.signals[signalId].enabled;
+  const globalEnabled = settings.signals[signalId]?.enabled ?? meta.defaultEnabled;
+  const availabilityState = watchAvailability?.state ?? 'available';
+  const canFire = availabilityState === 'available';
+  const availabilityCopy = notificationAvailabilityExplanation(signalId, availabilityState);
 
-  const choices: { label: string; value: boolean | undefined }[] = [
-    { label: `Inherit (${globalEnabled ? 'on' : 'off'})`, value: undefined },
-    { label: 'On', value: true },
-    { label: 'Off', value: false },
-  ];
+  const choiceValue: 'inherit' | 'on' | 'off' =
+    stored?.enabled === true ? 'on' : stored?.enabled === false ? 'off' : 'inherit';
 
   return (
-    <div className={styles.projectWatch} data-testid="alerts-project-watch">
+    <div
+      className={styles.projectWatch}
+      data-testid="alerts-project-watch"
+      data-availability={availabilityState}
+    >
       {/* Name plus, when it will not fire, why — in one line, because a row whose
           inputs are absent needs its reason where the eye already is. The phone
           says the same two things the same way. */}
@@ -158,55 +193,56 @@ export default function ProjectWatchOverride({
             : ' (off globally)'}
       </span>
 
-      <div
-        className={styles.projectWatchChoices}
+      <SegmentedControl<'inherit' | 'on' | 'off'>
+        value={choiceValue}
+        onChange={(next) =>
+          onEnable(repoId, signalId, next === 'on' ? true : next === 'off' ? false : undefined)
+        }
         role="radiogroup"
-        aria-label={`${meta.label} for ${projectLabel}`}
-      >
-        {choices.map((choice) => {
-          const active = stored?.enabled === choice.value;
-          return (
-            <button
-              key={choice.label}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              className={clsx(
-                styles.projectWatchChoice,
-                active && styles.projectWatchChoiceOn,
-              )}
-              disabled={disabled}
-              onClick={() => onEnable(repoId, signalId, choice.value)}
-            >
-              {choice.label}
-            </button>
-          );
-        })}
-      </div>
+        size="sm"
+        ariaLabel={`${meta.label} for ${projectLabel}`}
+        options={[
+          {
+            value: 'inherit',
+            label: `Inherit (${globalEnabled ? 'On' : 'Off'})`,
+            disabled: disabled || !canFire,
+          },
+          { value: 'on', label: 'On', disabled: disabled || !canFire },
+          { value: 'off', label: 'Off', disabled: disabled || !canFire },
+        ]}
+      />
+
+      {availabilityCopy ? (
+        <div className={styles.projectWatchNote}>{availabilityCopy}</div>
+      ) : null}
 
       {/* A threshold on a watch that cannot fire here is a dead control, so it is
           not rendered — the same rule the phone applies. The reason is said out
           loud instead, because a row that silently loses its inputs reads as a
           bug. */}
-      {resolved.enabled
+      {canFire && resolved.enabled
         ? meta.thresholds.map((t) => (
-          <ProjectThresholdBound
-            key={t.key}
-            signalId={signalId}
-            signalLabel={meta.label}
-            thresholdKey={t.key}
-            thresholdLabel={t.label}
-            unit={t.unit}
-            inherited={
-              // The value this project uses today with nothing of its own set:
-              // the global stored number when there is one, else the catalog
-              // default. Both surfaces read the same one number.
-              settings.signals[signalId].thresholds?.[t.key] ?? t.default
-            }
-            override={stored?.thresholds?.[t.key]}
-            disabled={disabled}
-            onCommit={(value) => onThreshold(repoId, signalId, t.key, value)}
-          />
+            <ProjectThresholdBound
+              key={t.key}
+              signalId={signalId}
+              signalLabel={meta.label}
+              thresholdKey={t.key}
+              thresholdLabel={t.label}
+              unit={t.unit}
+              min={t.min}
+              max={t.max}
+              integer={t.integer}
+              step={t.step}
+              inherited={
+                // The value this project uses today with nothing of its own set:
+                // the global stored number when there is one, else the catalog
+                // default. Both surfaces read the same one number.
+                settings.signals[signalId]?.thresholds?.[t.key] ?? t.default
+              }
+              override={stored?.thresholds?.[t.key]}
+              disabled={disabled}
+              onCommit={(value) => onThreshold(repoId, signalId, t.key, value)}
+            />
           ))
         : null}
     </div>

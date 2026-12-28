@@ -29,7 +29,6 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const VERIFICATION_SURFACES = [
   'views/OverviewView/ToolsDetailView/panels/ErrorsPanel.tsx',
-  'widgets/bodies/ToolWidgets.tsx',
 ];
 
 const BANNED: { re: RegExp; why: string }[] = [

@@ -162,6 +162,13 @@ test("descriptor surfaces are a closed, unique, non-empty set", () => {
   );
 });
 
+test("a plane may declare the machine footprint surface", () => {
+  assert.ok(DATA_PLANE_SURFACES.includes("footprint" as never));
+  const parsed = parseDataPlaneDescriptor(localDescriptor({ surfaces: ["overview", "footprint"] as never }));
+  assert.ok(parsed);
+  assert.deepEqual(parsed.surfaces, ["overview", "footprint"]);
+});
+
 test("descriptor rejects unknown and missing keys", () => {
   assert.equal(
     parseDataPlaneDescriptor({ ...localDescriptor(), extra: 1 }),
@@ -405,7 +412,7 @@ test("a sync error carries a coarse reason, never provider prose", () => {
       coverage({
         state: "paused",
         managedCopyComplete: false,
-        lastError: { reason: "D1 overloaded", at: NOW, retriable: true },
+        lastError: { reason: "D1 overloaded" as never, at: NOW, retriable: true },
       }),
     ),
     null,

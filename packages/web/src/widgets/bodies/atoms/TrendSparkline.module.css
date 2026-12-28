@@ -1,5 +1,5 @@
-/* Compact line+area chart for the per-day trend widget. Single-series uses
- * --viz-series (validated blue); axis text stays muted ink. */
+/* Smooth spline area+line chart with iridescent gradient stroke, animated
+ * left-to-right clip reveal, and refractive glass hover tooltip. */
 
 .wrap {
   position: relative;
@@ -15,14 +15,34 @@
   touch-action: pan-y;
 }
 
-.scanner {
-  stroke: var(--ink);
+.guideLine {
+  stroke: var(--hairline);
   stroke-width: 1;
-  opacity: 0.3;
+  stroke-dasharray: 3 4;
+}
+
+.baseLine {
+  stroke: var(--border-default);
+  stroke-width: 1;
+}
+
+.revealClip {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: sparkRevealX 300ms var(--motion) both;
+}
+
+.peakGroup {
+  animation: sparkPeakIn 180ms var(--motion) 120ms both;
+}
+
+.scanner {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
   pointer-events: none;
 }
 
-/* Endpoint date anchors + peak value label: recessive mono, muted ink. */
 .axisDate,
 .peakLabel {
   font-family: var(--mono);
@@ -33,28 +53,28 @@
 
 .peakLabel {
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  fill: var(--ink);
 }
 
-/* A thin surface ring lifts the peak dot off the line where they meet. */
 .peakDot {
-  stroke: var(--surface, #fff);
-  stroke-width: 1.5;
+  stroke: var(--page-bg);
+  stroke-width: 1.6;
   paint-order: stroke;
 }
 
 .tooltip {
   position: absolute;
-  top: -4px;
+  top: -2px;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 72px;
-  padding: 6px 8px;
-  background: var(--surface-frost, rgba(255, 255, 255, 0.96));
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
+  min-width: 82px;
+  padding: 6px 10px;
+  border-radius: 10px;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
 }
 
 .tooltipDate {
@@ -68,6 +88,34 @@
 .tooltipValue {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
   font-size: var(--text-sm);
   color: var(--ink);
+}
+
+@keyframes sparkRevealX {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes sparkPeakIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .revealClip,
+  .peakGroup {
+    animation: none !important;
+  }
 }

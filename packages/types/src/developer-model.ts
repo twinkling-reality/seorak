@@ -83,7 +83,7 @@ export interface DeveloperModelOutcomes {
    * A rate a reader cannot check is a claim, not a measurement.
    */
   shipped: number;
-  /** Sessions whose delta could DETERMINE shipping. `shipRate` is null when 0. */
+  /** Sessions whose commits in the window are known. `shipRate` is null when 0. */
   shipDeterminable: number;
 }
 
@@ -140,9 +140,9 @@ export interface LineSurvivalStartHourBucket {
 export interface ShipStartHourBucket {
   /** UTC hour 0-23 of the session start. */
   hour: number;
-  /** Sessions whose delta landed at least one commit. */
+  /** Sessions that landed at least one commit in the window. */
   shipped: number;
-  /** Sessions whose delta could DETERMINE shipping (start HEAD known). */
+  /** Sessions whose commits in the window are known. */
   determinable: number;
 }
 

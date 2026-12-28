@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
@@ -28,6 +29,10 @@ export default defineConfig({
     // than asserting a deadline, so those overrides are gone and this is the one
     // place the headroom is set. The two tests whose own runtime exceeds the
     // headroom this buys still override it, and say why at the call site.
+    // Each file starts git and hook processes of its own, so one file per core is several
+    // processes per core. Measured on 2026-12-27 on an 18-core Mac: 859 s with a file per
+    // core and tests out of time, 969 s with eight.
+    maxWorkers: Math.min(8, availableParallelism()),
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

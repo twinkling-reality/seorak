@@ -9,7 +9,7 @@
 //     replaySessionSchema (honest-empty keyframes:[] when the worker has no
 //     qualifying moments; null while a session is still loading).
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { REPLAY_SESSION_REQUEST_MAX } from '@seorak/types';
 import type { ReplaySession, SessionSummary } from '../lib/apiSchemas.js';
 import { replaySessionSchema, validateResponse } from '../lib/apiSchemas.js';
@@ -30,17 +30,31 @@ interface UseReplaySessionsResult {
   sessions: SessionSummary[];
   isLoading: boolean;
   error: string | null;
+  reload: () => void;
 }
 
-/** The session picker source — the live-session board. */
-export function useReplaySessions(): UseReplaySessionsResult {
+export interface UseReplaySessionsOptions {
+  /** Active lookback window in days; bounds newest-first pagination so large local DBs stay instant. */
+  rangeDays?: number;
+  /** Explicit deep-linked session ids that must be resolved before stopping pagination early. */
+  requiredIds?: readonly string[];
+}
+
+/** The session picker source, bounded to the active range. */
+export function useReplaySessions(
+  options: UseReplaySessionsOptions = {},
+): UseReplaySessionsResult {
   const demo = useDemoScenario();
+  const rangeDays = options.rangeDays ?? 7;
+  const requiredKey = (options.requiredIds ?? []).join('\u001f');
   const [sessions, setSessions] = useState<SessionSummary[]>(() =>
     demo.active ? getDemoData(demo.scenarioId).overview.live : [],
   );
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const reload = useCallback(() => setReloadSeq((n) => n + 1), []);
 
   useEffect(() => {
     if (demo.active) {
@@ -55,11 +69,21 @@ export function useReplaySessions(): UseReplaySessionsResult {
     abortRef.current = controller;
     let cancelled = false;
 
+    const windowDays = Math.max(rangeDays, 7);
+    const sinceMs = Date.now() - windowDays * 86_400_000;
+    const maxPages = windowDays <= 7 ? 5 : windowDays <= 30 ? 8 : 12;
+    const requiredIds = requiredKey ? requiredKey.split('\u001f').filter(Boolean) : undefined;
+
     async function load() {
       setIsLoading(true);
       setError(null);
       try {
-        const rows = await fetchSessions({ signal: controller.signal });
+        const rows = await fetchSessions({
+          signal: controller.signal,
+          sinceMs,
+          maxPages,
+          ...(requiredIds ? { requiredIds } : {}),
+        });
         if (cancelled) return;
         setSessions(rows);
       } catch (err) {
@@ -77,9 +101,9 @@ export function useReplaySessions(): UseReplaySessionsResult {
       cancelled = true;
       controller.abort();
     };
-  }, [demo.active, demo.scenarioId]);
+  }, [demo.active, demo.scenarioId, rangeDays, requiredKey, reloadSeq]);
 
-  return { sessions, isLoading, error };
+  return { sessions, isLoading, error, reload };
 }
 
 interface UseReplayResult {
@@ -103,7 +127,9 @@ export function useReplay(sessionId: string | null): UseReplayResult {
   const [replay, setReplay] = useState<ReplaySession | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const reload = useCallback(() => setReloadSeq((n) => n + 1), []);
 
   useEffect(() => {
     if (!sessionId) {

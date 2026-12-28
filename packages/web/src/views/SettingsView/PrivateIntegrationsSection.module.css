@@ -27,7 +27,7 @@
   margin: 0;
   max-width: 68ch;
   color: var(--soft);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   line-height: 1.55;
 }
 
@@ -50,8 +50,8 @@
 /* The control itself: same height, radius and accent wash as the alert
  * threshold chips, so a select here and a threshold there read as one family. */
 .select {
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--accent) 5%, transparent);

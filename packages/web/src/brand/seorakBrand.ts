@@ -15,6 +15,7 @@ import type { Brand } from './brand.js';
  */
 export const seorakBrand: Brand = {
   name: 'Seorak',
+  tagline: 'The performance layer for agentic development.',
   Mark: SeorakMark,
   owner: '© 2026 Twinkling Reality',
   legal: [

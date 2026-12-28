@@ -20,7 +20,9 @@ import {
   buildLocalSyncCandidate,
   compactSyncActivated,
 } from "../src/local-sync-store.ts";
+import { buildCompactSyncBatch } from "../src/compact-sync/batch.ts";
 import { buildLocalReport, exportLocalHistory } from "../src/local-dashboard.ts";
+import { localSessionRowToSummary } from "../src/local-projection.ts";
 
 const temporary: string[] = [];
 
@@ -53,7 +55,7 @@ function tool(
   eventId: string,
   at = "2026-08-01T12:01:00.000Z",
   errored = false,
-): SessionEvent {
+): Extract<SessionEvent, { kind: "tool.call" }> {
   return {
     kind: "tool.call",
     eventId,
@@ -174,6 +176,91 @@ describe("permanent local history", () => {
     expect(candidate?.hours[0]?.costUsd).toBeNull();
   });
 
+  it("reports no cost for a history whose agent reports neither tokens nor a price", () => {
+    const dir = directory();
+    appendLocalEvent({ ...start(), agent: "cursor" } as SessionEvent, dir);
+    appendLocalEvent(
+      {
+        ...tool("event-unmeasured"),
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      dir,
+    );
+
+    expect(buildLocalReport(dir).totals).toMatchObject({ toolCalls: 1, costUsd: null });
+  });
+
+  // One hundred tokens in and twenty out of a priced model, and of one no list prices.
+  const usage = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const priced = { model: "claude-opus-4-5", ...usage, costUsd: 0 };
+  const unpriced = { model: "future-model-without-published-price", ...usage, costUsd: 0 };
+  const call = (id: string, ...models: (typeof priced)[]): SessionEvent =>
+    ({ ...tool(id), costUsd: 0, models }) as SessionEvent;
+  const snapshot = (eventId: string, ...models: string[]): SessionEvent => {
+    const { sessionId, at } = tool(eventId);
+    return { kind: "session.tokens", eventId, sessionId, at, models: models.map((model) => ({ model, ...usage })) };
+  };
+
+  it.each([
+    ["one call beside a priced one", [call("a", priced), call("b", unpriced)]],
+    ["one model inside a priced call", [call("a", priced, unpriced)]],
+    ["one model of a token snapshot", [snapshot("a", "claude-opus-4-5", unpriced.model)]],
+  ])("counts the priced part and marks it partial: %s", (_name, calls) => {
+    const dir = directory();
+    for (const event of [start(), ...calls]) appendLocalEvent(event, dir);
+    const [session] = listLocalSessions({ directory: dir });
+    expect(session?.costUsd).toBeCloseTo(0.001);
+    expect(session?.costPartial).toBe(true);
+    expect(localSessionRowToSummary(session!, Date.now(), null)).toMatchObject({
+      costUsd: session!.costUsd,
+      partial: { unpricedTokens: 120 },
+    });
+    // The compact wire has no mark for a partial cost, so it says none.
+    const candidate = buildLocalSyncCandidate({
+      directory: dir,
+      nowMs: Date.now() + 60 * 60 * 1000,
+    })!;
+    const batch = buildCompactSyncBatch(candidate, {
+      installationId: "installation-1",
+      sequence: 1,
+      previousBatchSha256: null,
+      directory: dir,
+    });
+    expect(batch.sessions[0]?.costUsd).toBeNull();
+    expect(batch.hours[0]?.costUsd).toBeNull();
+    expect(batch.liveTransitions[0]?.costUsd).toBeNull();
+  });
+
+  it("sends no cost of a session with a call that could not be read", () => {
+    const dir = directory();
+    const { models: _models, ...lost } = call("u0-lost") as SessionEvent & { models?: unknown };
+    const none = { ...lost, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } as SessionEvent;
+    for (const event of [start(), call("u2-a", priced), none]) appendLocalEvent(event, dir);
+    const [session] = listLocalSessions({ directory: dir });
+    expect(session).toMatchObject({ costPartial: true, partial: { unreadCalls: 1 } });
+    expect(session?.costUsd).toBeCloseTo(0.001);
+    const candidate = buildLocalSyncCandidate({ directory: dir, nowMs: Date.now() + 60 * 60 * 1000 })!;
+    const batch = buildCompactSyncBatch(candidate, {
+      installationId: "installation-1",
+      sequence: 1,
+      previousBatchSha256: null,
+      directory: dir,
+    });
+    const { sessions, hours, liveTransitions } = batch;
+    expect([sessions[0], hours[0], liveTransitions[0]].map((row) => row?.costUsd)).toEqual([null, null, null]);
+  });
+
+  it("marks nothing partial when every model that used tokens has a price", () => {
+    const dir = directory();
+    const unused = { ...unpriced, inputTokens: 0, outputTokens: 0 };
+    for (const event of [start(), call("a", priced, unused)]) appendLocalEvent(event, dir);
+    expect(listLocalSessions({ directory: dir })[0]).not.toHaveProperty("costPartial");
+  });
+
   it("keeps shared-price cost across a later schema-zero call", () => {
     const dir = directory();
     appendLocalEvent(start(), dir);
@@ -232,18 +319,18 @@ describe("permanent local history", () => {
     expect(report.totals).toMatchObject({ sessions: 30, toolCalls: 30 });
   });
 
-  it("imports the compatibility JSONL idempotently without truncating it", () => {
+  it("imports the compatibility JSONL idempotently without truncating it", async () => {
     const dir = directory();
     const path = join(dir, "events.jsonl");
     const raw = `${JSON.stringify(start())}\nnot-json\n${JSON.stringify(end())}\n`;
     writeFileSync(path, raw, "utf8");
 
-    expect(importLegacyEventLog(path, dir)).toMatchObject({
+    expect(await importLegacyEventLog(path, dir)).toMatchObject({
       accepted: 2,
       rejected: 1,
       skipped: false,
     });
-    expect(importLegacyEventLog(path, dir)).toMatchObject({ skipped: true });
+    expect(await importLegacyEventLog(path, dir)).toMatchObject({ skipped: true });
     expect(readFileSync(path, "utf8")).toBe(raw);
     expect(localHistoryCounts(dir).events).toBe(2);
   });

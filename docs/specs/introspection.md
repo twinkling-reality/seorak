@@ -112,12 +112,42 @@ an n-floor that the four dayparts they sum to clear comfortably. Both cuts are
 pure joins over rows the build already reads, so the facet costs **zero extra D1
 statements** (`eventlog/conditionalOutcomes.ts`, pinned by the op-budget test).
 
+The days of the overview cannot be shifted on read: a day's bar has no hours left in
+it. `GET /overview?timeZone=<IANA name>` therefore cuts them there, and the answer's
+`dayList` holds each day with the instant it starts at, so that no surface works a day
+out again. An answer without `dayList`, from a request with neither a zone nor whole
+dates or from a version that does not know the parameters, has UTC dates and must be
+labelled so. Hours stay UTC in every answer. The hosted rollups keep calls by the UTC
+hour. Where a zone's midnight is inside one, the worker reads the calls before midnight
+from the event log, in one statement that no other zone runs (`eventlog/midnight.ts`).
+Where the events are deleted, or are more than one answer may hold, that hour stays whole
+on the later day, and `dayList.wholeHoursThrough` names the last such day. The assistant
+takes the same name as `context.timeZone` for "today" and "yesterday".
+
+`GET /overview?period=calendar` covers whole dates instead of the last `days` times 24
+hours: seven days are today and the six dates before. It takes the dates of `timeZone`, or
+of UTC without one. The comparison starts seven dates earlier, lasts as long as this period
+has so far, and never reaches into it. The answer's `period` gives both, from the first
+instant counted; an answer without it, from a version that does not know the parameter,
+covers the hours and must be labelled so. The hosted plane counts whole UTC hours. Where
+midnight is inside one it counts up to 30 minutes from before the first day, and in every
+zone the comparison ends up to 59 minutes sooner; `period` says what was counted. No surface
+asks for it yet: every total changes with it, so all that a person reads have to switch
+together.
+
+Which zone to name is a setting, the family `calendar` of `/settings`: `timeZone` is a name,
+or null to follow the device that asks. `seorak ask` and `seorak chat` go by it. No server
+applies it to a request that names no zone, and no page or command offers it yet: a request
+to `/settings` stores it.
+
 ### Accrual — the change dimension
 
 A snapshot answers *who are you*. Only a prior window answers **who have you
 become**, which is the half of a portrait that carries a why and a when. `accrual`
 is the same adjacent split every other period-over-period leg uses (`PeriodDelta`,
-ADR-WS4/WS5): current `[now-range, now)`, prior `[now-2*range, now-range)`.
+ADR-WS4/WS5): current `[now-range, now)`, prior `[now-2*range, now-range)`. It is
+absent when the prior window is not whole: recording began in it, retention has deleted
+a part of it, or sessions of it have left the hosted projection after 100 days.
 
 It ships **raw distributions, never prior conclusions** — a prior daypart is a
 fact about the reader's clock, so both sides are localized and re-derived through
@@ -234,7 +264,7 @@ gets a producer or it does not ship.
 
 | Snapshot field | Sentence |
 |----------------|----------|
-| `activity.hourlyDistribution` | rhythm (daypart, steadiest weekdays) |
+| `activity.hourlyDistribution` | rhythm (daypart, steadiest weekdays); each session once, in the hour of its first start, also when it goes on the next day. One that began in the period before is not among them |
 | `focus.projectFocus` | focus, silent when the read is repo-scoped |
 | `identity.fileLanguageMix`, `tools.byModel` | stack |
 | `identity.branchWorkTypeMix`, `tools.byTool`, `tools.callStats` | craft (the error rate and its two counts, as citations only) |
@@ -345,7 +375,20 @@ start-row folds did not, so one session resumed four times could clear
 a session started in the prior window that compacted in the current one landed a
 row in BOTH slices. `buildDeveloperModel` now collapses the widened scan to the
 earliest row per session before splitting the windows. Pure in-memory, zero extra
-D1.
+D1. That row says when the session began. Its project is the one of the session's
+newest start, as on the project cards, so a session resumed in another repository
+moves there on both planes.
+
+What it committed does not move: the ship rate and line survival of a project count
+the commits and the checks of that repository, whichever project the session went on
+to. The project cards and the scoreboard follow the same rule, on both planes. A
+session that measured nothing has no hour in any of these cuts.
+
+Focus counts the sessions active in the window, as the project card beside it, and
+not only those that started in it. The window before holds the sessions that started in
+it or had their last report in it. One that went on into this window was worked on in
+both and is in both: without it, the project where the long sessions are would look
+like a new one each week.
 
 ### The conditional cut reads the widened scan
 
@@ -357,9 +400,8 @@ hour map, so every entry outside the overlap hit `hour === undefined` and vanish
 reconciled with the headline above them, and the coverage line reported dayparts
 as "not enough measured work to rate" when their entries had in fact been
 discarded. The hour map is built from the widened rows now, which were already in
-memory, so it still costs no statement; the repo scope moved onto the start rows'
-own payloads for the same reason (`sessionRepo` is reduced from current-window
-states and would re-drop what the widening recovered).
+memory, so it still costs no statement. The repo scope comes from the repository on
+each check and commit, as in the headline.
 
 ---
 

@@ -3,22 +3,36 @@
 Which advisories this repository's dependency graph carries, and what must stay
 true for the answer to keep being none.
 
-Measured 2026-09-10 with `npm audit` at the workspace root, under the npm the
+Measured 2026-12-18 with `npm audit` at the workspace root, under the npm the
 baseline names:
-0 critical, 0 high, 3 moderate, 0 low.
+0 critical, 0 high, 0 moderate, 0 low.
 
-**The answer stopped being none on 2026-09-09, and it stopped for a development
-dependency.** Three entries, one advisory: `vitest` and the two packages it
-carries. Nothing this repository publishes is affected, and the reasoning is in
-[The 2026-09-09 vitest advisory](#the-2026-09-09-vitest-advisory) below.
+**The answer stayed none on 2026-12-18.** The wider monorepo retired `semver`
+`GHSA-rfgr-cjwv-66j6` by matching `open-core/package-lock.json`'s existing
+`semver@6.3.2` and `semver@7.8.6` pins; the public lockfile and zero-advisory
+baseline are unchanged.
 
-That is the whole finding list. An empty baseline WAS the state this document
-recorded from 2026-08-08 to 2026-09-09, and it is the state to return to: no
-accepted advisory, no reachability argument holding one open, and no expiry to
-come back to. The three entries now in it are one development-only advisory with
-a fix available, so the way back is remediation rather than a standing
-acceptance. Every entry below still describes why the graph is small rather than
-why a finding is tolerable.
+**The answer stayed none on 2026-12-16.** Re-measuring the assembled public tree
+against the 2026-12-16 upstream `semver` advisory (`GHSA-rfgr-cjwv-66j6`,
+affecting `>=6.0.0 <6.3.2` and `>=7.0.0 <7.8.6`) still reports
+`0 critical, 0 high, 0 moderate, 0 low` because `open-core/package-lock.json`
+already pins `semver@6.3.2` and `semver@7.8.6`.
+
+**The answer stayed none on 2026-12-01, after returning to none on 2026-11-25.**
+In-range updates to `cross-spawn@7.1.2` and `terser@5.51.4` plus a root
+`"ws": "8.23.1"` override for `jsdom` retired the late-November upstream dev-only
+advisories before any entry entered this baseline, preserving the zero-advisory
+state established on 2026-11-25 when upgrading `vitest` and
+`@vitest/coverage-v8` to `4.1.12`, `@modelcontextprotocol/server` and `client` to
+`2.4.0`, `vite` to `^6.4.6`, and `zod` to `4.6.7` (with a root `zod: "4.6.7"`
+override so `@mobile-surfaces/surface-contracts` shares one fixed copy) retired the
+three entries recorded in
+[The 2026-09-09 vitest advisory](#the-2026-09-09-vitest-advisory) below along with
+the October-November upstream wave.
+
+That is the whole finding list: an empty baseline again, no accepted advisory, no
+reachability argument holding one open, and no expiry to come back to. Every entry
+below describes why the graph is small rather than why a finding is tolerable.
 
 ## The near-empty baseline is the policy, not a note about today
 
@@ -165,7 +179,8 @@ npm audit --omit=dev --workspace @seorak/dashboard  0
 The acceptance ends when `vitest` publishes a fixed release that fits the pinned
 line, which the standing remediate-over-accept rule prefers to keeping this entry.
 A fix is reported available, so this entry is a record of the measured graph
-rather than a decision to keep it.
+rather than a decision to keep it. **Retired 2026-11-25** by upgrading `vitest`
+and `@vitest/coverage-v8` to `4.1.12`.
 
 ## The 2026-09-10 derivation pin
 

@@ -101,7 +101,7 @@
 .accent .icon,
 .accent .label {
   background: var(--split-squircle-accent, var(--ink));
-  color: var(--on-accent);
+  color: var(--split-squircle-on-accent, var(--page-bg));
 }
 
 .accent:hover:not(:disabled) .icon,

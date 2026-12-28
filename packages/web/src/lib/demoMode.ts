@@ -15,7 +15,7 @@
 // - The switcher is visible wherever demo is allowed so local/staging work can
 //   exercise scenarios; hidden in production.
 
-import { DEFAULT_SCENARIO, isDemoScenarioId, type DemoScenarioId } from './demo/index.js';
+import { DEFAULT_SCENARIO, isDemoScenarioId, type DemoScenarioId } from './demo/meta.js';
 import { isDevBuild, isDemoFlagEnabled } from './buildEnv.js';
 
 const DEMO_PARAM = 'demo';

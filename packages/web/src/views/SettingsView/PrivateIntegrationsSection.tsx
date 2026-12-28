@@ -6,6 +6,7 @@ import {
   type IntegrationCredentialSummary,
   type IntegrationProjectOption,
   type IntegrationScope,
+  type LocalIntegrationScope,
 } from '@seorak/types';
 import type { DataPlaneOperator } from '@seorak/types/data-plane';
 import { DetailSection } from '../../components/DetailView/index.js';
@@ -15,15 +16,44 @@ import {
   integrationApi,
   privateApiAudience,
   privateMcpAudience,
+  type ListedIntegrationCredential,
 } from '../../lib/integrationApi.js';
 import { isDemoActive } from '../../lib/demoMode.js';
 import styles from './PrivateIntegrationsSection.module.css';
 
-const SCOPE_LABELS: Record<IntegrationScope, string> = {
+/** Every scope a listed credential can hold. The create form offers only the
+ *  shared ones; the local-only reads are issued by the collector's own setup. */
+const SCOPE_LABELS: Record<LocalIntegrationScope, string> = {
   'period:read': 'Period summaries',
   'sessions:read': 'Sessions and outcomes',
   'replay:read': 'Replay lenses',
+  'limits:read': 'Provider usage limits',
+  'live:read': 'Live sessions',
+  'repos:read': 'Repository names',
+  'footprint:read': 'Machine footprint',
+  'resources:read': 'Resource list',
 };
+
+/** Provider limits, live sessions, and repository names each reach one HTTP read and no MCP tool. */
+const HTTP_ONLY_SCOPES: readonly IntegrationScope[] = ['limits:read', 'live:read', 'repos:read'];
+
+const LIMITS_RESTRICTION_COPY =
+  'Provider usage limits cover your whole provider account, so they cannot be limited to a project or dates. Create them as a separate credential.';
+
+const LIMITS_DISCLOSURE_COPY =
+  'Provider usage limits are account-wide. Each reading carries the time your agent last reported it, which shows roughly when you last used that agent, as often as the holder asks.';
+
+const REPOS_DISCLOSURE_COPY =
+  'Repository names show the GitHub owner/name of each project you opted in to share under Capture. Turning that off withholds every name at once.';
+
+const LIVE_DISCLOSURE_COPY =
+  'Live sessions show which of your sessions are running, waiting on you, or recently ended, when each last reported, and when you last prompted it. That shows roughly when you are working, as often as the holder asks.';
+
+function scopesFor(target: CredentialTarget): readonly IntegrationScope[] {
+  return target === 'mcp'
+    ? INTEGRATION_SCOPES.filter((scope) => !HTTP_ONLY_SCOPES.includes(scope))
+    : INTEGRATION_SCOPES;
+}
 
 type CredentialTarget = 'api' | 'mcp';
 
@@ -52,7 +82,7 @@ export default function PrivateIntegrationsSection({
 }) {
   const staticMcpAvailable = operator === 'local-machine' || operator === 'self-hosted';
   const [target, setTarget] = useState<CredentialTarget>('api');
-  const [credentials, setCredentials] = useState<readonly IntegrationCredentialSummary[]>([]);
+  const [credentials, setCredentials] = useState<readonly ListedIntegrationCredential[]>([]);
   const [selected, setSelected] = useState<IntegrationScope[]>(['period:read']);
   const [projects, setProjects] = useState<readonly IntegrationProjectOption[]>([]);
   const [projectRef, setProjectRef] = useState('');
@@ -96,6 +126,10 @@ export default function PrivateIntegrationsSection({
     const incompleteDateRange = (dateFrom === '') !== (dateThrough === '');
     if (pending || selected.length === 0 || incompleteDateRange ||
         (dateFrom !== '' && dateFrom > dateThrough)) return;
+    if (selected.includes('limits:read') && (projectRef !== '' || dateFrom !== '')) {
+      setError(LIMITS_RESTRICTION_COPY);
+      return;
+    }
     setPending(true);
     setError(null);
     setIssued(null);
@@ -105,7 +139,7 @@ export default function PrivateIntegrationsSection({
         audience: target === 'mcp'
           ? privateMcpAudience(operator as 'local-machine' | 'self-hosted')
           : privateApiAudience(operator),
-        scopes: INTEGRATION_SCOPES.filter((scope) => selected.includes(scope)),
+        scopes: scopesFor(target).filter((scope) => selected.includes(scope)),
         expiresAt: new Date(Date.now() + lifetimeDays * 24 * 60 * 60 * 1_000).toISOString(),
         ...(projectRef === '' && dateFrom === ''
           ? {}
@@ -176,7 +210,7 @@ export default function PrivateIntegrationsSection({
     }
   }
 
-  function credentialTarget(credential: IntegrationCredentialSummary): CredentialTarget {
+  function credentialTarget(credential: Pick<IntegrationCredentialSummary, 'audience'>): CredentialTarget {
     return credential.audience.endsWith('/mcp/private') ? 'mcp' : 'api';
   }
 
@@ -184,7 +218,7 @@ export default function PrivateIntegrationsSection({
   // third word carried no meaning the first two did not: the panel issues
   // credentials, which IS access.
   return (
-    <DetailSection label="Private integrations" className={className}>
+    <DetailSection label="Private Integrations" className={className}>
       <div className={styles.section}>
         <p className={styles.copy}>
           Create a separate, expiring read-only credential for scripts or an MCP client.
@@ -198,12 +232,15 @@ export default function PrivateIntegrationsSection({
             <div className={styles.form}>
               {staticMcpAvailable ? (
                 <label>
-                  Credential target{' '}
+                  Credential Target{' '}
                   <select
                     className={styles.select}
                     value={target}
                     onChange={(event) => {
-                      setTarget(event.target.value as CredentialTarget);
+                      const next = event.target.value as CredentialTarget;
+                      setTarget(next);
+                      setSelected((current) =>
+                        current.filter((scope) => scopesFor(next).includes(scope)));
                       setIssued(null);
                     }}
                   >
@@ -213,7 +250,7 @@ export default function PrivateIntegrationsSection({
                 </label>
               ) : null}
               <div className={styles.scopeRow} aria-label="Private integration scopes">
-                {INTEGRATION_SCOPES.map((scope) => (
+                {scopesFor(target).map((scope) => (
                   <label className={styles.scope} key={scope}>
                     <input
                       type="checkbox"
@@ -224,6 +261,15 @@ export default function PrivateIntegrationsSection({
                   </label>
                 ))}
               </div>
+              {scopesFor(target).includes('limits:read') ? (
+                <p className={styles.copy}>{LIMITS_DISCLOSURE_COPY}</p>
+              ) : null}
+              {scopesFor(target).includes('live:read') ? (
+                <p className={styles.copy}>{LIVE_DISCLOSURE_COPY}</p>
+              ) : null}
+              {scopesFor(target).includes('repos:read') ? (
+                <p className={styles.copy}>{REPOS_DISCLOSURE_COPY}</p>
+              ) : null}
               <fieldset className={styles.restrictions}>
                 <legend>Optional least-privilege limits</legend>
                 <label>
@@ -280,7 +326,7 @@ export default function PrivateIntegrationsSection({
                     ((dateFrom === '') !== (dateThrough === '')) ||
                     (dateFrom !== '' && dateFrom > dateThrough)}
                 >
-                  {pending ? 'Working…' : 'Create credential'}
+                  {pending ? 'Working…' : 'Create Credential'}
                 </OutlineActionButton>
               </div>
             </div>
@@ -290,7 +336,7 @@ export default function PrivateIntegrationsSection({
                 <strong>Copy this secret now. It will not be shown again.</strong>
                 <code className={styles.secret}>{issued.secret}</code>
                 <OutlineActionButton size="sm" onClick={() => void copySecret()}>
-                  Copy secret
+                  Copy Secret
                 </OutlineActionButton>
                 <span className={styles.meta}>
                   Resource URL: <code>{issued.audience}</code>
@@ -305,12 +351,12 @@ export default function PrivateIntegrationsSection({
                     <span className={styles.meta}>Codex</span>
                     <code className={styles.secret}>{setupText('codex')}</code>
                     <OutlineActionButton size="sm" onClick={() => void copySetup('codex')}>
-                      Copy Codex setup
+                      Copy Codex Setup
                     </OutlineActionButton>
                     <span className={styles.meta}>Claude <code>.mcp.json</code></span>
                     <pre className={styles.secret}>{setupText('claude')}</pre>
                     <OutlineActionButton size="sm" onClick={() => void copySetup('claude')}>
-                      Copy Claude setup
+                      Copy Claude Setup
                     </OutlineActionButton>
                   </div>
                 ) : null}
@@ -332,7 +378,12 @@ export default function PrivateIntegrationsSection({
                       {TARGET_LABELS[credentialTarget(credential)]}
                     </span>
                     <span className={styles.meta}>
-                      {credential.scopes.map((scope) => SCOPE_LABELS[scope]).join(', ')}
+                      {[
+                        ...credential.scopes.map((scope) => SCOPE_LABELS[scope]),
+                        ...(credential.unrecognizedScopes
+                          ? ['Access this dashboard does not recognize']
+                          : []),
+                      ].join(', ')}
                     </span>
                     {credential.restrictions ? (
                       <span className={styles.meta}>

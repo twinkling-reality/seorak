@@ -1,13 +1,5 @@
-// Demo data picker. Mirrors `WidgetCatalog`:
-// - Trigger pill at top-right (catalog mirrors at bottom-right).
-// - Panel anchored to the trigger.
-// - Bottom command strip inside the panel with mono actions + kbd chips,
-//   matching the catalog's strip exactly.
-// - Search is opt-in (`/`), and appears as a separate floating bar
-//   anchored to the panel's outside edge (below the panel, away from
-//   the trigger — same topology as the catalog where search appears
-//   above its panel).
-// - Visible only when ?demo is in the URL or in dev builds.
+// Dev and ?demo scenario switcher docked inside the Sidebar footer.
+// Visible only when ?demo is in the URL or in dev builds.
 
 import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -24,9 +16,13 @@ import {
   type DemoCategory,
 } from '../../lib/demo/index.js';
 import { isDemoActive, setActiveScenarioId, shouldShowDemoSwitcher } from '../../lib/demoMode.js';
-import { navigate } from '../../lib/router.js';
-import styles from './DemoSwitcher.module.css';
+import Tooltip from '../Tooltip/Tooltip.js';
 import glass from '../surface/glass.module.css';
+import styles from './DemoSwitcher.module.css';
+
+interface DemoSwitcherProps {
+  collapsed?: boolean;
+}
 
 function isTextTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -36,7 +32,7 @@ function isTextTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-export default function DemoSwitcher() {
+export default function DemoSwitcher({ collapsed = false }: DemoSwitcherProps) {
   const { scenarioId } = useDemoScenario();
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -59,7 +55,6 @@ export default function DemoSwitcher() {
     };
   }, []);
 
-  // Click outside trigger + panel + search closes everything.
   useEffect(() => {
     if (!open) return;
     function onDown(e: MouseEvent) {
@@ -73,9 +68,6 @@ export default function DemoSwitcher() {
     return () => window.removeEventListener('mousedown', onDown, true);
   }, [open]);
 
-  // Hotkeys mirror the catalog: D toggles, / opens search, Esc closes
-  // (search first if open, then panel), arrow keys navigate, O toggles
-  // demo on/off, B opens catalog.
   useEffect(() => {
     if (!visible) return;
     function onKey(e: KeyboardEvent) {
@@ -98,8 +90,6 @@ export default function DemoSwitcher() {
         }
         return;
       }
-      // Arrow keys must always navigate the list, even from inside the
-      // search input. Other keys typed into the input go to the input.
       if (e.target instanceof HTMLInputElement) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -124,10 +114,6 @@ export default function DemoSwitcher() {
         } else {
           setActiveScenarioId(scenarioId);
         }
-      } else if (e.key === 'b' || e.key === 'B') {
-        e.preventDefault();
-        setOpen(false);
-        navigate('demo');
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActiveIndex((i) => i + 1);
@@ -147,10 +133,9 @@ export default function DemoSwitcher() {
     setOpen(true);
   }
 
-  // Focus the search input when the search bar opens.
   useEffect(() => {
     if (!searchOpen) return;
-    const t = setTimeout(() => searchRef.current?.focus(), 30);
+    const t = setTimeout(() => searchRef.current?.focus(), 20);
     return () => clearTimeout(t);
   }, [searchOpen]);
 
@@ -220,24 +205,71 @@ export default function DemoSwitcher() {
     else selectScenario(r.scenario.id);
   }
 
+  const labelText = activeInUrl ? `Demo: ${active.label}` : 'Demo: off';
+
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      className={clsx(
+        styles.trigger,
+        collapsed && styles.triggerCollapsed,
+        activeInUrl && styles.triggerActive,
+      )}
+      aria-expanded={open}
+      aria-label={labelText}
+      onClick={() => (open ? setOpen(false) : openPanel())}
+    >
+      <span className={styles.triggerIcon} aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path
+            d="M5.75 2.5h4.5M6.75 2.5v3.2L3.5 11.8a1.4 1.4 0 0 0 1.22 2.1h6.56a1.4 1.4 0 0 0 1.22-2.1L9.25 5.7V2.5"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+      <span className={styles.triggerLabel}>{labelText}</span>
+    </button>
+  );
+
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={clsx(styles.trigger, glass.sheet, glass.rim)}
-        aria-expanded={open}
-        onClick={() => (open ? setOpen(false) : openPanel())}
-      >
-        {activeInUrl ? `Demo: ${active.label}` : 'Demo: off'}
-      </button>
+      {collapsed ? (
+        <Tooltip label={labelText} placement="right">
+          {triggerButton}
+        </Tooltip>
+      ) : (
+        triggerButton
+      )}
 
       {open &&
         createPortal(
-          <>
+          <div className={styles.portalAnchor} data-sidebar-collapsed={collapsed ? '1' : '0'}>
+            {searchOpen && (
+              <div className={clsx(cmd.searchBar, styles.demoSearchBar, glass.sheetStrong, glass.rim)}>
+                <input
+                  ref={searchRef}
+                  type="text"
+                  className={cmd.searchInput}
+                  placeholder="Search scenarios"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      activateAtIndex(clampedIndex);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
             <div
               ref={panelRef}
-              className={clsx(styles.panel, glass.sheetStrong)}
+              className={clsx(styles.panel, glass.sheetStrong, glass.rim)}
               role="dialog"
               aria-label="Demo data scenarios"
             >
@@ -249,9 +281,11 @@ export default function DemoSwitcher() {
                   return (
                     <button
                       type="button"
-                      className={`${styles.row} ${isHighlighted ? styles.rowHighlighted : ''} ${
-                        isActive ? styles.rowActive : ''
-                      }`}
+                      className={clsx(
+                        styles.row,
+                        isHighlighted && styles.rowHighlighted,
+                        isActive && styles.rowActive,
+                      )}
                       onClick={turnOff}
                       onMouseEnter={() => setActiveIndex(idx)}
                     >
@@ -275,9 +309,11 @@ export default function DemoSwitcher() {
                           <button
                             key={s.id}
                             type="button"
-                            className={`${styles.row} ${
-                              isHighlighted ? styles.rowHighlighted : ''
-                            } ${isActive ? styles.rowActive : ''}`}
+                            className={clsx(
+                              styles.row,
+                              isHighlighted && styles.rowHighlighted,
+                              isActive && styles.rowActive,
+                            )}
                             onClick={() => selectScenario(s.id)}
                             onMouseEnter={() => setActiveIndex(idx)}
                           >
@@ -317,39 +353,9 @@ export default function DemoSwitcher() {
                 >
                   {activeInUrl ? 'Turn off' : 'Turn on'} <kbd className={cmd.kbd}>O</kbd>
                 </button>
-                <span className={cmd.stripDivider} />
-                <button
-                  type="button"
-                  className={cmd.stripAction}
-                  onClick={() => {
-                    setOpen(false);
-                    navigate('demo');
-                  }}
-                >
-                  Catalog <kbd className={cmd.kbd}>B</kbd>
-                </button>
               </div>
             </div>
-
-            {searchOpen && (
-              <div className={clsx(cmd.searchBar, styles.demoSearchBar, glass.sheet, glass.rim)}>
-                <input
-                  ref={searchRef}
-                  type="text"
-                  className={cmd.searchInput}
-                  placeholder="Search scenarios"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      activateAtIndex(clampedIndex);
-                    }
-                  }}
-                />
-              </div>
-            )}
-          </>,
+          </div>,
           document.body,
         )}
     </>

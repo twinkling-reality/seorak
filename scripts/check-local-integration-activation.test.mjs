@@ -49,11 +49,19 @@ test("a planted missing MCP mount fails, then the clean activation passes", () =
 
 test("a planted path-before-position reorder fails", () => {
   const positionLine = "  const position = admitRequestPosition(binding, req);";
-  const classifyLine = "  const route = classifyLocalPlaneRequestTarget(req.url, req.method);";
+  const classifyCall = [
+    "  const route = classifyLocalPlaneRequestTarget(req.url, req.method, {",
+    '    localOnlyReads: binding.mode === "loopback",',
+    "  });",
+  ].join("\n");
+  assert.ok(plane.includes(classifyCall), "the classification call this test moves past is gone");
   const planted = plane
     .replace(positionLine, "  // planted position moved below classification")
-    .replace(classifyLine, `${classifyLine}\n${positionLine}`);
-  assert.notEqual(planted, plane, "mutation did not reorder admission");
+    .replace(classifyCall, `${classifyCall}\n${positionLine}`);
+  assert.ok(
+    planted.indexOf(positionLine) > planted.indexOf(classifyCall),
+    "mutation did not reorder admission",
+  );
   assert.throws(
     () => checkLocalIntegrationActivation({
       plane: planted,

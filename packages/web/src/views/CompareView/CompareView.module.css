@@ -1,353 +1,509 @@
+/* Period Compare & Repo A/B (DESIGN_LANGUAGE.md): open unboxed #ffffff / #0e0f11 field,
+   refractive glass segmented mode switch, quiet hairlines, ink-based comparison bars. */
+
 .page {
-  composes: narrativeHues from '../../styles/narrativePalette.module.css';
-  --facet-rhythm: var(--narrative-amber);
-  --facet-focus: var(--accent);
-  --facet-shape: var(--narrative-violet);
-  --facet-payoff: var(--narrative-green);
-  --facet-volume: var(--narrative-blue);
-  --facet-cost: color-mix(in srgb, #c0567a 78%, var(--accent));
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  min-width: 0;
   animation: dashboardViewFadeIn 0.25s var(--motion) both;
 }
 
-/* ── Question controls ── */
+.headerRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
 
 .controls {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
   gap: 12px;
   flex-wrap: wrap;
-  margin: 26px 0 8px;
+  /* Optical text alignment: hang subtle glass mode switch left so "Period" aligns with title. */
+  margin-left: var(--bleed-x);
 }
 
-.modeSwitch {
-  display: inline-flex;
-  align-items: stretch;
-  height: 28px;
-  border: none;
-  border-radius: var(--radius-xs);
-  overflow: hidden;
-  isolation: isolate;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
-}
-
-.modeButton {
-  min-height: 28px;
-  padding: 0 10px;
-  border: 0;
+/* Open unboxed comparison section */
+.panel {
+  display: flex;
+  flex-direction: column;
   background: transparent;
-  font-family: var(--mono);
-  font-size: var(--text-xs);
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    color var(--motion-fast) ease,
-    background var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease;
-}
-
-.modeButton:hover {
-  color: var(--ink);
-}
-
-.modeButtonActive {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-glass-fill-ctrl));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    0 6px 14px rgba(18, 19, 23, 0.05);
-}
-
-.modeButton:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-
-/* ── States ── */
-
-.loading {
-  margin-top: 28px;
-}
-
-/* ── Period comparison ── */
-
-.periodMode {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  max-width: 58rem;
-  margin: clamp(26px, 5vh, 52px) 0 8px;
-}
-
-/* ── Compare table ──
- * Metric | A | swap | B. A and B are equal 1fr tracks so the swap sits in the
- * true middle of the pair. Pickers fill their column (not fit-content): a short
- * name like "seorak" used to leave dead space inside column A, which made B look
- * glued to the swap. No trailing 1fr — leftover width is shared by A and B. */
-
-.table {
-  --compare-cols: minmax(120px, 180px) minmax(0, 1fr) 44px minmax(0, 1fr);
-  overflow-x: auto;
-  padding: 0 0 8px;
-}
-
-.headRow,
-.row {
-  display: grid;
-  grid-template-columns: var(--compare-cols);
-  column-gap: var(--space-lg);
-  align-items: baseline;
-  min-width: 640px;
-}
-
-.headRow {
-  align-items: end;
-  padding: 6px 0 18px;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.row {
-  padding: 16px 0;
-  border-bottom: 1px solid var(--hairline);
-  animation: compareRowIn 0.3s var(--motion) both;
-  /* Capped at row 12: the full 35-row registry would otherwise stagger the last
-   * row 816ms after expand, well past the 500ms Structural tier. */
-  animation-delay: calc(min(var(--row-index, 0), 12) * 18ms);
-}
-
-.sectionRow {
-  display: grid;
-  grid-template-columns: var(--compare-cols);
-  column-gap: var(--space-lg);
-  align-items: baseline;
-  min-width: 640px;
-  padding: 22px 0 4px;
-}
-
-.sectionRow:first-of-type {
-  padding-top: 8px;
-}
-
-.sectionLabel {
-  font-family: var(--mono);
-  font-size: var(--text-2xs);
-  letter-spacing: var(--tracking-table);
-  text-transform: uppercase;
-  color: var(--soft);
-}
-
-.detailFooter {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-width: 640px;
-  padding: 20px 0 4px;
-}
-
-.repoState {
-  min-width: 640px;
-  padding: 24px 0 4px;
-}
-
-.detailToggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 28px;
-  padding: 0 12px;
   border: none;
-  border-radius: var(--radius-xs);
-  font-family: var(--mono);
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-stat);
-  color: var(--soft);
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42);
-  transition:
-    color var(--motion-fast) ease,
-    background var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease,
-    transform var(--motion-fast) ease;
+  border-radius: 0;
+  min-width: 0;
 }
 
-.detailToggle:hover {
-  color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface-glass-fill-ctrl));
-  transform: translateY(-1px);
-}
-
-.detailToggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.detailToggleIcon {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.72;
-}
-
-.detailToggle:hover .detailToggleIcon {
-  opacity: 1;
-}
-
-.metricHead {
-  font-family: var(--mono);
-  font-size: var(--text-2xs);
-  letter-spacing: var(--tracking-table);
-  text-transform: uppercase;
-  color: var(--soft);
-}
-
-/* ── Repo picker (column header) ── */
-
-.repoHead {
+.panelHeader {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 0 0 18px;
 }
 
-/* Picker fills the A/B track so short and long names share the same rail and the
- * swap stays visually centered between them. Override ProjectDropdown's fill cap
- * (min(280px, 36vw)) — that left short names floating left of the swap. */
-.pickerWrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  width: 100%;
-}
-
-.pickerWrap > div {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-
-.pickerWrap button {
-  width: 100%;
-}
-
-.pickerWrapCompact {
-  width: auto;
-  max-width: min(260px, 46vw);
-}
-
-.pickerWrapCompact > div {
-  width: auto;
-  max-width: 100%;
-}
-
-.pickerWrapCompact button {
-  width: auto;
-  max-width: 100%;
-}
-
-.pickerNote {
-  font-size: var(--text-2xs);
+.panelLead {
+  margin: 0;
+  max-width: 64ch;
+  font-size: var(--text-md);
   color: var(--muted);
+  line-height: 1.55;
 }
 
-.swapSlot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  align-self: end;
-  min-width: 0;
-}
-
-.swapButton {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border: none;
-  border-radius: var(--control-radius);
-  color: var(--muted);
-  cursor: pointer;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    0 6px 14px rgba(18, 19, 23, 0.04);
-  transition:
-    color var(--motion-fast) ease,
-    background var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease,
-    transform var(--motion-fast) ease;
-}
-
-.swapButton:hover {
+.panelTitle {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
   color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface-glass-fill-ctrl));
-  transform: translateY(-1px);
 }
 
-.swapIcon {
-  width: 18px;
-  height: 18px;
-}
-
-/* ── Rows ── */
-
-.metricLabel {
+.panelSub {
+  margin: 4px 0 0;
   font-size: var(--text-sm);
   color: var(--muted);
-  min-width: 0;
 }
 
-.cell {
+.windowTag {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.emptyCard {
+  padding: 24px 0;
+  background: transparent;
+  border-top: 1px solid var(--hairline);
+}
+
+.emptyCardInner {
+  padding: 20px 0;
+}
+
+.emptyTitle {
+  margin: 0;
+  font-family: var(--display);
+  font-size: var(--text-xl);
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.emptyHint {
+  margin: 6px 0 0;
+  font-size: var(--text-sm);
+  color: var(--soft);
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.compareTable,
+.repoTable {
+  width: 100%;
+  min-width: 560px;
+}
+
+.tableRow {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.5fr) 124px 124px 104px minmax(130px, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 16px 8px;
+  margin: 0 -8px;
+  border-radius: var(--radius-md);
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--text-base);
+  transition:
+    background var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
+}
+
+.tableRowActive {
+  background: var(--hover-bg);
+}
+
+.tableRowDimmed {
+  opacity: 0.45;
+}
+
+.repoRow {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.2fr) minmax(140px, 1fr) minmax(140px, 1fr);
+  align-items: center;
+  gap: 18px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--text-base);
+}
+
+.tableHeadRow {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-table);
+  text-transform: uppercase;
+  color: var(--soft);
+  background: transparent;
+}
+
+.metricNameCell {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.cellFace {
+.strongText {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.metricNote {
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--soft);
+}
+
+.numCol {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.numColLeft {
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.barCol {
   display: flex;
   align-items: center;
+}
+
+.barLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.barLegendNow::before,
+.barLegendPrior::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 4px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.barLegendNow::before {
+  background: var(--viz-series);
+}
+
+.barLegendPrior::before {
+  background: color-mix(in srgb, var(--viz-series) 26%, var(--viz-floor));
+}
+
+.trendBand {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px 48px;
+  padding: 8px 0 28px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+@media (max-width: 860px) {
+  .trendBand {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.trendCol {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   min-width: 0;
 }
 
-.cellValue {
-  font-size: var(--text-sm);
+.trendLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
   font-weight: 500;
-  color: var(--ink);
-  overflow-wrap: anywhere;
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
+  color: var(--soft);
 }
 
-.cellValueEmpty {
-  font-size: var(--text-sm);
+/* Visual A vs B head-to-head band */
+.abVisualBand {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 24px 40px;
+  padding: 18px 0 22px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+@media (max-width: 900px) {
+  .abVisualBand {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.abBarsCol,
+.abStripsCol {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.abBarRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.abMetricLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
   color: var(--soft);
+}
+
+.abDualBars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.abBarLine {
+  display: grid;
+  grid-template-columns: 112px minmax(60px, 1fr) 64px;
+  align-items: center;
+  gap: 10px;
+}
+
+.abRepoTag {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.abBarVal {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.abStripBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dualBarStack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.barTrack {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--viz-floor);
+  overflow: hidden;
+}
+
+.barCurrent {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--viz-series);
+  transform-origin: left center;
+  animation: compareBarGrow 540ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.barPrior {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--viz-series) 26%, transparent);
+  transform-origin: left center;
+  animation: compareBarGrow 540ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+@keyframes compareBarGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.toneClean {
+  color: var(--status-clean);
+}
+
+.toneCaution {
+  color: var(--status-caution);
+}
+
+.repoPickerBar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
+}
+
+.pickerGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pickerLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.vsWord {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--soft);
+}
+
+.repoColHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--sans);
+  text-transform: none;
+  letter-spacing: -0.01em;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.sectionDivider {
+  padding: 14px 0 8px;
+  background: transparent;
+  border-bottom: 1px solid var(--hairline);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.cellStack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cellPrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .cellSub {
   font-size: var(--text-2xs);
-  color: var(--muted);
+  color: var(--soft);
 }
 
-@keyframes compareRowIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.emptyCellVal {
+  color: var(--soft);
+}
+
+.bannerWrap {
+  padding: 16px 0;
+}
+
+.tableFoot {
+  display: flex;
+  justify-content: flex-start;
+  padding: 14px 0 0;
+  background: transparent;
+}
+
+.detailToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 9px;
+  background: var(--surface-1);
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(16, 20, 28, 0.04);
+  transition:
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion);
+}
+
+:global([data-theme='dark']) .detailToggle {
+  background: #161c28;
+}
+
+.detailToggle:hover {
+  color: var(--lum-sky-ink);
+  background: color-mix(in srgb, var(--lum-sky) 28%, var(--surface-1));
+  border-color: var(--lum-sky-stroke);
+  transform: translateY(-1px);
+}
+
+:global([data-theme='dark']) .detailToggle:hover {
+  color: #f0fbff;
+  background: rgba(126, 219, 255, 0.16);
+  border-color: rgba(126, 219, 255, 0.48);
+}
+
+.detailToggle:active {
+  transform: scale(0.97);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .page,
-  .row {
-    animation: none;
+  .page {
+    animation: none !important;
   }
-}
-
-@media (max-width: 720px) {
 }

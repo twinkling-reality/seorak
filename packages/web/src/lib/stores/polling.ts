@@ -11,9 +11,8 @@ import { authActions } from './auth.js';
 import { addRefreshHandler, requestRefresh } from './refresh.js';
 import { type PollingState, type DataStatus } from './pollingTypes.js';
 import { isDemoActive, getActiveScenarioId } from '../demoMode.js';
-import { getDemoData } from '../demo/index.js';
-import { buildDemoInterventions } from '../demo/interventions.js';
-import { isAggregateCacheStale } from '@seorak/types';
+import { loadDemoBundle } from '../demoLoader.js';
+import { ABANDONED_THRESHOLD_MS, isAggregateCacheStale } from '@seorak/types';
 import { hostedGateFor } from '../hostedGate.js';
 
 interface InternalPollingState {
@@ -26,7 +25,7 @@ interface InternalPollingState {
    *  is a different body). */
   overviewEtag: string | null;
   /** The self-scheduling /live loop. A setTimeout (not setInterval) so each tick
-   *  can pick a NEW delay — fast while a session is live, slow when idle. */
+   *  can pick a NEW delay: fast while a session works, slow when idle. */
   liveTimer: ReturnType<typeof setTimeout> | null;
   liveAbortController: AbortController | null;
   /** Gate so a stop during an in-flight /live can't reschedule a dead loop. */
@@ -35,22 +34,45 @@ interface InternalPollingState {
    *  /overview failure ladder so a flaky aggregate body never slows the board. */
   liveFailures: number;
   /** True while the initial (or range-change) /overview round-trip is in flight.
-   *  Scheduled poll ticks skip while this is set and we have no snapshot yet —
+   *  Scheduled poll ticks skip while this is set and we have no snapshot yet;
    *  otherwise the 30s interval aborts a body that can legitimately take 40s+. */
   overviewPollInFlight: boolean;
+  /** Monotonic sequence counter so an aborted poll's finally never clears a
+   *  newer forced or range-switch poll's in-flight guard. */
+  pollSeq: number;
+  /** True only while DashboardApp has active polling mounted (authenticated and
+   *  within a wide shell). Prevents visibilitychange from starting polling on
+   *  unauthenticated or narrow-gated sessions. */
+  pollingEnabled: boolean;
+}
+
+const VISIBILITY_COOLDOWN_MS = 10_000;
+
+function readInitialRangeDays(): number {
+  if (typeof window === 'undefined') return 7;
+  try {
+    const raw = new URLSearchParams(window.location.search).get('range');
+    const n = raw ? Number.parseInt(raw, 10) : NaN;
+    if (n === 7 || n === 30 || n === 90) return n;
+  } catch {
+    // ignore malformed search
+  }
+  return 7;
 }
 
 function createInternalPollingState(): InternalPollingState {
   return {
     pollTimer: null,
     pollAbortController: null,
-    rangeDays: 7,
+    rangeDays: readInitialRangeDays(),
     overviewEtag: null,
     liveTimer: null,
     liveAbortController: null,
     liveRunning: false,
     liveFailures: 0,
     overviewPollInFlight: false,
+    pollSeq: 0,
+    pollingEnabled: false,
   };
 }
 
@@ -100,8 +122,9 @@ function formatError(err: unknown): string {
 }
 
 /** Single poll cycle. Demo short-circuits to the scenario's OverviewSnapshot. */
-export async function pollOverviewOnce(): Promise<void> {
+export async function pollOverviewOnce(opts: { force?: boolean } = {}): Promise<void> {
   if (isDemoActive()) {
+    const { getDemoData, buildDemoInterventions } = await loadDemoBundle();
     const data = getDemoData(getActiveScenarioId(), pollState.rangeDays);
     pollingStore.setState({
       overviewData: data.overview,
@@ -116,11 +139,13 @@ export async function pollOverviewOnce(): Promise<void> {
     return;
   }
 
-  // A cold load (or a slow worker) can outlast POLL_MS. Let that fetch finish
-  // instead of aborting it on the next tick — abort-on-reschedule only after we
-  // have a snapshot to refresh.
-  if (pollState.overviewPollInFlight && !pollingStore.getState().overviewData) return;
+  // A cold load or 30d/90d aggregate on a large local SQLite database can outlast
+  // POLL_MS. Never let a scheduled poll tick abort an already-in-flight fetch;
+  // explicit force refreshes, range switches (setOverviewRange), and stopPolling
+  // abort directly.
+  if (pollState.overviewPollInFlight && !opts.force) return;
 
+  const seq = ++pollState.pollSeq;
   pollState.overviewPollInFlight = true;
   const signal = resetAbortController();
   pollingStore.setState((state) => ({
@@ -225,22 +250,39 @@ export async function pollOverviewOnce(): Promise<void> {
     }));
     if (pollingStore.getState().consecutiveFailures >= 3) restartPolling();
   } finally {
-    pollState.overviewPollInFlight = false;
+    if (pollState.pollSeq === seq) {
+      pollState.overviewPollInFlight = false;
+    }
   }
 }
 
-addRefreshHandler(pollOverviewOnce);
+addRefreshHandler(() => {
+  void pollOverviewOnce({ force: true });
+});
 
 // ── The /live loop ──────────────────────────────────
 //
-// A second, INDEPENDENT loop polling only GET /live — the fresh, zero-D1 head
+// A second, INDEPENDENT loop polling only GET /live, the fresh head
 // (DATA-LAYER §ADR-002). It runs on its own adaptive cadence so the board feels
-// live (fast while a session is running) without polling the heavy /overview
+// live (fast while a session works, see `asksFast`) without polling the heavy /overview
 // body fast (which the 304 keeps cheap, but its live[] still only refreshes at
 // 30s). The board reads this loop's `liveSessions`; useOverview overrides
 // overview.live with it.
 
-/** Pick the next /live delay: fast while a session is live, slow when idle
+/** Whether the board can change within seconds: a session works, or its wait for the
+ *  developer is younger than 30 minutes. A waiting session stays on the board for up
+ *  to 24 hours, and one forgotten tab would ask 10,800 times a day for it instead of
+ *  1,440. The price: an answer to an older wait, or a new session beside it, shows up
+ *  to 60 seconds late, and later still after failed polls, as on an empty board. The
+ *  age is measured to the board's own time, not to the clock of this computer. */
+function asksFast({ liveSessions, liveGeneratedAt }: PollingState): boolean {
+  const waitIsOldAt = Date.parse(liveGeneratedAt ?? '') - ABANDONED_THRESHOLD_MS;
+  return (liveSessions ?? []).some(
+    (s) => !s.awaitingInput || Date.parse(s.lastEventAt) > waitIsOldAt,
+  );
+}
+
+/** Pick the next /live delay: fast while the board can change soon, slow when not
  *  (§ADR-006), with exponential backoff (capped ×8) on consecutive failures so a
  *  down worker is eased off without abandoning the live feel. Pure for testing. */
 export function nextLiveDelay(active: boolean, failures: number): number {
@@ -290,7 +332,7 @@ async function liveTick(): Promise<void> {
   await pollLiveOnce();
   if (!pollState.liveRunning) return; // stopped during the await
   if (pollState.liveFailures >= MAX_CONSECUTIVE_FAILURES) return; // give up like /overview
-  const active = (pollingStore.getState().liveSessions?.length ?? 0) > 0;
+  const active = asksFast(pollingStore.getState());
   pollState.liveTimer = setTimeout(() => void liveTick(), nextLiveDelay(active, pollState.liveFailures));
 }
 
@@ -334,29 +376,59 @@ function stopPollTimer(): void {
   }
 }
 
-/** Set the window the poll fetches. Triggers an immediate re-poll. */
+/** Set the window the poll fetches. Triggers an immediate re-poll and resets
+ *  the interval timer so an imminent background tick never races the switch. */
 export function setOverviewRange(rangeDays: number): void {
   if (pollState.rangeDays === rangeDays) return;
   pollState.rangeDays = rangeDays;
   // A different window is a different body → the old ETag would 304 us into
   // keeping the previous range's data. Drop it so the next poll fetches fresh.
   pollState.overviewEtag = null;
+  if (pollState.pollTimer) {
+    clearInterval(pollState.pollTimer);
+    pollState.pollTimer = null;
+  }
   if (pollState.pollAbortController) pollState.pollAbortController.abort();
   pollState.overviewPollInFlight = false;
-  pollOverviewOnce();
+  void pollOverviewOnce({ force: true });
+  if (pollState.pollingEnabled) {
+    const { consecutiveFailures } = pollingStore.getState();
+    if (consecutiveFailures < MAX_CONSECUTIVE_FAILURES) {
+      const delay = consecutiveFailures >= 3 ? SLOW_POLL_MS : POLL_MS;
+      pollState.pollTimer = setInterval(pollOverviewOnce, delay);
+    }
+  }
 }
 
-export function startPolling(): void {
-  stopPolling();
-  pollOverviewOnce();
-  const delay = pollingStore.getState().consecutiveFailures >= 3 ? SLOW_POLL_MS : POLL_MS;
+function pausePollingForVisibility(): void {
+  stopPollTimer();
+  stopLive();
+}
+
+function resumePollingForVisibility(): void {
+  pausePollingForVisibility();
+  const { consecutiveFailures, overviewData, lastUpdate } = pollingStore.getState();
+  if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) return;
+  const recentlyUpdated =
+    overviewData !== null &&
+    lastUpdate !== null &&
+    Date.now() - lastUpdate.getTime() < VISIBILITY_COOLDOWN_MS;
+  if (!recentlyUpdated) {
+    void pollOverviewOnce();
+  }
+  const delay = consecutiveFailures >= 3 ? SLOW_POLL_MS : POLL_MS;
   pollState.pollTimer = setInterval(pollOverviewOnce, delay);
   startLive();
 }
 
+export function startPolling(): void {
+  pollState.pollingEnabled = true;
+  resumePollingForVisibility();
+}
+
 export function stopPolling(): void {
-  stopPollTimer();
-  stopLive();
+  pollState.pollingEnabled = false;
+  pausePollingForVisibility();
 }
 
 export function resetPollingState(): void {
@@ -379,8 +451,9 @@ export function resetPollingState(): void {
 
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopPolling();
-    else startPolling();
+    if (!pollState.pollingEnabled) return;
+    if (document.hidden) pausePollingForVisibility();
+    else resumePollingForVisibility();
   });
 }
 

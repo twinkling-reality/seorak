@@ -12,6 +12,7 @@ const bins = [
   "hook-session-end.mjs",
   "hook-notification.mjs",
   "hook-user-prompt.mjs",
+  "hook-turn-end.mjs",
   "daemon.mjs",
 ];
 

@@ -75,22 +75,47 @@
 }
 
 .actionButton {
-  border: none;
-  background: transparent;
-  color: var(--state-accent);
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 9px;
+  background: var(--surface-1);
+  color: var(--ink);
   font-family: var(--mono);
   font-size: var(--text-2xs);
   font-weight: 500;
   letter-spacing: var(--tracking-stat);
   text-transform: uppercase;
   cursor: pointer;
-  opacity: 0.68;
-  transition: opacity var(--motion-fast) ease;
+  transition:
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion);
+}
+
+:global([data-theme='dark']) .actionButton {
+  background: #161c28;
 }
 
 .actionButton:hover {
-  opacity: 1;
+  color: var(--lum-sky-ink);
+  background: color-mix(in srgb, var(--lum-sky) 28%, var(--surface-1));
+  border-color: var(--lum-sky-stroke);
+  transform: translateY(-1px);
+}
+
+:global([data-theme='dark']) .actionButton:hover {
+  color: #f0fbff;
+  background: rgba(126, 219, 255, 0.16);
+  border-color: rgba(126, 219, 255, 0.48);
+}
+
+.actionButton:active {
+  transform: scale(0.97);
 }
 
 @keyframes fadeIn {

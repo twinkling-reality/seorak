@@ -74,7 +74,7 @@ export function resolveCanonicalRepoId(merges: ProjectMerges, repoId: string): s
   let current = repoId;
   const seen = new Set<string>([current]);
   for (let hops = 0; hops < 32; hops += 1) {
-    const next = merges.byRepo[current];
+    const next = Object.hasOwn(merges.byRepo, current) ? merges.byRepo[current] : undefined;
     if (next === undefined || next === current || seen.has(next)) return current;
     seen.add(next);
     current = next;
@@ -93,7 +93,9 @@ export function makeCanonicalResolver(merges: ProjectMerges): (repoId: string) =
   return (repoId: string): string => {
     const hit = cache.get(repoId);
     if (hit !== undefined) return hit;
-    const canonical = resolveCanonicalRepoId(merges, repoId);
+    const target = resolveCanonicalRepoId(merges, repoId);
+    // Merges that lead in a circle name no project, so each id in it stays its own.
+    const canonical = resolveCanonicalRepoId(merges, target) === target ? target : repoId;
     cache.set(repoId, canonical);
     return canonical;
   };

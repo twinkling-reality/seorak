@@ -1,13 +1,13 @@
 /**
- * engine.ts — the chat engine seam + the v1 local stub.
+ * engine.ts - the chat engine seam + the v1 local stub.
  *
  * `ChatEngine` is the ONLY contract the shell (ChatProvider/ChatPanel) knows:
  * send a ChatRequest, get a ChatResponse. Phase B replaces `createStubChatEngine`
  * with an HTTP engine posting to the worker's /chat orchestrator; nothing in the
  * shell changes (the same one-swap discipline as the terminal's `chat()` stub).
  *
- * The stub answers from the polling store's snapshot — the SAME numbers the
- * dashboard widgets render — via keyword intent routing. Honesty contract
+ * The stub answers from the polling store's snapshot - the SAME numbers the
+ * dashboard widgets render - via keyword intent routing. Honesty contract
  * (identical to the widget bodies): a null/missing measurement is said plainly
  * ("not measured yet") and cited as `value: null` (rendered "--"); it is NEVER
  * zero-filled, and no number is ever invented. Questions outside the routed
@@ -31,7 +31,7 @@ export interface ChatEngine {
   send(request: ChatRequest): Promise<ChatResponse>;
 }
 
-/** What the stub grounds against — the polling store's current snapshot. */
+/** What the stub grounds against - the polling store's current snapshot. */
 export interface ChatGrounding {
   overview: OverviewSnapshot | null;
   /** The fast /live board; null before the first poll (fall back to overview.live). */
@@ -68,23 +68,35 @@ function cite(signalId: string, value: string | null, windowDays?: ChatWindowDay
   return { signalId, label: getSignal(signalId)?.name ?? signalId, value, windowDays };
 }
 
+/** The live board as `POST /chat` tells it: a session that waits for the developer
+ *  does no work, so an answer counts it as waiting and never as running. */
+export function liveByWork(o: OverviewSnapshot, g: ChatGrounding) {
+  const open = (g.liveSessions ?? o.live).filter((s) => s.status !== 'ended');
+  const running = open.filter((s) => !s.awaitingInput);
+  const waiting = open.filter((s) => s.awaitingInput);
+  const waitingText =
+    waiting.length > 0 ? ` Waiting on you: ${waiting.map((s) => s.project).join(', ')}.` : '';
+  return {
+    running,
+    waitingText,
+    nowText: `${running.length > 0 ? `${plural(running.length, 'session')} running` : 'Nothing is running'} right now.${waitingText}`,
+  };
+}
+
 // ── Intent handlers ────────────────────────────────────────────────
 
 type Handler = (o: OverviewSnapshot, g: ChatGrounding) => StubAnswer;
 
 function liveIntent(o: OverviewSnapshot, g: ChatGrounding): StubAnswer {
-  const board = g.liveSessions ?? o.live;
-  const running = board.filter((s) => s.status !== 'ended');
-  const citations = [cite('live-sessions', `${running.length} running`)];
-  if (running.length === 0) {
-    return { content: 'Nothing is running right now.', citations };
-  }
-  let content = `${plural(running.length, 'session')} running right now.`;
-  const needsYou = running.find((s) => s.awaitingInput);
-  const stuck = running.find((s) => s.status === 'stuck');
-  if (needsYou) content += ` ${needsYou.project || 'One'} is waiting on you.`;
-  else if (stuck) content += ` ${stuck.project || 'One'} looks stuck.`;
-  return { content, citations };
+  const { running, nowText } = liveByWork(o, g);
+  const stuck = running.filter((s) => s.status === 'stuck');
+  return {
+    content:
+      stuck.length > 0
+        ? `${nowText} Looking stuck: ${stuck.map((s) => s.project).join(', ')}.`
+        : nowText,
+    citations: [cite('live-sessions', `${running.length} running`)],
+  };
 }
 
 function costIntent(o: OverviewSnapshot): StubAnswer {
@@ -105,7 +117,7 @@ function costIntent(o: OverviewSnapshot): StubAnswer {
   return { content, citations: [cite('cost', fmtUsd(totalUsd), days)] };
 }
 
-function sessionsIntent(o: OverviewSnapshot): StubAnswer {
+function sessionsIntent(o: OverviewSnapshot, g: ChatGrounding): StubAnswer {
   const days = toWindow(o.rangeDays);
   const n = o.usage.totals.sessions;
   if (n === 0) {
@@ -114,10 +126,12 @@ function sessionsIntent(o: OverviewSnapshot): StubAnswer {
       citations: [cite('sessions', '0', days)],
     };
   }
-  const { activeCount, endedCount } = o.outcomes;
+  // No split into ended and open ones: the overview closes a waiting session after 30
+  // minutes, and it is read at another time than the live board that has it waiting.
+  const { running, nowText } = liveByWork(o, g);
   return {
-    content: `${plural(n, 'session')} in the last ${o.rangeDays} days. ${endedCount} ended, ${activeCount} still in flight.`,
-    citations: [cite('sessions', String(n), days)],
+    content: `${plural(n, 'session')} in the last ${o.rangeDays} days. ${nowText}`,
+    citations: [cite('sessions', String(n), days), cite('live-sessions', `${running.length} running`)],
   };
 }
 
@@ -255,7 +269,7 @@ function hoursIntent(o: OverviewSnapshot): StubAnswer {
   }
   const hh = String(peakHour).padStart(2, '0');
   return {
-    // Buckets are UTC clock hours (the dashboard's known caveat) — say so
+    // Buckets are UTC clock hours (the dashboard's known caveat) - say so
     // rather than passing a UTC hour off as local time.
     content: `Your sessions most often start around ${hh}:00 UTC. ${plural(peakCount, 'session')} started in that hour over the last ${o.rangeDays} days.`,
     citations: [cite('heatmap', `${hh}:00 UTC`, days)],
@@ -268,10 +282,10 @@ const HELP_CONTENT =
 const FALLBACK_CONTENT =
   'I cannot answer that yet. This early version handles direct stat questions. Try "what did I spend", "how many sessions", "is anything running", or "did my work ship".';
 
-/** Ordered intent table — first pattern match wins. Specific intents come
+/** Ordered intent table - first pattern match wins. Specific intents come
  *  before the broad `sessions` catch so "did my sessions ship" routes to ship. */
 const INTENTS: Array<{ pattern: RegExp; handle: Handler }> = [
-  { pattern: /\b(live|running|right now|in flight|active)\b/, handle: liveIntent },
+  { pattern: /\b(live|running|right now|in flight|active|waiting on me|needs me)\b/, handle: liveIntent },
   { pattern: /\b(cost|spen[dt]|price|bill|dollar|usd)\b|\$/, handle: costIntent },
   { pattern: /\b(ship|shipped|commit|landed)\b/, handle: shipIntent },
   { pattern: /surviv|overwritten|changed back|still on the branch/, handle: survivalIntent },
@@ -284,7 +298,7 @@ const INTENTS: Array<{ pattern: RegExp; handle: Handler }> = [
 ];
 
 /**
- * The pure grounded answerer. Exported for the honesty tests — everything it
+ * The pure grounded answerer. Exported for the honesty tests - everything it
  * says traces to a field of the snapshot or is an explicit "not measured /
  * can't answer"; there is no path that invents a number.
  */

@@ -1,0 +1,898 @@
+{
+  "schemaVersion": 1,
+  "definition": [
+    "scripts/check-actions-boundary.mjs"
+  ],
+  "note": "ADR 011 decision 11's boundary: what may remove, signal, or spawn outside the action runner. THIS FILE IS THE ONLY ESCAPE HATCH. Each entry names one site by file, enclosing function and call text, how many sites the key covers (`count`, exact), and what it `owns`: the Seorak-made place it acts on and what makes it, confirmed from the code. An undeclared site fails, an entry that matches nothing fails, and a count that differs fails. `gitSpawners` is the exact set of functions that may spawn git; a function outside it that does fails, and so does a listed one that no longer does. An entry's `script` names the source an osascript allowance runs, which the gate reads whole and scans. An entry's `callers`, allowed on a signal or git-args entry only, lists every call of the function its site is in; a call not listed, or a listed one gone, fails.",
+  "gitSpawners": [
+    {
+      "file": "git/runner.ts",
+      "function": "git",
+      "why": "The guarded git reader: spawnSync of `git` with a bounded timeout, its trimmed output or null, and the same command through an awaited execFile, ended after the same time or by the daemon's stop signal, for a file the daemon blames, for the log of a repository's momentum and for the diff of a run that the daemon tails."
+    },
+    {
+      "file": "git/runner.ts",
+      "function": "runGitStatus",
+      "why": "The guarded git runner for an exit status, with the same timeout."
+    },
+    {
+      "file": "integrity/diff-hygiene.ts",
+      "function": "runLocalGit",
+      "why": "execFileSync of `git --no-optional-locks` with every GIT_ variable cleared, for the diff hygiene checks of the session end hook and of `seorak verify`, and the same command through an awaited execFile, ended after 3 s or by the daemon's stop signal, for the Antigravity and OpenCode runs the daemon tails."
+    },
+    {
+      "file": "resources/git.ts",
+      "function": "spawnGit",
+      "why": "The resource ledger's git evidence, through runCapture's time and byte bounds, with `-C` the checkout's real path."
+    },
+    {
+      "file": "../sdk/seorak-ingest.ts",
+      "function": "runIsolatedGit",
+      "why": "The ingest sdk, shipped in the npm package, reads a repository's identity through git, isolated from its config."
+    }
+  ],
+  "entries": [
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::reclaimExclusiveProcessOwner::rmSync(companionPath, { force: true }) [companionPath = exclusiveOwnerCompanion(path, expected.token)]",
+      "count": 1,
+      "owns": "The name `companionPath` that this function's own `linkSync(path, companionPath)` created a moment earlier, removed only when `linked` says that link succeeded. `linkSync` fails with EEXIST when the name exists, so the name did not exist before it; `rmSync` without `recursive` removes that one name, and the owner record it links to (`path`) keeps its content. The gate never counts a link's destination as made (audit of 7beda292, F4), since a truncate through it would reach that content; this entry vouches for the removal of the name alone.",
+      "why": "A companion link that does not hold the expected owner must not be left behind for the next reclaim.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the path removed is not the name this function's linkSync created, the removal is recursive or a truncate, or it runs when the link did not succeed"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::actions/inbox.ts::takeActionRequest::renameSync(join(actionInboxDirectory(directory), name), taken) [taken = join(actionTakenDirectory(directory), name)]",
+      "count": 1,
+      "owns": "A request file the queue wrote into Seorak's action inbox, `actions/inbox/req_<32 hex>.json` in the Seorak folder (collectorDir: SEORAK_DIR, or ~/.seorak), its name checked against REQUEST_FILE first, moved to `actions/taken/` so only one run takes it.",
+      "why": "The runner's take, in a module the daemons reach because they queue requests there.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::actions/inbox.ts::retireTakenRequest::unlinkSync(join(actionTakenDirectory(directory), name))",
+      "count": 1,
+      "owns": "A taken request file in `actions/taken/` in the Seorak folder, its name checked against REQUEST_FILE, removed once its summary is in the audit.",
+      "why": "The runner's retire, in the same module as the queue.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::cli/uninstall.ts::removeInstalledService::rmSync(plistPath, { force: true }) [plistPath = launchAgentPlistPath()]",
+      "count": 1,
+      "owns": "Seorak's own LaunchAgent plist, `~/Library/LaunchAgents/app.seorak.collector.plist` (launchAgentPlistPath), removed after the service with that label is stopped.",
+      "why": "Uninstall removes what setup installed.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::cli/uninstall.ts::removeInstalledService::rmSync(actionsPlistPath, { force: true }) [actionsPlistPath = actionsLaunchAgentPlistPath()]",
+      "count": 1,
+      "owns": "Seorak's own on-demand actions LaunchAgent plist, `~/Library/LaunchAgents/app.seorak.actions.plist` (actionsLaunchAgentPlistPath), removed after the service with that label is stopped.",
+      "why": "Uninstall removes what setup installed.",
+      "acceptedOn": "2026-12-15",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::publishProcessOwner::rmSync(candidate, { force: true }) [candidate = `${path}.${owner.pid}.${owner.token}.candidate`]",
+      "count": 1,
+      "owns": "The candidate owner file this function wrote with writeDurableJson, `<owner path>.<pid>.<token>.candidate`, removed once it is linked into place or fails to be.",
+      "why": "A helper writes the file, so the made-here rule cannot see it.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::unlinkStableOwnershipArtifact::unlinkSync(artifactPath)",
+      "count": 1,
+      "owns": "An ownership artifact beside a collector lock (a name parseOwnershipArtifact recognises for that lock), while the lock has no canonical owner: one left incomplete by an actor process that is no longer alive, or a complete one whose owner token matches its name and whose owner process is no longer alive. Unlinked only if lstat shows the same regular file (device and inode) before and after.",
+      "why": "Dead-owner cleanup of the collector's own lock files.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::publishExclusiveProcessOwner::rmSync(companion, { force: true }) [companion = exclusiveOwnerCompanion(path, owner.token)]",
+      "count": 1,
+      "owns": "This process's companion owner file, `<lock>.<token>.owner`, published earlier in this call, removed when the canonical owner was not published.",
+      "why": "Publication rollback; the companion is written by a helper.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::releaseExclusiveProcessOwner::unlinkSync(path)",
+      "count": 1,
+      "owns": "A canonical owner file this process published (the lifecycle lock `<control folder>/<state key>.lock`, or the daemon owner file in the collector's state folder), unlinked only when it and this process's companion both carry this process's token and name the same device and inode.",
+      "why": "Release of a lock this process holds.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::releaseExclusiveProcessOwner::unlinkSync(companionPath) [companionPath = exclusiveOwnerCompanion(path, token)]",
+      "count": 1,
+      "owns": "This process's companion, `<lock>.<token>.owner`, after the canonical owner is unlinked, and only while it still carries this process's token and the same recorded device and inode.",
+      "why": "Release of a lock this process holds.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::reclaimExclusiveProcessOwner::renameSync(companionPath, claimPath) [claimPath = reclaimAnchorPath( companionPath, process.pid, randomUUID(), ); companionPath = exclusiveOwnerCompanion(path, expected.token)]",
+      "count": 1,
+      "owns": "The companion of an owner whose process is no longer alive and whose record is the one expected, renamed to a reclaim anchor `<companion>.reclaim.<pid>.<uuid>` this process names.",
+      "why": "Dead-owner reclaim of the collector's own lock files.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::reclaimExclusiveProcessOwner::renameSync(claim.anchor.path, transferredPath) [claim = inspectReclaimAnchor(companionPath, expected); transferredPath = reclaimAnchorPath( companionPath, process.pid, randomUUID(), )]",
+      "count": 1,
+      "owns": "A reclaim anchor whose claimant process is no longer alive, renamed to an anchor this process names, to take the reclaim over.",
+      "why": "Dead-owner reclaim of the collector's own lock files.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::completeExclusiveOwnerReclaim::unlinkSync(path)",
+      "count": 1,
+      "owns": "The canonical owner of a lock whose owner process is no longer alive and whose record is the one expected, unlinked to reclaim the lock.",
+      "why": "Dead-owner reclaim of the collector's own lock files.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::completeExclusiveOwnerReclaim::unlinkSync(claimPath)",
+      "count": 1,
+      "owns": "This process's reclaim anchor, after the reclaim.",
+      "why": "Dead-owner reclaim of the collector's own lock files.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::removeOwnedFile::unlinkSync(path)",
+      "count": 1,
+      "owns": "A hook capture lease, `<control folder>/<state key>.hooks/<token>.json`, only when its record carries this process's token.",
+      "why": "Release of a lease this process holds.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::hookCaptureLeaseStatus::unlinkSync(leasePath) [leasePath = join(paths.hookLeases, name)]",
+      "count": 1,
+      "owns": "A hook capture lease in `<control folder>/<state key>.hooks/` whose owner process is no longer alive.",
+      "why": "Dead-owner cleanup of the collector's own leases.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::hookCaptureLeaseStatus::rmdirSync(paths.hookLeases)",
+      "count": 1,
+      "owns": "The hook lease folder `<control folder>/<state key>.hooks`, removed with rmdirSync (only when empty, never recursively).",
+      "why": "Dead-owner cleanup of the collector's own leases.",
+      "acceptedOn": "2026-12-15",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::purgeCollectorStateDirectory::renameSync(paths.stateDir, tombstone) [tombstone = join(dirname(paths.stateDir), tombstoneName)]",
+      "count": 1,
+      "owns": "The collector's state folder, renamed by `seorak purge` to a tombstone `.seorak-purge-<token>` beside it, once its lifecycle record says a purge was requested, validateSafeTarget accepts it, and lstat shows the recorded device and inode.",
+      "why": "The developer's own purge of Seorak's state.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::purgeCollectorStateDirectory::rmSync(path, { recursive: true })",
+      "count": 1,
+      "owns": "That tombstone, removed recursively once lstat shows a folder, not a link, with the device and inode its lifecycle record holds.",
+      "why": "The developer's own purge of Seorak's state.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::daemon-log.ts::rotateDaemonLogIfNeeded::ftruncateSync(source, 0) [source = openSync(logPath, \"r+\"); source: number | undefined]",
+      "count": 1,
+      "owns": "The daemon log (daemonLogPath, opened here `r+`), truncated after its archive copy is renamed into place and synced, so launchd's open descriptors keep their inode.",
+      "why": "Log rotation of a file Seorak writes.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::removeLockDirectory::unlink(join(lockPath, entry)) [entry of entries]",
+      "count": 1,
+      "owns": "Each entry in the event log's lock folder, `events.lock/` in the Seorak folder (collectorDir: SEORAK_DIR, or ~/.seorak), once no owner it names is alive and either one it names is dead or the folder is past its stale window. An owner counts as dead too when its lock is older than 15 seconds and `ps` shows that another program has its process id now. The same for `settings.lock`, the lock of a settings save (settings-lock.ts), which takes this code.",
+      "why": "Abandoned-lock recovery of Seorak's own event log.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::removeLockDirectory::rename(join(lockPath, entry), `${lockPath}.${randomUUID()}.aside`) [entry of entries]",
+      "count": 1,
+      "owns": "A folder somebody made in the event log's lock folder `events.lock/`, moved with all it holds to `events.lock.<uuid>.aside` beside it, once no owner the lock names is alive and either one it names is dead or the lock is past its stale window. Nothing is deleted or replaced: the destination name is new. The same for `settings.lock/`, the lock of a settings save, which takes this code.",
+      "why": "Abandoned-lock recovery of Seorak's own event log, which otherwise stops every append until that folder is moved by hand.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "the call moves a path other than the one named here, its destination can exist, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::removeLockDirectory::rmdir(lockPath)",
+      "count": 1,
+      "owns": "The event log lock folder `events.lock`, removed with rmdir (so only when empty), and not when it listed entries of which this recovery removed none, since a successor may hold it. The same for `settings.lock`, the lock of a settings save (settings-lock.ts), which takes this code.",
+      "why": "Abandoned-lock recovery of Seorak's own event log.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::recoverAbandonedLock::unlink(lockPath)",
+      "count": 2,
+      "owns": "An event log lock at `events.lock` that is a file rather than a folder, whose owner process is no longer alive, by the same reading, or which is past the stale window. The same for `settings.lock`, the lock of a settings save (settings-lock.ts), which takes this code.",
+      "why": "Abandoned-lock recovery of Seorak's own event log.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::releaseLock::unlink(ownerPath)",
+      "count": 1,
+      "owns": "This process's owner token file in `events.lock/`, made by claimLock. The same for `settings.lock`, the lock of a settings save (settings-lock.ts), which takes this code.",
+      "why": "Release of a lock this process holds.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::releaseLock::rmdir(lockPath)",
+      "count": 1,
+      "owns": "The event log lock folder, removed only if empty. The same for `settings.lock`, the lock of a settings save (settings-lock.ts), which takes this code.",
+      "why": "Release of a lock this process holds.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::recoverAcknowledgedGenerationsUnlocked::unlink(acknowledgedEventLogPath(paths, generation)) [generation of acknowledged]",
+      "count": 1,
+      "owns": "A fully acknowledged prior event log generation, `events.acknowledged.<n>.jsonl` in the Seorak folder, left by a crash during rollover.",
+      "why": "Crash recovery of Seorak's own event log.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::compactAcknowledgedEventLog::rename(paths.events, acknowledgedPath) [acknowledgedPath = acknowledgedEventLogPath( paths, nextGeneration, ); paths = resolveEventLogPathContext()]",
+      "count": 1,
+      "owns": "The event log `events.jsonl` in the Seorak folder, renamed under its lock to `events.acknowledged.<n+1>.jsonl` once the shipping and attribution offsets both equal its size.",
+      "why": "Rollover of Seorak's own event log.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::install.ts::writeRegularFileNoFollow::ftruncateSync(fd, next.length) [fd = openSync(path, constants.O_RDWR | constants.O_CREAT | NO_FOLLOW_FLAGS, 0o666)]",
+      "count": 1,
+      "owns": "What stands behind the new text in an agent's settings file that Seorak is writing its hooks into or out of: in `seorak setup`, `seorak uninstall`, `seorak accounts`, and the daemon when the page connects a profile. The file is the agent's and not Seorak's: this function has just written the whole new text over it, with blanks over the rest of the old one, and it cuts only while that new text still stands at the start of the file.",
+      "why": "The file was emptied before a shorter text was written, so an uninstall that was killed in that moment left the agent without its settings.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "it cuts a file that does not start with the text this function has written, or runs on a file other than the settings file that `writeSettings` was given, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::ledger.ts::saveLedger::unlinkSync(backup) [backup = ledgerBackupPath()]",
+      "count": 1,
+      "owns": "`ledger.previous.json` in the Seorak folder (ledgerBackupPath), replaced by the current ledger.",
+      "why": "Seorak's own ledger rotation.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::ledger.ts::saveLedger::renameSync(path, backup) [backup = ledgerBackupPath(); path = ledgerPath()]",
+      "count": 1,
+      "owns": "`ledger.json` in the Seorak folder (ledgerPath), kept as the backup before the new one is renamed in.",
+      "why": "Seorak's own ledger rotation.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::ledger.ts::saveLedger::unlinkSync(path) [path = ledgerPath()]",
+      "count": 1,
+      "owns": "`ledger.json` when it does not parse, rather than keeping it as the backup.",
+      "why": "Seorak's own ledger rotation.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::mcp-setup.ts::runMcpRemove::rmSync(credPath, { force: true }) [credPath = mcpCliCredentialPath(directory)]",
+      "count": 1,
+      "owns": "`mcp-cli-credential.json` in the Seorak folder (mcpCliCredentialPath), removed by `seorak mcp remove` when it removes everything.",
+      "why": "The developer's own removal of a credential Seorak stored.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::repo-identity.ts::quarantineUnusableLedger::renameSync(path, dest) [dest = `${path}.unusable-${stamp}${attempt === 0 ? \"\" : `-${attempt}`}`]",
+      "count": 1,
+      "owns": "`repo-identity.json` in the Seorak folder (repoIdentityLedgerPath), when it does not parse, moved aside to `.unusable-<stamp>` beside it without overwriting an earlier one.",
+      "why": "Sets Seorak's own unusable file aside rather than losing it.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::resources/store.ts::moveAside::renameSync(path, aside) [aside = `${path}.unusable-${stamp(at)}-${n}`; aside = `${path}.unusable-${stamp(at)}`]",
+      "count": 1,
+      "owns": "`resources.sqlite` in the Seorak folder (resourcesDatabasePath), when it cannot be used, moved aside to `.unusable-<time>` beside it.",
+      "why": "Sets Seorak's own unusable store aside rather than losing it.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::resources/store.ts::moveAside::renameSync(path + suffix, aside + suffix) [aside = `${path}.unusable-${stamp(at)}-${n}`; aside = `${path}.unusable-${stamp(at)}`; suffix of [\"-wal\", \"-shm\"]]",
+      "count": 1,
+      "owns": "That store's `-wal` and `-shm` files, moved with it.",
+      "why": "Sets Seorak's own unusable store aside rather than losing it.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::session-cursors.ts::removeLegacyCandidate::rmSync(candidate.path)",
+      "count": 1,
+      "owns": "A legacy cursor file in the Seorak folder (`cursor-<session>` or `gitcursor-<session>`, legacyCursorPath), removed only when its content still equals what was read for the import.",
+      "why": "Migration of Seorak's own legacy cursors into its database.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::survival.ts::prunePending::unlinkSync(path)",
+      "count": 1,
+      "owns": "A pending survival cursor, `survival/<session>.json` in the Seorak folder (survivalPendingPath).",
+      "why": "Seorak's own cursor, pruned after a durable append.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the call removes a path other than the one named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "signal::resources/platform/exec.ts::killGroup::process.kill(-pid, \"SIGKILL\")",
+      "count": 1,
+      "owns": "The process group of a tool runCapture spawned itself. The tool is spawned detached, so it leads a new session and group whose id is its pid, and the group holds only that tool and its descendants. A group is signalled only while runCapture counts it live: on timeout, on overflow, on a spawn error, when the caller's signal aborts, and for every live group when this process exits. Its callers are listed in `callers`: runCapture's abandon, on the group of the tool it spawned, and killLiveToolGroups, on each group runCapture recorded.",
+      "why": "A stuck tool (ps, lsof, git, osascript) must never outlive a pass.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "the group signalled is not one runCapture spawned detached and still counts live",
+      "callers": [
+        "abandon::killGroup(group) [group = child.pid; group: number | null = null]",
+        "killLiveToolGroups::killGroup(pid) [pid of liveGroups]"
+      ]
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::device-login.ts::openBrowser::spawn(command, ...) [it runs `open`, a launcher, which runs what it is given; it runs `rundll32.exe`, which is not a listed read-only tool; it runs `xdg-open`, a launcher, which runs what it is given; its command may be `open`, `rundll32.exe` or `xdg-open`]",
+      "count": 1,
+      "owns": "The platform's direct URL opener given a URL validated by `safeBrowserUrl` (`https:` only, exact control-plane origin, no credentials, no ASCII control characters) or `safeDashboardBrowserUrl` (`https:` or loopback `http://127.0.0.1` / `http://localhost`, no credentials, no ASCII control characters): `open` on macOS, `rundll32.exe url.dll,FileProtocolHandler` on Windows (no shell), and `xdg-open` elsewhere.",
+      "why": "`seorak login` and `seorak open` open a validated page in the system browser.",
+      "acceptedOn": "2026-12-15",
+      "falsifiedWhen": "it runs anything but what is named here, receives an unvalidated URL, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::runtime-install.ts::ensureCollectorRuntime::spawnSync(executable, ...) [it runs `npm.cmd`, which is not a listed read-only tool; it runs `npm`, which is not a listed read-only tool; its command cannot be resolved; its command may be `npm`, `npm.cmd` or what `process.execPath` holds]",
+      "count": 1,
+      "owns": "A package manager asked to install the collector package at this version into Seorak's own runtime prefix (collectorRuntimeLayout under the collector's state folder), with --ignore-scripts, --omit=dev, --no-save and --no-package-lock: node running whatever script `npm_execpath` names, otherwise `npm` (`npm.cmd` on Windows).",
+      "why": "Background capture runs from Seorak's own runtime, not from a checkout.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::resources/platform/darwin.ts::measureMany::runCapture(osascript, ...) [it runs `/usr/bin/osascript`, a shell or script runner; its command cannot be resolved; its command may be `/usr/bin/osascript` or what `deps.osascript` holds]",
+      "count": 1,
+      "owns": "`/usr/bin/osascript` (or the path a test injects) running the JavaScript for Automation measure walk, jxaMeasureScript, which lists folders with getattrlistbulk and writes its walk to standard output. Its script is read whole and scanned.",
+      "why": "Sizes a folder without a process per file.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone",
+      "script": {
+        "file": "resources/platform/darwin.ts",
+        "symbol": "jxaMeasureScript",
+        "language": "jxa",
+        "boundFunctions": [
+          "getattrlistbulk",
+          "getattrlist",
+          "fgetattrlist",
+          "open",
+          "close"
+        ],
+        "frameworks": [
+          "Foundation"
+        ],
+        "classes": [
+          "NSFileHandle",
+          "NSMakeRange",
+          "NSMutableData",
+          "NSString"
+        ],
+        "selectors": [
+          "alloc",
+          "dataUsingEncoding",
+          "dataWithData",
+          "dataWithLength",
+          "fileHandleWithStandardInput",
+          "initWithDataEncoding",
+          "js",
+          "readDataToEndOfFile"
+        ]
+      }
+    },
+    {
+      "check": "actions-boundary",
+      "key": "escape::launchd.ts::inspectLaunchdService::spawnSync as the default of `spawn`",
+      "count": 1,
+      "owns": "The injectable spawn, defaulting to spawnSync, that runs `launchctl print gui/<uid>/<label>` (or `launchctl list <label>`) for Seorak's own labels, app.seorak.collector (LAUNCHD_LABEL) and app.seorak.actions (ACTIONS_LAUNCHD_LABEL). It reads a launchd job and removes nothing.",
+      "why": "Status and uninstall read whether Seorak's own services are loaded; the spawn is injectable for tests.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "escape::launchd.ts::launchdServiceLoaded::spawnSync as the default of `spawn`",
+      "count": 1,
+      "owns": "The same injectable spawn, passed on to inspectLaunchdService.",
+      "why": "Status reads whether Seorak's own services are loaded; the spawn is injectable for tests.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "escape::launchd.ts::stopLaunchdService::spawnSync as the default of `spawn`",
+      "count": 1,
+      "owns": "The same injectable spawn running `launchctl bootout gui/<uid>/<label>` (or `launchctl remove <label>`) and then the inspection, for Seorak's own labels (app.seorak.collector and app.seorak.actions), from `seorak stop` and uninstall. It stops Seorak's own launchd jobs and removes no path.",
+      "why": "The developer stops Seorak's own services; the spawn is injectable for tests.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::local-notify.ts::deliverLocalIntervention::runCapture(\"osascript\", ...) [it runs `osascript`, a shell or script runner]",
+      "count": 1,
+      "owns": "`osascript -e NOTIFY_SCRIPT` (one `display notification`), through runCapture, which the daemon does not wait for, with a 5 s timeout and the stop signal of `BannerQueue`. The intervention's text goes in as arguments, never as script. Its script is read whole and scanned.",
+      "why": "A nudge shows as a macOS notification.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone",
+      "script": {
+        "file": "local-notify.ts",
+        "symbol": "NOTIFY_SCRIPT",
+        "language": "applescript"
+      }
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::resources/platform/darwin.ts::processSnapshot::runCapture(lsof, ...) [its command cannot be resolved; its command may be `/usr/sbin/lsof` or what `deps.lsof` holds]",
+      "count": 1,
+      "owns": "`/usr/sbin/lsof` (LSOF), or the path a test injects as `deps.lsof`, listing the open files of this user's processes, or of the pids asked about, read-only (`-n -P -w -F0pfn`). It reads and removes nothing.",
+      "why": "The process snapshot reads which processes hold what open.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::resources/platform/darwin.ts::listeningPorts::runCapture(lsof, ...) [its command cannot be resolved; its command may be `/usr/sbin/lsof` or what `deps.lsof` holds]",
+      "count": 1,
+      "owns": "`/usr/sbin/lsof` (LSOF), or the path a test injects as `deps.lsof`, listing this user's listening TCP ports, or those of the pids asked about, read-only (`-n -P -w -iTCP -sTCP:LISTEN -F0pn`). It reads and removes nothing.",
+      "why": "The process snapshot reads which processes listen on a port.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::resources/git.ts::spawnGit::runCapture(options.git ?? \"git\", ...) [its command cannot be resolved; its command may be `git` or what `options.git` holds]",
+      "count": 1,
+      "owns": "`git`, or the binary a test injects as `options.git`, run by the declared git spawner spawnGit. Its arguments are checked by the git rule, not by this entry.",
+      "why": "Resource ownership reads a repository's state through git.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "reach-blind::local-plane.ts::packagedDashboardAssets::createRequire(import.meta.url).resolve( `${DASHBOARD_PACKAGE}/package.json`, )",
+      "count": 1,
+      "owns": "`createRequire(import.meta.url).resolve` asked for the path of `@seorak/dashboard/package.json`. It resolves a path and loads nothing.",
+      "why": "The daemon serves the packaged dashboard from wherever the package manager installed it.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "reach-blind::local-projection-thread.ts::#ensureWorker::new Worker(entry)",
+      "count": 1,
+      "owns": "A Worker running the local projection worker, at the path projectionWorkerEntry builds under the collector package: `src/local-projection-worker.ts`, or `dist/local-projection-worker.mjs` in a bundle. That file is a declared root of rule A's walk, so the walk reads what it imports.",
+      "why": "The daemon builds projections off its main thread.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::cli/setup.ts::cmdInitConfigured::spawnSync(\"launchctl\", ...) [it runs `launchctl`, a service manager, which signals and launches]",
+      "count": 4,
+      "owns": "`launchctl unload` then `launchctl load` on Seorak's own LaunchAgent plists, launchAgentPlistPath() (`app.seorak.collector`) and actionsLaunchAgentPlistPath() (`app.seorak.actions`), to reload Seorak's own services after setup.",
+      "why": "`seorak setup` loads the collector daemon and the on-demand reclaim runner it installed.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::cli/lifecycle.ts::cmdStart::spawnSync(\"launchctl\", ...) [it runs `launchctl`, a service manager, which signals and launches]",
+      "count": 2,
+      "owns": "`launchctl load` on Seorak's own LaunchAgent plists, launchAgentPlistPath() and (only if already written by setup) actionsLaunchAgentPlistPath().",
+      "why": "`seorak start` loads the installed background daemon and on-demand reclaim runner.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::launchd.ts::inspectLaunchdService::spawn(\"launchctl\", ...) [it runs `launchctl`, a service manager, which signals and launches]",
+      "count": 2,
+      "owns": "`launchctl print` on the Seorak service target (`app.seorak.collector` or `app.seorak.actions`), or `launchctl list` on its label, through the spawn the caller passes (spawnSync by default). It reads and changes nothing.",
+      "why": "Status, stop, and uninstall ask whether Seorak's own services are loaded.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::launchd.ts::bootoutService::spawn(\"launchctl\", ...) [it runs `launchctl`, a service manager, which signals and launches]",
+      "count": 2,
+      "owns": "`launchctl bootout` on the Seorak service target (`app.seorak.collector` or `app.seorak.actions`), or `launchctl remove` on its label, through the spawn stopLaunchdService passes on. It stops Seorak's own services.",
+      "why": "`seorak stop` and uninstall stop Seorak's own LaunchAgents.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::actions/inbox.ts::writeActionRequest::renameSync(staged, join(inbox, name)) [name = `${request.requestRef}.json`; staged = join(staging, name); { inbox, staging, folders } = prepare(directory)]",
+      "count": 1,
+      "owns": "A request file, `<requestRef>.json`, in Seorak's action inbox under the collector folder (prepare(directory)), published by renaming the file it staged with `wx` in the inbox's staging folder after re-verifying the folder inodes.",
+      "why": "A request reaches the runner whole or not at all.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::antigravity-tailer.ts::writeState::renameSync(tmp, statePath) [tmp = `${statePath}.tmp`]",
+      "count": 1,
+      "owns": "The Antigravity tailer's state file: antigravityTailStatePath() under the collector folder, or the path a caller passes as `options.statePath` (no caller in src passes one). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "The tailer resumes where it stopped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::capture-settings.ts::syncCaptureSettings::renameSync(tmp, path) [path = captureSettingsPath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "Seorak's capture settings file, captureSettingsPath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "Capture follows the settings the worker serves.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::codex-tailer.ts::writeState::renameSync(tmp, path) [path = codexTailStatePath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The Codex tailer's state file, codexTailStatePath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "The tailer resumes where it stopped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::collector-lifecycle.ts::writeDurableJson::renameSync(temporary, path) [temporary = `${path}.${randomUUID()}.tmp`]",
+      "count": 1,
+      "owns": "A collector lifecycle record its three callers name: `paths.lifecycle`, `paths.owner`, or an owner candidate beside the owner file (`<path>.<pid>.<token>.candidate`), all under the collector state folder. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is created with `wx`.",
+      "why": "Lifecycle and ownership records survive a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::commit-watcher.ts::saveWatchState::renameSync(tmp, path) [path = commitWatchStatePath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The commit watcher's state file, commitWatchStatePath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "The watcher resumes where it stopped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::compact-sync.ts::acknowledgeLocalEventMirror::renameSync(temporary, paths.offset) [paths = resolveEventLogPathContext(directory); temporary = `${paths.offset}.tmp`]",
+      "count": 1,
+      "owns": "The event log's offset file, `paths.offset` from resolveEventLogPathContext(directory). Replaced whole by an atomic write under the event log lock; the temporary beside it is opened with `w`, so a file already at that name is overwritten and then moved.",
+      "why": "The local mirror's acknowledgement is durable.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::connection.ts::writeConnectionValue::renameSync(temporary, path) [temporary = `${path}.${process.pid}.${Date.now()}.tmp`]",
+      "count": 1,
+      "owns": "Seorak's connection file, connectionPath() unless a caller passes another, refused if it is a symbolic link. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is created with `wx`.",
+      "why": "The saved connection survives a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::daemon-log.ts::rotateDaemonLogIfNeeded::renameSync(temporary, archivePath) [archivePath = options.archivePath ?? daemonLogArchivePath(); temporary = `${archivePath}.${process.pid}.${randomUUID()}.tmp`; temporary = undefined; temporary: string | undefined]",
+      "count": 1,
+      "owns": "The daemon log's archive, daemonLogArchivePath() (the daemon passes no other). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is created with `wx`.",
+      "why": "The daemon log stays bounded.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::daemon-log.ts::rotateDaemonLogIfNeeded::rmSync(temporary, { force: true }) [temporary = `${archivePath}.${process.pid}.${randomUUID()}.tmp`; temporary = undefined; temporary: string | undefined]",
+      "count": 1,
+      "owns": "The archive temporary this function created with `wx` beside daemonLogArchivePath(), removed in its finally when the rename did not happen. Held in a `let` set to undefined after the rename, so the gate does not count it as made.",
+      "why": "A failed rotation leaves no temporary behind.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::writeEventLogGeneration::rename(temporary, paths.generation) [temporary = `${paths.generation}.${randomUUID()}.tmp`]",
+      "count": 1,
+      "owns": "The event log's generation file, `paths.generation`. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is created with `wx`.",
+      "why": "The event log's generation survives a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-log.ts::compactAcknowledgedEventLog::unlink(acknowledgedPath) [acknowledgedPath = acknowledgedEventLogPath( paths, nextGeneration, )]",
+      "count": 1,
+      "owns": "The acknowledged generation, acknowledgedEventLogPath(paths, nextGeneration): the event log this function renamed aside, every byte of it already shipped and attributed (checked before the rename). Under the event log lock.",
+      "why": "Compaction reclaims what was already shipped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::event-rejections.ts::writeCheckpoint::rename(temporary, paths.rejectionCheckpoint) [temporary = `${paths.rejectionCheckpoint}.${randomUUID()}.tmp`]",
+      "count": 1,
+      "owns": "The event rejection checkpoint, `paths.rejectionCheckpoint`. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is created with `wx`.",
+      "why": "Rejections are not replayed after a crash.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::ledger.ts::saveLedger::renameSync(tmp, path) [path = ledgerPath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The file touch ledger, ledgerPath(). Replaced whole by an atomic write; the temporary beside it is opened with `w`, so a file already at that name is overwritten and then moved.",
+      "why": "The ledger survives a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::local-plane.ts::writeJsonFile::renameSync(temporary, path) [temporary = `${path}.tmp`]",
+      "count": 1,
+      "owns": "A local plane settings file its two callers name: captureSettingsPath(directory) or localSettingsPath(directory). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "Local settings survive a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::log-reader.ts::writeOffset::rename(tmp, path) [path = offsetPath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The shipping cursor, offsetPath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "Shipping resumes where it stopped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::mcp-setup.ts::writeStoredMcpCliCredential::renameSync(tmp, path) [path = mcpCliCredentialPath(directory); tmp = `${path}.tmp-${process.pid}`]",
+      "count": 1,
+      "owns": "The stored MCP CLI credential, mcpCliCredentialPath(directory), mode 0600. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "`seorak mcp` keeps its credential.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::opencode-tailer.ts::writeState::renameSync(tmp, statePath) [tmp = `${statePath}.tmp`]",
+      "count": 1,
+      "owns": "The OpenCode tailer's state file: openCodeTailStatePath() under the collector folder, or the path a caller passes as `options.statePath` (no caller in src passes one). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "The tailer resumes where it stopped.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::plane-binding.ts::mintSelfHostedCredential::renameSync(temporary, path) [temporary = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The self-hosted plane credential its one caller names, selfHostedCredentialPath(collectorDir()), mode 0600, minted when absent or on `--rotate`. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "A self-hosted plane gets its credential.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::repo-identity.ts::saveRepoIdentityLedger::renameSync(tmp, path) [path = repoIdentityLedgerPath(); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The repo identity ledger, repoIdentityLedgerPath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "Repo identities survive a crash whole.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::shipping-status.ts::writeShippingStatus::rename(temporaryPath, path) [path = shippingStatusPath(); temporaryPath = `${path}.tmp`]",
+      "count": 1,
+      "owns": "The shipping status snapshot, shippingStatusPath(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "`seorak status` reads what shipping last did.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::survival.ts::writePending::renameSync(tmp, path) [path = survivalPendingPath(pending.sessionId); tmp = `${path}.tmp`]",
+      "count": 1,
+      "owns": "A session's pending attribution file, survivalPendingPath(sessionId), in survivalPendingDir(). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "Pending attribution survives a restart.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::registry.ts::updateRegistry::renameSync(tmp, path) [path = reposRegistryPath(); tmp = `${path}.tmp-${process.pid}`]",
+      "count": 1,
+      "owns": "The local repo registry, reposRegistryPath() (`repos.json`), mode 0600. Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "No reader sees half a registry, and a crash leaves the old one whole.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::../sdk/seorak-ingest.ts::registerLocalRepo::renameSync(tmpPath, registryPath) [registryPath = join(stateDir, \"repos.json\"); tmpPath = `${registryPath}.tmp-${process.pid}`]",
+      "count": 1,
+      "owns": "The local repo registry, `repos.json` in resolveSeorakStateDir(options.stateDir). Replaced whole by an atomic write: a temporary beside it, written and renamed over it. The temporary is written without `x`, so a file already at the temporary's name is overwritten and then moved.",
+      "why": "The ingest sdk records which repositories it has seen.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "git::../../types/src/integrity.ts::<module>::[ \"clean\", \"stale_verification\", \"hygiene_warning\", \"unverified\", ]",
+      "count": 1,
+      "owns": "RUN_VERIFICATION_STATUSES, the run verification statuses as a list of strings. No spawn reads it; its first value only reads as `git clean`.",
+      "why": "The public wire catalog of verification statuses.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "git::../../types/src/resources.ts::<module>::[ \"clean\", \"trash\", \"remove_worktree\", \"stop\", \"clear_lock\", ]",
+      "count": 1,
+      "owns": "RESOURCE_FIX_ACTIONS, the fix actions the runner may take, as a list of strings. No spawn reads it; its first value only reads as `git clean`.",
+      "why": "The public wire catalog of fix actions.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it removes or replaces anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::machine-hardware.ts::defaultRunSysctl::spawnSync(\"sysctl\", ...) [it runs `sysctl`, which is not a listed read-only tool]",
+      "count": 1,
+      "owns": "`sysctl -n` with the keys its callers in machine-hardware.ts pass, each a literal list of names to read (`kern.memorystatus_vm_pressure_level`, `machdep.cpu.brand_string`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`, `vm.swapusage`). `-n` with names only reads; a `name=value` would write, and no caller passes one.",
+      "why": "The machine view reads memory pressure and the chip.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::machine-sampling.ts::readSysctl::runCapture(\"sysctl\", ...) [it runs `sysctl`, which is not a listed read-only tool]",
+      "count": 1,
+      "owns": "`sysctl -n` with names to read, each a literal: `vm.swapusage` and `kern.memorystatus_vm_pressure_level` in machine-sampling.ts, and the brand, core and memory keys `readMachineHardwareProfile` in machine-hardware.ts asks for (`machdep.cpu.brand_string`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`). `-n` with a name only reads; a `name=value` would write, and no caller passes one.",
+      "why": "The daemon's machine tick and its capacity and preflight answers read swap, memory pressure and the hardware without holding its event loop.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::resources/platform/darwin.ts::defaultReadFinderFlag::runCapture(\"/usr/bin/defaults\", ...) [it runs `/usr/bin/defaults`, which is not a listed read-only tool]",
+      "count": 1,
+      "owns": "`/usr/bin/defaults read com.apple.finder <key>`, the key one of the two literals its caller passes through finderFlag (`FXICloudDriveDesktop`, `FXICloudDriveDocuments`). `read` only reads.",
+      "why": "The footprint knows whether Desktop and Documents sync to iCloud.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "git-args::resources/git.ts::guardedContent::spawnGit(real, args, options, left) [its arguments are what `args` holds, which the gate does not follow]",
+      "count": 1,
+      "owns": "The arguments runGit passed to guardedContent, its only caller, held by `callers`: runGit has already matched them with isLedgerCall against LEDGER_CALLS (resources/git.ts), every one a read-only call; guardedContent runs it after its own fixed GUARD_CALL, which the gate reads.",
+      "why": "The ledger reads work tree content only behind its guard.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, a caller not in `callers` calls guardedContent, or the site is gone",
+      "callers": [
+        "runGit::guardedContent(real, args, options, guard) [guard = options.guard ?? defaultPrivacyGuard(); real = guard.resolve(dir)]"
+      ]
+    },
+    {
+      "check": "actions-boundary",
+      "key": "git-args::resources/git.ts::runGit::spawnGit(real, args, options, options.timeoutMs) [its arguments are what `args` holds, which the gate does not follow]",
+      "count": 1,
+      "owns": "The arguments a caller passes to runGit, run only when isLedgerCall matches them against LEDGER_CALLS (resources/git.ts): a fixed list of read-only calls whose only free slots are an object id, a full ref name or a path after `--`, each checked so it cannot be read as an option.",
+      "why": "The resource ledger reads git state for the footprint.",
+      "acceptedOn": "2026-12-09",
+      "falsifiedWhen": "it runs anything but what is named here, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::accounts-registry.ts::writeAccountProfiles::renameSync(tmp, path) [path = accountsRegistryPath(directory); tmp = `${path}.${process.pid}.${randomBytes(4).toString(\"hex\")}.tmp`]",
+      "count": 1,
+      "owns": "The local-only multi-account registry, accountsRegistryPath(directory) (`accounts.json`), mode 0600. Replaced whole by an atomic write: an exclusive `wx` temporary beside it renamed into place.",
+      "why": "Local profile registrations survive a crash whole without leaving a torn registry.",
+      "acceptedOn": "2026-12-19",
+      "falsifiedWhen": "it removes or replaces anything but accountsRegistryPath(directory), or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::account-quota-probe.ts::writeAccountQuotaCache::renameSync(tmp, path) [path = accountQuotaCachePath(directory); tmp = `${path}.${process.pid}.${randomBytes(4).toString(\"hex\")}.tmp`]",
+      "count": 1,
+      "owns": "The local-only quota poll timing/status cache, accountQuotaCachePath(directory) (`account-quota-cache.json`), mode 0600. Replaced whole by an atomic write: an exclusive `wx` temporary beside it renamed into place.",
+      "why": "Quota polling backoff and cache timestamps survive a crash whole.",
+      "acceptedOn": "2026-12-19",
+      "falsifiedWhen": "it removes or replaces anything but accountQuotaCachePath(directory), or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "spawn::account-quota-probe.ts::readDarwinKeychainSecret::runCapture(\"/usr/bin/security\", ...) [it runs `/usr/bin/security`, which is not a listed read-only tool]",
+      "count": 1,
+      "owns": "`/usr/bin/security find-generic-password -s <serviceName> -w` through runCapture, which the daemon awaits, with a 2 s timeout and the daemon's stop signal. Up to 4 KB of its stderr is read to tell a refusal from a login that is not there. POST /accounts/refresh and the quota tick wait for it, and hold nobody else meanwhile but another poll of the same account. It is called only when a Claude Code profile has opt-in local quota polling enabled, or SEORAK_ACCOUNT_QUOTA_POLL=1 is set. `find-generic-password` is strictly read-only and the returned token stays ephemeral in memory.",
+      "why": "Reads an opted-in Claude Code profile's existing CLI OAuth access token from macOS Keychain to query Anthropic's usage endpoint without persisting tokens.",
+      "acceptedOn": "2026-12-24",
+      "falsifiedWhen": "it runs any security subcommand other than find-generic-password, persists the token, or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::local-project-icons.ts::removeExistingOverrides::unlinkSync(realTarget) [realTarget = realpathSync(target)]",
+      "count": 1,
+      "owns": "Custom project icon override files under projectIconsDir(directory) (`~/.seorak/project-icons/<repoId>.{png,webp,jpg,jpeg,svg}`), verified with `realpathSync` and `isInsideRoot(realTarget, realDir)` before `unlinkSync`.",
+      "why": "Clears prior extension siblings when the user replaces or resets a local project icon override.",
+      "acceptedOn": "2026-12-20",
+      "falsifiedWhen": "it removes any file outside projectIconsDir(directory), or the site is gone"
+    },
+    {
+      "check": "actions-boundary",
+      "key": "removal::local-project-icons.ts::saveCustomOverride::renameSync(tempPath, finalPath) [finalPath = join(realDir, `${repoId}${ext}`); tempPath = join(realDir, `.${repoId}.${process.pid}.${Date.now()}.tmp`)]",
+      "count": 1,
+      "owns": "A custom project icon override file under projectIconsDir(directory), atomically published by renaming a mode-0600 temporary file written in the same directory.",
+      "why": "Local project icon uploads land whole without leaving partial image files.",
+      "acceptedOn": "2026-12-20",
+      "falsifiedWhen": "it replaces anything outside projectIconsDir(directory), or the site is gone"
+    }
+  ]
+}

@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   collectorRuntimeLayout,
   collectorRuntimeOrigin,
   collectorRuntimeReady,
+  durableBinDir,
   ensureCollectorRuntime,
+  type CollectorRuntimeLayout,
 } from "../src/runtime-install.ts";
 
 const roots: string[] = [];
@@ -21,6 +23,23 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+function writeEntryPoints(layout: CollectorRuntimeLayout): void {
+  mkdirSync(layout.binDir, { recursive: true });
+  writeFileSync(join(layout.packageRoot, "package.json"), '{"name":"seorak","version":"1.2.3"}\n');
+  for (const file of [
+    "seorak.mjs",
+    "daemon.mjs",
+    "hook-session-start.mjs",
+    "hook-tool-use.mjs",
+    "hook-session-end.mjs",
+    "hook-notification.mjs",
+    "hook-user-prompt.mjs",
+    "hook-turn-end.mjs",
+  ]) {
+    writeFileSync(join(layout.binDir, file), "");
+  }
+}
+
 describe("durable collector runtime", () => {
   it("uses a versioned directory inside Seorak state", () => {
     const layout = collectorRuntimeLayout("/tmp/seorak-state", "1.2.3");
@@ -33,27 +52,13 @@ describe("durable collector runtime", () => {
   it("requires the collector entry points and dashboard dependency together", () => {
     const root = temporaryRoot();
     const layout = collectorRuntimeLayout(root, "1.2.3");
-    mkdirSync(layout.binDir, { recursive: true });
-    writeFileSync(
-      join(layout.packageRoot, "package.json"),
-      '{"name":"seorak","version":"1.2.3"}\n',
-    );
-    for (const file of [
-      "seorak.mjs",
-      "daemon.mjs",
-      "hook-session-start.mjs",
-      "hook-tool-use.mjs",
-      "hook-session-end.mjs",
-      "hook-notification.mjs",
-      "hook-user-prompt.mjs",
-    ]) {
-      writeFileSync(join(layout.binDir, file), "");
-    }
-
+    writeEntryPoints(layout);
     expect(collectorRuntimeReady(layout)).toBe(false);
     const dashboard = join(layout.prefix, "node_modules", "@seorak", "dashboard");
     mkdirSync(dashboard, { recursive: true });
     writeFileSync(join(dashboard, "package.json"), '{}\n');
+    expect(collectorRuntimeReady(layout)).toBe(false);
+    writeFileSync(join(layout.prefix, "complete"), "");
     expect(collectorRuntimeReady(layout)).toBe(true);
   });
 
@@ -87,6 +92,62 @@ describe("durable collector runtime", () => {
         npm_config_cache: "/var/cache/npm",
       }),
     ).toBe("ephemeral");
+  });
+
+  // As pnpm 8, 9, 10 and 11 and bun 1.5 name them. The folder goes with the cache
+  // or after a day, and hooks that name a script in it stop.
+  it.each([
+    ["pnpm 8", "/home/dev/.local/share/pnpm/store/v3/tmp/dlx-11286/node_modules/.pnpm/seorak@1.2.3/node_modules/seorak"],
+    ["pnpm 10", "/home/dev/.cache/pnpm/dlx/0aaf91045d2c/1a2a7144ad0-2a46/node_modules/.pnpm/seorak@1.2.3/node_modules/seorak"],
+    ["bunx", "/home/dev/.bun/install/cache/.bunx-501/seorak@latest@124/node_modules/seorak"],
+    ["an older bunx", "/tmp/bunx-501-seorak@latest/node_modules/seorak"],
+  ])("knows the temporary folder of %s", (_name, packageRoot) => {
+    expect(collectorRuntimeOrigin(packageRoot, join(packageRoot, "dist"), {})).toBe("ephemeral");
+  });
+
+  it.each([
+    "/home/dev/pnpm/store",
+    "/mnt/work/.pnpm-store",
+  ])("tells `pnpm dlx` from a global install where both run out of the store %s", (store) => {
+    const packageRoot = `${store}/v11/links/@/seorak/1.2.3/87d8/node_modules/seorak`;
+    const origin = (path: string) =>
+      collectorRuntimeOrigin(packageRoot, join(packageRoot, "dist"), { PATH: path });
+    expect(origin("/home/dev/.cache/pnpm/dlx/01690e4c/my1a3dv6-8y3/node_modules/.bin:/usr/bin")).toBe("ephemeral");
+    expect(origin("/home/dev/pnpm/bin:/usr/bin")).toBe("durable");
+  });
+
+  // pnpm 11 and bun name themselves there. Node was given a program that is not
+  // JavaScript, or one that does not know npm's options, and setup always failed.
+  it.each([
+    ["/usr/lib/node_modules/npm/bin/npm-cli.js", true],
+    ["/home/dev/node_modules/.bin/pnpm", false],
+    ["/home/dev/.bun/bin/bun", false],
+  ])("installs with npm, also when npm_execpath is %s", (npm_execpath, isNpm) => {
+    const root = temporaryRoot();
+    const packageRoot = join(root, ".bunx-501", "seorak@latest", "node_modules", "seorak");
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(join(packageRoot, "package.json"), '{"name":"seorak","version":"1.2.3"}\n');
+    const commands: string[][] = [];
+    expect(() =>
+      ensureCollectorRuntime(join(root, "state"), {
+        packageRoot,
+        binDir: join(packageRoot, "dist"),
+        env: { npm_execpath },
+        runInstall: (executable, args) => {
+          commands.push([executable, ...args.slice(0, 2)]);
+          return { status: 1 };
+        },
+      }),
+    ).toThrow("could not make Seorak available");
+    expect(commands[0]?.slice(0, 2)).toEqual(
+      isNpm ? [process.execPath, npm_execpath] : [process.platform === "win32" ? "npm.cmd" : "npm", "install"],
+    );
+  });
+
+  it("does not take a project folder for a temporary one", () => {
+    for (const root of ["/home/dev/dlx/app/node_modules/seorak", "/home/dev/bunx/node_modules/seorak"]) {
+      expect(collectorRuntimeOrigin(root, join(root, "dist"), {})).toBe("durable");
+    }
   });
 
   // A global install is already durable. Staging a second copy moved the
@@ -127,13 +188,13 @@ describe("durable collector runtime", () => {
       '{"name":"seorak","version":"1.2.3"}\n',
     );
 
-    let command: { executable: string; args: readonly string[] } | null = null;
+    const commands: Array<{ executable: string; args: readonly string[] }> = [];
     const state = join(root, "state");
     const result = ensureCollectorRuntime(state, {
       packageRoot,
       binDir,
       runInstall(executable, args) {
-        command = { executable, args };
+        commands.push({ executable, args });
         const layout = collectorRuntimeLayout(state, "1.2.3");
         mkdirSync(layout.binDir, { recursive: true });
         writeFileSync(
@@ -148,6 +209,7 @@ describe("durable collector runtime", () => {
           "hook-session-end.mjs",
           "hook-notification.mjs",
           "hook-user-prompt.mjs",
+          "hook-turn-end.mjs",
         ]) {
           writeFileSync(join(layout.binDir, file), "");
         }
@@ -161,9 +223,44 @@ describe("durable collector runtime", () => {
     expect(result.installed).toBe(true);
     expect(result.origin).toBe("ephemeral");
     expect(result.version).toBe("1.2.3");
-    expect(command?.args).toContain("seorak@1.2.3");
-    expect(command?.args).toContain("--ignore-scripts");
-    expect(command?.args).toContain("--no-save");
+    expect(commands[0]?.args).toContain("seorak@1.2.3");
+    expect(commands[0]?.args).toContain("--ignore-scripts");
+    expect(commands[0]?.args).toContain("--no-save");
+  });
+
+  // npm unpacks all packages at once, so the entry points can stand there while a
+  // package they import is half written. npm itself takes such a package for installed.
+  it("stages a copy again that a killed npm left half written, and one that is done never", () => {
+    const root = temporaryRoot();
+    const packageRoot = join(root, "_npx", "9f2", "node_modules", "seorak");
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(join(packageRoot, "package.json"), '{"name":"seorak","version":"1.2.3"}\n');
+    const state = join(root, "state");
+    const folders: string[] = [];
+    const stage = (killed: boolean) =>
+      ensureCollectorRuntime(state, {
+        packageRoot,
+        binDir: join(packageRoot, "dist"),
+        runInstall(_executable, args) {
+          const layout = collectorRuntimeLayout(state, "1.2.3");
+          expect(args).toContain(layout.prefix);
+          expect(existsSync(join(layout.prefix, "node_modules"))).toBe(false);
+          folders.push(basename(layout.prefix));
+          writeEntryPoints(layout);
+          const dashboard = join(layout.prefix, "node_modules", "@seorak", "dashboard");
+          mkdirSync(dashboard, { recursive: true });
+          writeFileSync(join(dashboard, "package.json"), "{}\n");
+          if (killed) throw new Error("killed");
+          return { status: 0 };
+        },
+      });
+    expect(() => stage(true)).toThrow("killed");
+    expect(() => stage(true)).toThrow("killed");
+    const staged = stage(false);
+    expect(staged.installed).toBe(true);
+    expect(stage(false)).toEqual({ ...staged, installed: false });
+    expect(durableBinDir(state, { packageRoot, binDir: join(packageRoot, "dist") })).toBe(staged.binDir);
+    expect(folders).toEqual(["1.2.3", "1.2.3_2", "1.2.3_3"]);
   });
 
   // Collapsing every cause into "check that npm can reach the registry" told an

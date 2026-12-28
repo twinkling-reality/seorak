@@ -41,4 +41,20 @@ export const ACTIVITY_WIDGETS: WidgetDef[] = [
     dataKeys: ['dashboard'],
     drillTarget: { view: 'outcomes', tab: 'sessions', q: 'ended-by-day' },
   },
+  {
+    id: 'machine-load',
+    name: 'machine load',
+    description:
+      'Time the machine spent past one full set of its cores, who spent it, and what ran while it was full.',
+    category: 'activity',
+    scope: 'both',
+    viz: 'data-list',
+    w: 12,
+    h: 3,
+    minW: 6,
+    minH: 3,
+    fitContent: true,
+    dataKeys: ['machine_load'],
+    drillTarget: { view: 'activity', tab: 'machine', q: 'saturation' },
+  },
 ];

@@ -35,37 +35,60 @@
  * Codex with Claude, whose `tool.call` already fires on PostToolUse, after the call ran.
  *
  * HONEST-EMPTY (ADR-T6, as amended by CODEX-CAPTURE): tokens and cost ship on the
- * `session.tokens` carrier (ADR-C2). `errored` ships on SHELL calls only (ADR-C5), read
- * from the exec header and never from the command's own stdout, which could otherwise
- * fabricate an error against itself. It stays ABSENT on every other tool, and absent is
- * not false: the worker's rate keys on PRESENCE, so an unobservable call lands in neither
- * leg. ApplyPatch gets NO error leg on purpose — `patch_apply_end.success` is `true` on
- * 866 of 866 rows across every version, because a FAILED patch emits no end row at all,
- * so stamping it would pin a fabricated 0% error rate. NO session.end, ever — Codex writes
+ * `session.tokens` carrier (ADR-C2). `errored` ships on SHELL calls (ADR-C5), read from the
+ * exec header or the end row of the command and never from the command's own stdout, which
+ * could otherwise fabricate an error against itself. A patch that was not applied carries
+ * `errored: true`, so that it counts as no edit, and an applied one `errored: false`: with
+ * one leg alone the rate of patches would read 0% or 100%. One gap stays: a patch of a
+ * code mode script whose text did not match leaves no row but the script's own output.
+ * Everywhere else it stays ABSENT, and absent is not false: the worker's rate keys on
+ * PRESENCE, so an unobservable call lands in neither leg. NO session.end, ever: Codex writes
  * no end record, so `endReason` stays false permanently and the worker's reaper closes
  * silent sessions (CAPABILITY-CONTRACT ADR-11). A turn_aborted is a TURN abort, not a
  * session end.
  */
+import { isAbsolute, normalize, resolve } from "node:path";
 import {
   resolveCapabilities,
+  type GitContext,
+  type ResolvedSessionCapabilities,
+  type SessionCompactEvent,
   type SessionEvent,
+  type SessionIntegrityEvent,
   type SessionPromptEvent,
   type SessionStartEvent,
   type ToolCallEvent,
+  type VerificationCheckKind,
 } from "@seorak/types";
 import { classifyBranchWorkType } from "../branch-work-type.ts";
 import { captureSettings } from "../capture-settings.ts";
-import { codexQuotaEventId, codexRolloutEventId } from "../codex-event-id.ts";
+import { codexEventId, codexQuotaEventId, codexRolloutEventId } from "../codex-event-id.ts";
 import {
   lineCount,
-  sumEditLineCounts,
   unifiedDiffLineCounts,
   type EditLineCounts,
 } from "../edit-lines.ts";
 import { AGENT_VERSION_SHAPE } from "../emit.ts";
 import { fileIdentityForPath } from "../file-id.ts";
-import { momentumEnabled, repoIdentityOrCwd } from "../git.ts";
-import { registerRepoFromCwd } from "../registry.ts";
+import { finishSteps, type GitSteps, momentumEnabled } from "../git.ts";
+import {
+  callResultFields,
+  heldCheckResult,
+  holdCheck,
+  type HeldCheck,
+} from "../command-line/held-check.ts";
+import {
+  addCallToReceipt,
+  classifyEditToolName,
+  countsTowardReceipt,
+  emptyRunReceiptState,
+  receiptFromState,
+  type ReceiptCall,
+  type RunReceiptState,
+} from "../integrity/receipt.ts";
+import { isPlainObject, isoInstant, resetInstant } from "../json-guards.ts";
+import { folderAtStart, keepStart, type SessionFolder, type SessionRepo } from "./passive.ts";
+import { countsOf, wireModelId } from "./types.ts";
 
 /**
  * Per-file tail state, owned + persisted by the tailer (codex-tailer.ts) and
@@ -105,6 +128,83 @@ export interface CodexFileState {
    *  UPDATE. Persisted with the byte cursor: a tick boundary routinely falls between a
    *  call and its result, and losing this map would strand the call unemitted. */
   pendingCalls: Record<string, CodexPendingCall>;
+  /** Optional parent session/thread id when this rollout was spawned or forked. */
+  parentSessionId?: string;
+  /** Optional root session/thread id anchoring the multi-agent DAG. */
+  rootSessionId?: string;
+  /** Optional non-negative depth in the multi-agent DAG. */
+  depth?: number;
+  /** Working directory from `session_meta.cwd` (LOCAL ONLY, never shipped). */
+  cwd?: string;
+  /** Timestamp of the most recent parsed row in this rollout. */
+  lastActivityAt?: string;
+  /** Byte offset at which inferred idle `session.delta` + `session.integrity` last fired. */
+  inferredEndOffset?: number;
+  /** Start HEAD sha recorded at `session_meta` when momentum is on (LOCAL ONLY). */
+  startSha?: string | null;
+  /** Git context recorded at `session_meta` when momentum is on. */
+  startGitContext?: GitContext;
+  /** What this session's emitted calls earned toward its receipt. Null when a build
+   *  that kept no such state read part of the file: that part is unknown until the
+   *  tailer has read it again, and a session gets no receipt without it. */
+  receipt: RunReceiptState | null;
+  /** Calls that began after a check that is still running, kept out of `receipt` until
+   *  that check has its result, because a receipt is earned in the order calls began. */
+  waitingCalls: CodexWaitingCall[];
+  /** Set by the first `item_completed` row: this CLI reports the end of a command in a
+   *  row of its own, so one that outlives its result row is held until that row comes. */
+  itemRows?: true;
+  /** How many rows ended an item of a kind that this adapter does not know, by kind. */
+  unknownItems?: Record<string, number>;
+  /** When the newest edit counted in `receipt` was made. */
+  lastEditAt?: string;
+}
+
+/** What the receipt needs of one emitted call, with the time the call began. */
+export type CodexWaitingCall = ReceiptCall & { at: string };
+
+export interface CodexSessionLineage {
+  parentSessionId?: string;
+  rootSessionId?: string;
+  depth?: number;
+}
+
+/**
+ * Extract multi-agent DAG lineage from a Codex `session_meta` payload when
+ * `parent_thread_id`, `forked_from_id`, `root_thread_id`, or nested
+ * `source.subagent.thread_spawn` metadata is present.
+ */
+export function extractCodexSessionLineage(
+  payload: Record<string, unknown>,
+): CodexSessionLineage {
+  const source = isPlainObject(payload.source) ? payload.source : undefined;
+  const subagent =
+    source && isPlainObject(source.subagent) ? source.subagent : undefined;
+  const threadSpawn =
+    subagent && isPlainObject(subagent.thread_spawn)
+      ? subagent.thread_spawn
+      : undefined;
+  const parentSessionId =
+    str(payload.parent_thread_id) ??
+    str(payload.forked_from_id) ??
+    (threadSpawn ? str(threadSpawn.parent_thread_id) : undefined);
+  const rootSessionId =
+    str(payload.root_thread_id) ??
+    (threadSpawn ? str(threadSpawn.root_thread_id) : undefined) ??
+    parentSessionId;
+  const rawDepth =
+    num(payload.depth) ?? (threadSpawn ? num(threadSpawn.depth) : undefined);
+  const depth =
+    rawDepth !== undefined && Number.isInteger(rawDepth) && rawDepth >= 0
+      ? rawDepth
+      : parentSessionId !== undefined
+        ? 1
+        : undefined;
+  return {
+    ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+    ...(rootSessionId !== undefined ? { rootSessionId } : {}),
+    ...(depth !== undefined ? { depth } : {}),
+  };
 }
 
 /**
@@ -119,16 +219,34 @@ export interface CodexFileState {
  * a different one, which the PK cannot collapse.
  */
 export interface CodexPendingCall {
+  /** The file key when the call was read, for its id. A cut since then changes the key. */
+  key?: string;
   /** Byte offset of the CALL row. The event-id anchor. */
   offset: number;
   /** The CALL's own timestamp. A tool.call's `at` is when the call HAPPENED, not when it
    *  returned, so deferring emission moves no row across a day boundary in the trends. */
   at: string;
   toolName: CodexToolName;
+  /** What each end of the command says about a check in it. The command is not kept. */
+  check?: HeldCheck;
+  /** The kind of a check that was counted, as unknown, before it ended. */
+  givenUpKind?: VerificationCheckKind;
+  /** A newer check of that kind has a result, so this one no longer changes the receipt. */
+  overtaken?: true;
+  /** The result row came while the command was still running in the background. */
+  yielded?: true;
+  /** A script of code mode, whose own commands are reported while it runs. */
+  script?: true;
+  /** A command or patch was reported while the script ran. Those are the calls then, and
+   *  the script around them is none, as other agents write no row for such a thing. */
+  reported?: true;
+  /** A patch that was stored after a day, without a result. It can still wait for its
+   *  approval, and its end row must not store it again then. */
+  released?: true;
 }
 
-/** The three tool buckets this adapter emits. `Shell` is the only one whose result carries
- *  an exit code, and therefore the only one that can ever carry `errored` (ADR-C5). */
+/** The three tool buckets this adapter emits. `Shell` carries `errored` when its exit code
+ *  is known, `ApplyPatch` when it is known whether the patch was applied (ADR-C5). */
 export type CodexToolName = "Shell" | "ApplyPatch" | "other";
 
 /**
@@ -171,6 +289,8 @@ export function initialCodexFileState(): CodexFileState {
     prevTokens: null,
     tokensByModel: {},
     pendingCalls: {},
+    receipt: emptyRunReceiptState(),
+    waitingCalls: [],
   };
 }
 
@@ -204,10 +324,6 @@ const AGENT = "codex" as const;
  */
 export const CODEX_MIN_SUPPORTED_CLI_VERSION = "0.116.0";
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 /**
  * The leading numeric dot-triple of a version string, or null when it does not start with
  * one. A prerelease suffix is IGNORED: `0.145.0-alpha.18` compares as 0.145.0, because a
@@ -228,14 +344,37 @@ function versionTriple(raw: string): [number, number, number] | null {
  * one would warn on every future format the pin has not learned yet.
  */
 function isBelowSupportedFloor(raw: unknown): boolean {
-  if (typeof raw !== "string" || !AGENT_VERSION_SHAPE.test(raw)) return false;
+  return (compareVersion(raw, CODEX_MIN_SUPPORTED_CLI_VERSION) ?? 0) < 0;
+}
+
+/** Below, at or above 0 as `raw` is older than, equal to or newer than `version`; null when unreadable. */
+function compareVersion(raw: unknown, version: string): number | null {
+  if (typeof raw !== "string" || !AGENT_VERSION_SHAPE.test(raw)) return null;
   const seen = versionTriple(raw);
-  const floor = versionTriple(CODEX_MIN_SUPPORTED_CLI_VERSION);
-  if (seen === null || floor === null) return false;
-  for (let i = 0; i < 3; i++) {
-    if (seen[i]! !== floor[i]!) return seen[i]! < floor[i]!;
-  }
-  return false;
+  const than = versionTriple(version);
+  if (seen === null || than === null) return null;
+  return seen[0] - than[0] || seen[1] - than[1] || seen[2] - than[2];
+}
+
+/** From this version on interactive shell work goes through scripts (code mode). */
+const FIRST_SCRIPT_VERSION = "0.144.3";
+/** From this version on the rollout has a row for each command that a script ran. */
+const FIRST_ITEM_ROW_VERSION = "0.148.0";
+
+/**
+ * What a session of this CLI version can report. The registry says "none" of the results
+ * of checks, because it speaks for a stored session that declares nothing, and those hold
+ * none. The versions whose results this adapter reads declare "both". Between the two
+ * versions above a check can run inside a script and leave no trace, so there a run
+ * without a check on record proves nothing, and an unreadable version claims nothing.
+ */
+function codexCapabilities(cliVersion: unknown): ResolvedSessionCapabilities {
+  const known = resolveCapabilities(AGENT);
+  const since = (version: string): boolean => (compareVersion(cliVersion, version) ?? -1) >= 0;
+  const readsResults =
+    since(FIRST_ITEM_ROW_VERSION) ||
+    (since(CODEX_MIN_SUPPORTED_CLI_VERSION) && !since(FIRST_SCRIPT_VERSION));
+  return readsResults ? { ...known, verification: "both" } : known;
 }
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -279,12 +418,22 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
  *                         attributed to the model `turn_context` last named. It
  *                         is session-scoped because the row carries NO call id
  *                         — per-call tokens would be a fabricated attribution.
+ *     context_compacted → session.compact.
+ *     item_completed    → the rows of CLI 0.148.0 and newer (surveyed 2026-12-24 with
+ *                         0.142.5 to 0.180.0 against a local model server):
+ *                         UserMessage → session.prompt, ContextCompaction →
+ *                         session.compact, FileChange → as patch_apply_end,
+ *                         CommandExecution → the exit code of a held Shell call, or a
+ *                         Shell call of its own for a command that a code mode script
+ *                         ran. The command is classified and discarded; its output and
+ *                         cwd are never read. Any other item is dropped.
+ *     task_started      → releases what an earlier turn left without a result.
  *     agent_message / agent_reasoning → dropped (prose).
  *     exec_command_end  → dropped (0.128-only; carries command/stdout/stderr/cwd).
  *     mcp_tool_call_end → dropped for now (invocation/result payloads; the
  *                         result leg is item 4's job).
- *     task_started / task_complete / turn_aborted / web_search_end /
- *     context_compacted / thread_rolled_back / error / image_generation_end
+ *     task_complete / turn_aborted / web_search_end /
+ *     thread_rolled_back / error / image_generation_end
  *                       → dropped (lifecycle/UI chatter; task_complete carries
  *                         last_agent_message — prose).
  *   response_item
@@ -295,12 +444,14 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
  *                         "other" (Codex dynamic tools are an OPEN vocabulary —
  *                         tap/exec/spawn_agent/… — and must never ship raw, the
  *                         mcp__ lesson). Arguments (cmd text, workdir) never read.
- *     custom_tool_call  → apply_patch REQUEST rows dropped (patch_apply_end is
- *                         the applied truth; both would double-count the tool);
- *                         other custom tools HELD as tool.call "other".
+ *     custom_tool_call  → HELD. An apply_patch request is taken away by the end row of
+ *                         the patch, and emitted with `errored` when its result row
+ *                         comes first, because a patch that was not applied can have
+ *                         no end row. Other custom tools are tool.call "other".
  *     function_call_output / custom_tool_call_output
- *                       → RELEASES the held call as a tool.call. On a Shell call
- *                         ONLY, lifts the exit code from the HEADER preamble (never
+ *                       → RELEASES the held call as a tool.call. On a patch, reads
+ *                         whether it was applied. On a Shell call,
+ *                         lifts the exit code from the HEADER preamble (never
  *                         from the command's own stdout, which could print the exit
  *                         line and fabricate an error against itself) and stamps
  *                         `errored`. Everything else about the row — stdout, stderr,
@@ -326,6 +477,18 @@ export function parseRolloutLine(
   fileBasename: string,
   state: CodexFileState,
 ): SessionEvent[] {
+  return finishSteps(rolloutLineSteps(line, byteOffset, fileBasename, state))!;
+}
+
+/** `parseRolloutLine` for the daemon, which awaits git with `stop`. Null once that is aborted
+ *  while git was asked. `state` is half changed then, and the line has to be read again. */
+export function* rolloutLineSteps(
+  line: string,
+  byteOffset: number,
+  fileBasename: string,
+  state: CodexFileState,
+  stop?: AbortSignal,
+): GitSteps<SessionEvent[] | null> {
   if (state.skip) return [];
 
   let row: unknown;
@@ -340,36 +503,52 @@ export function parseRolloutLine(
   // one: an unparseable value is both a dishonest event time and a free-text
   // channel to the wire (review finding). Drop the row — no honest time, no event.
   const at = str(row.timestamp);
-  if (at === undefined || !Number.isFinite(Date.parse(at))) return [];
+  if (at === undefined || isoInstant(Date.parse(at)) === null) return [];
+  if (state.lastActivityAt === undefined || Date.parse(at) > Date.parse(state.lastActivityAt)) {
+    state.lastActivityAt = at;
+  }
   const payload = isPlainObject(row.payload) ? row.payload : {};
 
   switch (row.type) {
     case "session_meta":
-      return handleSessionMeta(payload, at, byteOffset, fileBasename, state);
+      return yield* handleSessionMeta(payload, at, byteOffset, fileBasename, state, stop);
     // The model in force for the turns that follow. Emits NOTHING — it only moves the
     // token attribution pointer (CODEX-CAPTURE ADR-C2). Every other key on this row
     // (personality, workspace_roots, …) is free-form and stays unread.
+    //
+    // `turn_context.model` is free text from a tailed file and it SHIPS (it keys the
+    // pricing table), so `wireModelId` holds it to the pin the emit backstop enforces.
+    // A model that fails the pin CLEARS the pointer rather than leaving the previous
+    // one in force: otherwise a session that switches from gpt-5.6-sol to a model we
+    // cannot name would book the second model's tokens, at the first model's price,
+    // under the first model's id.
     case "turn_context": {
-      const model = str(payload.model);
-      if (model !== undefined && MODEL_SHAPE.test(model)) state.activeModel = model;
+      if ("model" in payload) {
+        const model = str(payload.model);
+        state.activeModel = model === undefined ? null : (wireModelId(model) ?? null);
+      }
       return [];
     }
     case "event_msg": {
       if (state.sessionId === null) return []; // unattributable (no meta yet)
       if (payload.type === "patch_apply_end") {
-        return handlePatchApplyEnd(payload, at, byteOffset, fileBasename, state.sessionId);
+        return handlePatchApplyEnd(payload, at, byteOffset, fileBasename, state.sessionId, state);
       }
       if (payload.type === "token_count") {
         return handleTokenCount(payload, at, byteOffset, fileBasename, state);
       }
       if (payload.type === "user_message") {
-        const prompt: SessionPromptEvent = {
-          kind: "session.prompt",
-          eventId: codexRolloutEventId(state.sessionId, fileBasename, byteOffset),
-          sessionId: state.sessionId,
-          at,
-        };
-        return [prompt];
+        return [promptEvent(state.sessionId, fileBasename, byteOffset, at)];
+      }
+      if (payload.type === "context_compacted") {
+        return [compactEvent(state.sessionId, fileBasename, byteOffset, at)];
+      }
+      if (payload.type === "item_completed" && isPlainObject(payload.item)) {
+        state.itemRows = true;
+        return handleItemCompleted(payload, payload.item, at, byteOffset, fileBasename, state);
+      }
+      if (payload.type === "task_started") {
+        return releaseAbandonedCalls(state, fileBasename);
       }
       return [];
     }
@@ -388,17 +567,26 @@ export function parseRolloutLine(
         // can prove it will not be sent again; and misclassifying a shell call as `other`
         // would silently drop the one stampable error leg this adapter has.
         const toolName = name === "exec_command" || name === "shell" ? "Shell" : "other";
-        return holdCall(state, payload.call_id, byteOffset, at, toolName, fileBasename);
+        const check = toolName === "Shell" ? holdRequestedCheck(payload.arguments) : undefined;
+        return holdCall(state, payload.call_id, fileBasename, {
+          offset: byteOffset,
+          at,
+          toolName,
+          ...(check !== undefined ? { check } : {}),
+        });
       }
       if (payload.type === "custom_tool_call") {
         const name = str(payload.name);
         if (name === undefined) return [];
-        // apply_patch REQUEST rows: the matching patch_apply_end event is the applied
-        // truth (and carries the changes); emitting both double-counts the tool. It gets
-        // no pending entry either, so its result row (which DOES carry `Exit code: 0` on
-        // every success) is correctly ignored: there is no tool.call for it to land on.
-        if (name === "apply_patch") return [];
-        return holdCall(state, payload.call_id, byteOffset, at, "other", fileBasename);
+        // The end row of a patch holds what it changed, and takes the request held here
+        // with it. A patch that was not applied can have no end row at all: its request is
+        // then released by its result row.
+        return holdCall(state, payload.call_id, fileBasename, {
+          offset: byteOffset,
+          at,
+          toolName: name === "apply_patch" ? "ApplyPatch" : "other",
+          ...(name === "exec" ? { script: true as const } : {}),
+        });
       }
       if (
         payload.type === "function_call_output" ||
@@ -420,12 +608,6 @@ export function parseRolloutLine(
 function sanitizeVersion(raw: unknown): string {
   return typeof raw === "string" && AGENT_VERSION_SHAPE.test(raw) ? raw : "unknown";
 }
-
-/** Model-id pin, same posture as the version pin: `turn_context.model` is a free-text
- *  field from a tailed file and it SHIPS (it keys the pricing table), so it must look
- *  like a model id or it does not travel. All 6 ids in the local corpus pass
- *  (gpt-5.6-sol, gpt-5.5, gpt-5.4-mini, gpt-5.4, gpt-5.1-codex, gpt-5-codex). */
-const MODEL_SHAPE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 const num = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? v : undefined;
@@ -509,10 +691,10 @@ function readQuotaWindow(slot: unknown): {
   const resetsAtSeconds = num(slot.resets_at);
   if (resetsAtSeconds === undefined) return null;
 
-  const resetsAt = new Date(resetsAtSeconds * 1000);
-  if (Number.isNaN(resetsAt.getTime())) return null;
+  const resetsAt = resetInstant(resetsAtSeconds * 1000);
+  if (resetsAt === null) return null;
 
-  return { windowMinutes, usedPercent, resetsAt: resetsAt.toISOString() };
+  return { windowMinutes, usedPercent, resetsAt };
 }
 
 /**
@@ -547,6 +729,26 @@ const EXEC_BODY_MARKER = /(?:^|\n)Output:\n/;
  * a line that merely CONTAINS the phrase is not Codex's header line.
  */
 const EXIT_LINE = /^Process exited with code (-?\d+)$/;
+const WALL_TIME_LINE = /^Wall time:\s*([0-9]+(?:\.[0-9]+)?)\s*seconds?$/;
+
+/** Parse Codex's exec header `Wall time: <sec> seconds` before `Output:\n` (content-free). */
+export function shellWallTimeMs(output: unknown): number | undefined {
+  if (typeof output !== "string") return undefined;
+  const body = EXEC_BODY_MARKER.exec(output);
+  if (body === null) return undefined;
+  const header = output.slice(0, body.index);
+  for (const line of header.split("\n")) {
+    const match = WALL_TIME_LINE.exec(line.trim());
+    if (match !== null) {
+      const sec = Number(match[1]);
+      if (Number.isFinite(sec) && sec >= 0) {
+        const ms = Math.round(sec * 1000);
+        if (ms <= 86_400_000) return ms;
+      }
+    }
+  }
+  return undefined;
+}
 
 /**
  * The exit code of a SHELL result, or null when the row does not honestly carry one
@@ -599,6 +801,14 @@ export function shellExitCode(output: unknown): number | null {
   // or the user aborted the turn. None of them is a failed call, and none of them is a
   // passed one.
   return null;
+}
+
+/** Whether the header says that the command went on in the background. */
+function stillRunning(output: unknown): boolean {
+  if (typeof output !== "string") return false;
+  const body = EXEC_BODY_MARKER.exec(output);
+  const header = body === null ? output : output.slice(0, body.index);
+  return /^Process running with session ID \d+$/m.test(header);
 }
 
 /**
@@ -726,7 +936,7 @@ function handleTokenCount(
   const model = state.activeModel;
   if (model === null) return events;
 
-  const acc = state.tokensByModel[model] ?? {
+  const acc = countsOf(state.tokensByModel, model) ?? {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
@@ -773,13 +983,14 @@ function handleTokenCount(
  * rebuild the start anchored on the PERSISTED `startOffset`, so the retry
  * carries the exact same event id as the lost attempt.
  */
-function handleSessionMeta(
+function* handleSessionMeta(
   payload: Record<string, unknown>,
   at: string,
   byteOffset: number,
   fileBasename: string,
   state: CodexFileState,
-): SessionEvent[] {
+  stop: AbortSignal | undefined,
+): GitSteps<SessionEvent[] | null> {
   const sessionId = str(payload.id);
   const cwd = str(payload.cwd);
 
@@ -790,7 +1001,9 @@ function handleSessionMeta(
     if (state.startEmitted || state.sessionId !== sessionId || state.startOffset === null) {
       return [];
     }
-    return [buildSessionStart(payload, at, state.startOffset, fileBasename, state.sessionId)];
+    const folder = yield* folderAtStart(cwd ?? "", at, state, { sessionId: state.sessionId, branch: false }, stop);
+    if (folder === null) return null;
+    return [buildSessionStart(payload, at, state.startOffset, fileBasename, state.sessionId, folder)];
   }
 
   if (sessionId === undefined || cwd === undefined) {
@@ -800,24 +1013,48 @@ function handleSessionMeta(
     return [];
   }
 
-  // Machine-initiated threads are skipped, deterministically (ADR-T7):
-  // `thread_source: "subagent"` and the source-object subagent spawn are the
-  // OBSERVED shapes; any OTHER non-"user" thread_source (a future fork/replay
-  // kind) skips too — fail closed, because a fork COPIES parent history and
-  // tailing it re-emits that history under a new session id, a cross-session
-  // double count the event-id PK cannot collapse. Undercount over fabrication.
+  // Machine-initiated threads are skipped, deterministically (ADR-T7), and they
+  // are recognised by their FORK FIELDS, not by the free-form `thread_source`
+  // label. A fork COPIES parent history, and tailing it re-emits that history
+  // under a new session id, a cross-session double count the event-id PK cannot
+  // collapse; a subagent's work folds into its parent. Over the 367-rollout local
+  // corpus of 2026-09-29, every thread of either kind carries `parent_thread_id`
+  // and a `source.subagent` object (200 also carry `forked_from_id`), whatever
+  // its thread_source says ("subagent", "guardian_review"). Labels WITHOUT those
+  // fields ("chatgpt_handoff", "agent_created_thread", an orchestrator's own tag
+  // such as "halcyonic") start from an empty history and are real work, so they
+  // count. `thread_source: "subagent"` still skips on its own, as a belt.
   const source = payload.source;
-  const threadSource = payload.thread_source;
+  const lineage = extractCodexSessionLineage(payload);
+  if (lineage.parentSessionId !== undefined) {
+    state.parentSessionId = lineage.parentSessionId;
+  }
+  if (lineage.rootSessionId !== undefined) {
+    state.rootSessionId = lineage.rootSessionId;
+  }
+  if (lineage.depth !== undefined) {
+    state.depth = lineage.depth;
+  }
   const isMachineThread =
-    (typeof threadSource === "string" && threadSource !== "user") ||
+    payload.thread_source === "subagent" ||
+    str(payload.forked_from_id) !== undefined ||
+    str(payload.parent_thread_id) !== undefined ||
     (isPlainObject(source) && "subagent" in source);
 
   state.sessionId = sessionId;
   state.startOffset = byteOffset;
+  state.cwd = cwd;
   if (isMachineThread) {
     state.skip = true;
     return [];
   }
+
+  // cwd is consumed LOCALLY: salted repoId + basename label, and registering
+  // the repo so the daemon's momentum sweep covers it (git momentum is
+  // tool-independent, so the Codex repo gets it for free). The path never ships.
+  const folder = yield* folderAtStart(cwd, at, state, { sessionId, branch: false }, stop);
+  if (folder === null) return null;
+  keepStart(state, folder);
 
   // A below-floor version captures FINE, minus the two measurements this adapter no longer
   // reads for it (CODEX_MIN_SUPPORTED_CLI_VERSION), and the resulting events look exactly
@@ -832,7 +1069,7 @@ function handleSessionMeta(
     );
   }
 
-  return [buildSessionStart(payload, at, byteOffset, fileBasename, sessionId)];
+  return [buildSessionStart(payload, at, byteOffset, fileBasename, sessionId, folder)];
 }
 
 /** Build the session.start (shared by first emission and the owed-start retry).
@@ -844,14 +1081,8 @@ function buildSessionStart(
   startOffset: number,
   fileBasename: string,
   sessionId: string,
+  { repo, githubRepository }: SessionFolder,
 ): SessionStartEvent {
-  // cwd is consumed LOCALLY: salted repoId + basename label, and registering
-  // the repo so the daemon's momentum sweep covers it (git momentum is
-  // tool-independent — the Codex repo gets it for free). The path never ships.
-  const cwd = str(payload.cwd) ?? "";
-  const { repoId, repoLabel } = repoIdentityOrCwd(cwd);
-  if (momentumEnabled()) registerRepoFromCwd(cwd, at);
-
   // Work-type from the branch RECORDED IN THE META (Codex wrote it at session
   // start — honest even when the tail runs hours later and the repo has moved
   // on). Classified to the closed enum; the branch string is discarded. Same
@@ -866,28 +1097,280 @@ function buildSessionStart(
     eventId: codexRolloutEventId(sessionId, fileBasename, startOffset),
     sessionId,
     at,
-    repoId,
-    repoLabel,
+    ...repo,
     agent: AGENT,
     // The tool's own word (session_meta.cli_version), e.g. "0.142.5", pinned to
     // a version SHAPE — the per-version capability future keys on this. Never
     // an env guess, never free text.
     agentVersion: sanitizeVersion(payload.cli_version),
-    capabilities: resolveCapabilities(AGENT),
+    capabilities: codexCapabilities(payload.cli_version),
     ...(branchWorkType !== undefined ? { branchWorkType } : {}),
+    ...(githubRepository !== null ? { githubRepository } : {}),
+  };
+}
+
+function deriveChangeLineCounts(change: unknown): EditLineCounts | undefined {
+  if (!isPlainObject(change)) return undefined;
+  const diff = str(change.unified_diff);
+  const content = str(change.content);
+  if (change.type === "update" && diff !== undefined) {
+    return unifiedDiffLineCounts(diff);
+  }
+  if (change.type === "add" && content !== undefined) {
+    return { added: lineCount(content), removed: 0 };
+  }
+  if (change.type === "delete" && content !== undefined) {
+    return { added: 0, removed: lineCount(content) };
+  }
+  return undefined;
+}
+
+function resolveCodexFilePath(rawPath: string, cwd: string | undefined): string {
+  if (rawPath.length === 0) return rawPath;
+  if (isAbsolute(rawPath)) return normalize(rawPath);
+  if (cwd && isAbsolute(cwd)) return normalize(resolve(cwd, rawPath));
+  return rawPath;
+}
+
+function holdRequestedCheck(rawArgs: unknown): HeldCheck | undefined {
+  let parsed: Record<string, unknown> | undefined;
+  if (isPlainObject(rawArgs)) {
+    parsed = rawArgs;
+  } else if (typeof rawArgs === "string" && rawArgs.trim().startsWith("{")) {
+    try {
+      const obj: unknown = JSON.parse(rawArgs);
+      if (isPlainObject(obj)) parsed = obj;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!parsed) return undefined;
+  let commandText: string | undefined;
+  if (typeof parsed.cmd === "string") {
+    commandText = parsed.cmd;
+  } else if (typeof parsed.command === "string") {
+    commandText = parsed.command;
+  } else if (Array.isArray(parsed.command)) {
+    commandText = quotedLine(parsed.command);
+  }
+  if (!commandText) return undefined;
+  const ownShell = typeof parsed.shell === "string" && /(?:^|\/)(?:da)?sh$/.test(parsed.shell);
+  return holdCheck(ownShell ? quotedLine([parsed.shell, "-c", commandText]) : commandText);
+}
+
+/** An argument list as a line. Quoted, so that `["bash", "-lc", "npm test"]` stays one script. */
+function quotedLine(parts: readonly unknown[]): string {
+  return parts
+    .filter((part): part is string => typeof part === "string")
+    .map((part) => `'${part.replaceAll("'", "'\\''")}'`)
+    .join(" ");
+}
+
+/**
+ * The end of an item, which CLI 0.148.0 and newer write in place of `user_message`,
+ * `patch_apply_end` and `context_compacted`. An older thread that a newer CLI goes on
+ * with keeps the older rows, so both are read; no version was seen to write both.
+ */
+function handleItemCompleted(
+  payload: Record<string, unknown>,
+  item: Record<string, unknown>,
+  at: string,
+  byteOffset: number,
+  fileBasename: string,
+  state: CodexFileState,
+): SessionEvent[] {
+  const sessionId = state.sessionId;
+  if (sessionId === null) return [];
+  switch (item.type) {
+    case "UserMessage":
+      return [promptEvent(sessionId, fileBasename, byteOffset, at)];
+    case "ContextCompaction":
+      return [compactEvent(sessionId, fileBasename, byteOffset, at)];
+    case "FileChange":
+      return handlePatchApplyEnd(
+        { call_id: item.id, success: item.status === "completed", changes: item.changes },
+        at,
+        byteOffset,
+        fileBasename,
+        sessionId,
+        state,
+      );
+    case "CommandExecution":
+      return handleCommandEnd(payload, item, at, byteOffset, fileBasename, state);
+    default:
+      noteUnknownItem(state, item.type);
+      return [];
+  }
+}
+
+/** Kinds of items that end without an event. Those with a call have rows of their own. */
+const ITEMS_WITHOUT_EVENT: ReadonlySet<string> = new Set([
+  "AgentMessage",
+  "CollabAgentToolCall",
+  "DynamicToolCall",
+  "EnteredReviewMode",
+  "ExitedReviewMode",
+  "Extension",
+  "FunctionCallOutput",
+  "HookPrompt",
+  "ImageGeneration",
+  "ImageView",
+  "McpToolCall",
+  "Plan",
+  "Reasoning",
+  "SubAgentActivity",
+  "WebSearch",
+]);
+
+const MAX_UNKNOWN_KINDS = 16;
+
+/** Count a kind of item that a newer Codex brought, for `seorak status` to name it. Only a
+ *  plain word is kept, because the name comes from the transcript. */
+function noteUnknownItem(state: CodexFileState, type: unknown): void {
+  if (typeof type === "string" && ITEMS_WITHOUT_EVENT.has(type)) return;
+  const kind = typeof type === "string" && /^[A-Za-z]{1,40}$/.test(type) ? type : "unnamed";
+  const counts = (state.unknownItems ??= {});
+  const rows = Object.hasOwn(counts, kind) ? counts[kind]! : 0;
+  if (rows > 0 || Object.keys(counts).length < MAX_UNKNOWN_KINDS) counts[kind] = rows + 1;
+}
+
+/** A command that a script of code mode ran has no request or result row of its own. */
+const SCRIPT_COMMAND_ID = /^exec-/;
+
+/** When a command of a script began. Its end row is the only one it has. */
+function scriptCommandAt(payload: Record<string, unknown>, endedAt: string): string {
+  const startedAt = isoInstant(num(payload.started_at_ms) ?? Number.NaN);
+  return startedAt !== null && Date.parse(startedAt) <= Date.parse(endedAt) ? startedAt : endedAt;
+}
+
+/** The times under which the events that hold this row's offset in their id can be stored. */
+export function codexRowTimes(row: Record<string, unknown>): string[] {
+  const at = str(row.timestamp);
+  if (at === undefined || isoInstant(Date.parse(at)) === null) return [];
+  return isPlainObject(row.payload) ? [at, scriptCommandAt(row.payload, at)] : [at];
+}
+
+/**
+ * The end of a command, with the exit code. It gives a held call its result. A command of
+ * a script is a call of its own. Any other id was emitted when its result row came.
+ */
+function handleCommandEnd(
+  payload: Record<string, unknown>,
+  item: Record<string, unknown>,
+  at: string,
+  byteOffset: number,
+  fileBasename: string,
+  state: CodexFileState,
+): SessionEvent[] {
+  const sessionId = state.sessionId;
+  const id = str(item.id);
+  if (sessionId === null || id === undefined) return [];
+  const pending = state.pendingCalls[id];
+  const durationMs = itemDurationMs(item.duration);
+
+  if (pending !== undefined) {
+    // Without an exit code the command never started. Its result row says so.
+    if (typeof item.exit_code !== "number") return [];
+    delete state.pendingCalls[id];
+    return [
+      emitShellCall(state, fileBasename, pending, {
+        exitCode: commandExitCode(item.exit_code, pending.yielded === true),
+        durationMs,
+      }),
+    ];
+  }
+  if (!SCRIPT_COMMAND_ID.test(id)) return [];
+  noteScriptWork(state);
+
+  const check = holdFinishedCheck(item.command);
+  return [
+    emitShellCall(
+      state,
+      fileBasename,
+      {
+        offset: byteOffset,
+        at: scriptCommandAt(payload, at),
+        toolName: "Shell",
+        ...(check !== undefined ? { check } : {}),
+      },
+      { exitCode: commandExitCode(item.exit_code, true), durationMs },
+    ),
+  ];
+}
+
+/** No row names the script that a command belongs to, so each one that runs counts. */
+function noteScriptWork(state: CodexFileState): void {
+  for (const pending of Object.values(state.pendingCalls)) {
+    if (pending.script === true) pending.reported = true;
+  }
+}
+
+const SIGKILL_EXIT_CODE = 137;
+
+/**
+ * The exit code of a finished command, or null when it says nothing about the command:
+ * Codex writes -1 for one it interrupted, and kills one that is still in the background
+ * when the program ends.
+ */
+function commandExitCode(raw: unknown, mayBeBackground: boolean): number | null {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) return null;
+  return mayBeBackground && raw === SIGKILL_EXIT_CODE ? null : raw;
+}
+
+function itemDurationMs(raw: unknown): number | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const secs = num(raw.secs);
+  const nanos = num(raw.nanos);
+  if (secs === undefined || nanos === undefined) return undefined;
+  const ms = Math.round(secs * 1000 + nanos / 1e6);
+  return ms >= 0 && ms <= 86_400_000 ? ms : undefined;
+}
+
+/** `["/bin/bash", "-lc", "npm test"]`: the last part is the command when a shell runs it. */
+function holdFinishedCheck(command: unknown): HeldCheck | undefined {
+  if (!Array.isArray(command)) return undefined;
+  const parts = command.filter((part): part is string => typeof part === "string");
+  // Another `sh` may read the line in its own way, which only the whole command tells.
+  const viaShell =
+    parts.length === 3 && /(?:^|[/\\])(?:ba|z)sh(?:\.exe)?$/.test(parts[0]!) && /^-l?c$/.test(parts[1]!);
+  return holdCheck(viaShell ? parts[2]! : quotedLine(parts));
+}
+
+function promptEvent(
+  sessionId: string,
+  fileBasename: string,
+  byteOffset: number,
+  at: string,
+): SessionPromptEvent {
+  return {
+    kind: "session.prompt",
+    eventId: codexRolloutEventId(sessionId, fileBasename, byteOffset),
+    sessionId,
+    at,
+  };
+}
+
+function compactEvent(
+  sessionId: string,
+  fileBasename: string,
+  byteOffset: number,
+  at: string,
+): SessionCompactEvent {
+  return {
+    kind: "session.compact",
+    eventId: codexRolloutEventId(sessionId, fileBasename, byteOffset),
+    sessionId,
+    at,
+    trigger: "auto",
   };
 }
 
 /**
- * patch_apply_end → ONE tool.call "ApplyPatch". `changes` is keyed by ABSOLUTE
- * path; values carry `unified_diff` (updates) or `content` (adds). Both are
- * read here to COUNT and discarded (unifiedDiffLineCounts / lineCount — the
- * same derive-on-machine move as Claude's LCS edit counts). Edit lines ride
- * only a successful apply (success !== true → the edit never landed; counts
- * would be fiction) and only under the lineCounts capture toggle. The salted
- * file identity rides only when the patch touched EXACTLY one file — a
- * multi-file patch gets counts but no single-file identity (absent, never a
- * fabricated pick) — and only under the fileSignals toggle.
+ * patch_apply_end → per-file `ApplyPatch` `tool.call` events when multiple files
+ * are modified (`codexEventId` with `patch:${i}`), and a single `ApplyPatch`
+ * anchored on `codexRolloutEventId` when 0 or 1 file is modified. This preserves
+ * 100% of single-file coordinates while giving multi-file Codex patches full
+ * salted `fileId` attribution for `ledger.ts` line survival and collision tracking.
  */
 function handlePatchApplyEnd(
   payload: Record<string, unknown>,
@@ -895,52 +1378,76 @@ function handlePatchApplyEnd(
   byteOffset: number,
   fileBasename: string,
   sessionId: string,
+  state: CodexFileState,
 ): SessionEvent[] {
-  const call = bareToolCall(sessionId, fileBasename, byteOffset, at, "ApplyPatch");
-  if (payload.success !== true || !isPlainObject(payload.changes)) return [call];
+  const callId = str(payload.call_id);
+  if (callId !== undefined) {
+    const stored = state.pendingCalls[callId]?.released === true;
+    delete state.pendingCalls[callId];
+    if (stored) return [];
+    if (SCRIPT_COMMAND_ID.test(callId)) noteScriptWork(state);
+  }
+  if (payload.success !== true) {
+    const refused = bareToolCall(sessionId, fileBasename, byteOffset, at, "ApplyPatch");
+    refused.errored = true;
+    return [countCall(state, refused)];
+  }
+  // A patch that changed no file is a call, but no edit for the receipt to count.
+  if (!isPlainObject(payload.changes)) {
+    return [bareToolCall(sessionId, fileBasename, byteOffset, at, "ApplyPatch")];
+  }
 
   const settings = captureSettings();
-  const paths = Object.keys(payload.changes);
+  const sortedPaths = Object.keys(payload.changes).sort();
+  if (sortedPaths.length === 0) {
+    return [bareToolCall(sessionId, fileBasename, byteOffset, at, "ApplyPatch")];
+  }
 
-  if (settings.lineCounts) {
-    const parts: EditLineCounts[] = [];
-    for (const change of Object.values(payload.changes)) {
-      if (!isPlainObject(change)) continue;
-      // The three observed change shapes (corpus 2026-07-10: update ×909 with a
-      // unified_diff, add ×133 and delete ×13 both carrying `content`). The
-      // `type` value decides the SIGN: a deleted file's content is REMOVED
-      // lines — counting it as added would sign-invert the one sanctioned
-      // head-to-head stat (review finding, repro'd on the real corpus). An
-      // unrecognized type (drift) contributes nothing — an undercount, never
-      // a guess.
-      const diff = str(change.unified_diff);
-      const content = str(change.content);
-      if (change.type === "update" && diff !== undefined) {
-        parts.push(unifiedDiffLineCounts(diff));
-      } else if (change.type === "add" && content !== undefined) {
-        parts.push({ added: lineCount(content), removed: 0 });
-      } else if (change.type === "delete" && content !== undefined) {
-        parts.push({ added: 0, removed: lineCount(content) });
+  const events: SessionEvent[] = [];
+  const isMultiFile = sortedPaths.length > 1;
+
+  for (let i = 0; i < sortedPaths.length; i++) {
+    const filePath = sortedPaths[i]!;
+    const resolvedPath = resolveCodexFilePath(filePath, state.cwd);
+    const change = payload.changes[filePath];
+    const call: ToolCallEvent = isMultiFile
+      ? {
+          kind: "tool.call",
+          eventId: codexEventId(sessionId, `${fileBasename}:${byteOffset}:patch:${i}`),
+          sessionId,
+          at,
+          toolName: "ApplyPatch",
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0,
+        }
+      : bareToolCall(sessionId, fileBasename, byteOffset, at, "ApplyPatch");
+    call.errored = false;
+
+    if (settings.lineCounts) {
+      const counts = deriveChangeLineCounts(change);
+      if (counts !== undefined) {
+        call.linesAdded = counts.added;
+        call.linesRemoved = counts.removed;
       }
     }
-    if (parts.length > 0) {
-      const { added, removed } = sumEditLineCounts(parts);
-      call.linesAdded = added;
-      call.linesRemoved = removed;
+
+    if (settings.fileSignals && resolvedPath.length > 0) {
+      const identity = fileIdentityForPath(resolvedPath, settings.fileLabels);
+      call.fileId = identity.fileId;
+      call.dirId = identity.dirId;
+      if (identity.fileCategory !== undefined) call.fileCategory = identity.fileCategory;
+      if (identity.fileLanguage !== undefined) call.fileLanguage = identity.fileLanguage;
+      if (identity.fileLabel !== undefined) call.fileLabel = identity.fileLabel;
+      if (identity.dirLabel !== undefined) call.dirLabel = identity.dirLabel;
     }
+
+    events.push(countCall(state, call));
   }
 
-  if (settings.fileSignals && paths.length === 1 && paths[0] !== undefined) {
-    const identity = fileIdentityForPath(paths[0], settings.fileLabels);
-    call.fileId = identity.fileId;
-    call.dirId = identity.dirId;
-    if (identity.fileCategory !== undefined) call.fileCategory = identity.fileCategory;
-    if (identity.fileLanguage !== undefined) call.fileLanguage = identity.fileLanguage;
-    if (identity.fileLabel !== undefined) call.fileLabel = identity.fileLabel;
-    if (identity.dirLabel !== undefined) call.dirLabel = identity.dirLabel;
-  }
-
-  return [call];
+  return events;
 }
 
 /**
@@ -955,32 +1462,17 @@ function handlePatchApplyEnd(
 function holdCall(
   state: CodexFileState,
   rawCallId: unknown,
-  byteOffset: number,
-  at: string,
-  toolName: CodexToolName,
   fileBasename: string,
+  call: CodexPendingCall,
 ): SessionEvent[] {
   const sessionId = state.sessionId;
   if (sessionId === null) return [];
 
   const callId = str(rawCallId);
-  // A call with no call id can never be correlated to its result, so it is DROPPED and
-  // emits nothing. This used to emit immediately and unstamped, framed as degrading to an
-  // older rollout vocabulary — but there is no such vocabulary: measured 2026-07-27, 0 of
-  // 43,522 call rows across all 22 observed versions omit `call_id`, 0.46.0 included, and
-  // 0 of 43,522 result rows do either. It was speculative compatibility for a producer
-  // that has never existed, and this module's rule for a producer it does not recognize is
-  // already written down — format drift lands as silence. An undercount, never a
-  // fabrication.
   if (callId === undefined) return [];
 
-  const evicted = evictOldestIfFull(state, sessionId, fileBasename);
-  // A call id already pending is a RE-PARSE of the same row (a crash before the cursor
-  // advanced re-reads the batch), so overwriting with identical coordinates is the
-  // idempotent move. Flushing the "duplicate" instead would emit a tool.call whose id is
-  // the one the result row is about to emit again: collapsed by D1's PK, but DOUBLE
-  // COUNTED by KV. Overwrite, never flush.
-  state.pendingCalls[callId] = { offset: byteOffset, at, toolName };
+  const evicted = evictOldestIfFull(state, fileBasename);
+  state.pendingCalls[callId] = { ...call, key: fileBasename };
   return evicted;
 }
 
@@ -1000,34 +1492,134 @@ function releaseCall(
   if (callId === undefined) return [];
 
   const pending = state.pendingCalls[callId];
-  // A result with no pending call. Three honest cases, and emitting in ANY of them would
-  // be wrong:
-  //   - the call row was consumed by the PRE-Phase-3 adapter, which already emitted its
-  //     tool.call (unstamped) and advanced the cursor past it. The row is in D1. Emitting
-  //     again would duplicate it.
-  //   - the call was evicted by the pending cap and has already been emitted unstamped.
-  //   - `apply_patch`, which is deliberately never held: `patch_apply_end` is its truth.
   if (pending === undefined) return [];
+  if (pending.toolName === "Shell" && state.itemRows && stillRunning(payload.output)) {
+    pending.yielded = true;
+    return [];
+  }
   delete state.pendingCalls[callId];
 
-  const call = bareToolCall(
-    sessionId,
-    fileBasename,
-    pending.offset,
-    pending.at,
-    pending.toolName,
-  );
-  // ONLY the shell. `write_stdin` carries the same header, but its exit code reports the
-  // fate of the BACKGROUND PROCESS it wrote to, not whether the write succeeded (25 of its
-  // 27 results read "Process running with session ID"), so stamping it would call a
-  // successful write errored the moment a backgrounded process exits non-zero. Every other
-  // tool either reports nothing readable (`exec` says only "Script completed") or reports
-  // through a third-party MCP schema we deliberately do not parse. Absent, in all of them.
   if (pending.toolName === "Shell") {
-    const code = shellExitCode(payload.output);
-    if (code !== null) call.errored = code !== 0;
+    return [
+      emitShellCall(state, fileBasename, pending, {
+        exitCode: shellExitCode(payload.output),
+        // For a command that goes on, the time is how long Codex waited for it.
+        durationMs: stillRunning(payload.output) ? undefined : shellWallTimeMs(payload.output),
+      }),
+    ];
   }
-  return [call];
+  if (pending.toolName !== "ApplyPatch" || pending.released === true) {
+    return emitWithoutResult(state, fileBasename, pending);
+  }
+  const call = heldToolCall(sessionId, fileBasename, pending);
+  const errored = patchErrored(payload.output);
+  if (errored !== undefined) call.errored = errored;
+  return [countCall(state, call)];
+}
+
+function heldToolCall(
+  sessionId: string,
+  fileBasename: string,
+  held: CodexPendingCall,
+): ToolCallEvent {
+  return bareToolCall(sessionId, held.key ?? fileBasename, held.offset, held.at, held.toolName);
+}
+
+/** Emit a shell command with what is known of its end. No exit code leaves the result open. */
+function emitShellCall(
+  state: CodexFileState,
+  fileBasename: string,
+  held: CodexPendingCall,
+  end: { exitCode: number | null; durationMs: number | undefined },
+): ToolCallEvent {
+  const call = heldToolCall(state.sessionId!, fileBasename, held);
+  if (end.durationMs !== undefined) call.durationMs = end.durationMs;
+  const check = heldCheckResult(held.check, end.exitCode ?? "unknown");
+  Object.assign(
+    call,
+    callResultFields(check, end.exitCode === null ? undefined : end.exitCode !== 0),
+  );
+  if (held.givenUpKind === undefined) return countCall(state, call);
+  if (check?.kind === undefined || state.receipt === null) return call;
+  // One that could also have been no check was not counted when it was given up on.
+  if (held.check?.unknown?.kind === undefined) {
+    addCallToReceipt(state.receipt, { toolName: call.toolName, verificationKind: check.kind });
+  }
+  // A failure is open however late it is known. A late pass says nothing about the edits
+  // that no longer wait for it.
+  if (check.passed === false && held.overtaken !== true) {
+    state.receipt.lastOutcomes[check.kind] = false;
+  }
+  return call;
+}
+
+/**
+ * Whether a patch without an end row was refused. `Exit code: 0` opens the result of an
+ * applied one, and of no other. One that was interrupted may have been applied.
+ */
+function patchErrored(output: unknown): boolean | undefined {
+  if (typeof output !== "string" || /^aborted\b/i.test(output)) return undefined;
+  return !/^Exit code: 0(?:\n|$)/.test(output);
+}
+
+/**
+ * Emit every held call that can get no result any more, without one: the next turn began,
+ * or the program ended a day ago. A call is held for its result, never lost for want of it.
+ */
+export function releaseAbandonedCalls(
+  state: CodexFileState,
+  fileBasename: string,
+  programMayRun = false,
+): SessionEvent[] {
+  const held = Object.entries(state.pendingCalls).sort(([, a], [, b]) => a.offset - b.offset);
+  state.pendingCalls = {};
+  return held.flatMap(([callId, call]) => {
+    if (programMayRun && call.toolName === "ApplyPatch") {
+      state.pendingCalls[callId] = { ...call, released: true };
+    }
+    return emitWithoutResult(state, fileBasename, call);
+  });
+}
+
+/** Whether a held call still has to be stored. */
+export function isUnstored(held: CodexPendingCall): boolean {
+  return held.reported !== true && held.released !== true;
+}
+
+function emitWithoutResult(
+  state: CodexFileState,
+  fileBasename: string,
+  held: CodexPendingCall,
+): ToolCallEvent[] {
+  if (!isUnstored(held)) return [];
+  if (held.toolName === "Shell") {
+    return [emitShellCall(state, fileBasename, held, { exitCode: null, durationMs: undefined })];
+  }
+  return [countCall(state, heldToolCall(state.sessionId!, fileBasename, held))];
+}
+
+export function buildCodexSessionIntegrity(
+  sessionId: string,
+  fileKey: string,
+  offset: number,
+  at: string,
+  state: CodexFileState,
+  repo: SessionRepo,
+): SessionIntegrityEvent | null {
+  if (state.receipt === null) return null;
+  // A call that is still held was made. Its patch may have been applied.
+  const settled = structuredClone(state);
+  releaseAbandonedCalls(settled, fileKey);
+  countWaiting(settled);
+  const receipt = settled.receipt!;
+  return {
+    kind: "session.integrity",
+    eventId: codexEventId(sessionId, `${fileKey}:integrity:${offset}`),
+    sessionId,
+    at,
+    ...repo,
+    receipt: receiptFromState(receipt),
+  };
 }
 
 /**
@@ -1042,11 +1634,7 @@ function releaseCall(
  * Oldest is by BYTE OFFSET, not by map insertion order, so the choice survives a state
  * round-trip through JSON and stays deterministic under a re-tail.
  */
-function evictOldestIfFull(
-  state: CodexFileState,
-  sessionId: string,
-  fileBasename: string,
-): SessionEvent[] {
+function evictOldestIfFull(state: CodexFileState, fileBasename: string): SessionEvent[] {
   const entries = Object.entries(state.pendingCalls);
   if (entries.length < MAX_PENDING_CALLS) return [];
 
@@ -1059,9 +1647,94 @@ function evictOldestIfFull(
     }
   }
   delete state.pendingCalls[oldestId];
-  return [
-    bareToolCall(sessionId, fileBasename, oldest.offset, oldest.at, oldest.toolName),
-  ];
+  return emitWithoutResult(state, fileBasename, oldest);
+}
+
+/** Calls held behind a running check before it is given up on. */
+export const MAX_WAITING_CALLS = 256;
+
+/**
+ * Count a call toward the session's receipt and hand it back to be emitted.
+ *
+ * A call is emitted when it ends but dated when it began, so an edit made while a test
+ * runs is emitted first. The test did not see that edit, so the edit waits here for the
+ * test's result and is counted after it.
+ */
+function countCall(state: CodexFileState, call: ToolCallEvent): ToolCallEvent {
+  if (state.receipt === null) return call;
+  const counted: CodexWaitingCall = {
+    at: call.at,
+    toolName: call.toolName,
+    ...(call.errored !== undefined ? { errored: call.errored } : {}),
+    ...(call.fileId !== undefined ? { fileId: call.fileId } : {}),
+    ...(call.verificationKind !== undefined ? { verificationKind: call.verificationKind } : {}),
+    ...(call.alsoPassedKinds !== undefined ? { alsoPassedKinds: call.alsoPassedKinds } : {}),
+  };
+  if (!countsTowardReceipt(counted)) return call;
+  state.waitingCalls.push(counted);
+  countWaiting(state);
+  return call;
+}
+
+/** Count the waiting calls that no running check keeps back. */
+function countWaiting(state: CodexFileState): void {
+  const { receipt, waitingCalls } = state;
+  if (receipt === null) return;
+  let running = oldestRunningCheck(state);
+  if (running !== undefined && waitingCalls.length > MAX_WAITING_CALLS) {
+    // No more calls can be held for it, so a check counts with an unknown outcome.
+    const { check } = running;
+    const unknownKind = check?.unknown?.kind;
+    if (unknownKind !== undefined) {
+      waitingCalls.push({ at: running.at, toolName: "Shell", verificationKind: unknownKind });
+    }
+    const kind = check?.failed?.kind ?? unknownKind ?? check?.zero?.kind;
+    if (kind !== undefined) running.givenUpKind = kind;
+    delete running.script;
+    running = oldestRunningCheck(state);
+  }
+  waitingCalls.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const until = running === undefined ? Infinity : Date.parse(running.at);
+  while (waitingCalls.length > 0 && Date.parse(waitingCalls[0]!.at) <= until) {
+    const next = waitingCalls.shift()!;
+    if (classifyEditToolName(next.toolName) && next.errored !== true) {
+      state.lastEditAt = next.at;
+    } else if (
+      (next.errored === false || next.alsoPassedKinds !== undefined) &&
+      state.lastEditAt !== undefined &&
+      Date.parse(next.at) < Date.parse(state.lastEditAt)
+    ) {
+      // A check that began before an edit that is counted already cannot vouch for it.
+      delete next.errored;
+      delete next.alsoPassedKinds;
+    }
+    addCallToReceipt(receipt, next);
+    if (next.verificationKind !== undefined && next.errored !== undefined) {
+      overtakeGivenUp(state, next.verificationKind);
+    }
+    for (const kind of next.alsoPassedKinds ?? []) overtakeGivenUp(state, kind);
+  }
+}
+
+/** A newer check of the same kind has a result, so an older one can no longer change it. */
+function overtakeGivenUp(state: CodexFileState, kind: VerificationCheckKind): void {
+  for (const pending of Object.values(state.pendingCalls)) {
+    if (pending.givenUpKind === kind) pending.overtaken = true;
+  }
+}
+
+/** The oldest call that runs a check, or a script that may run one. */
+function oldestRunningCheck(state: CodexFileState): CodexPendingCall | undefined {
+  let oldest: CodexPendingCall | undefined;
+  for (const pending of Object.values(state.pendingCalls)) {
+    const { zero, failed, unknown } = pending.check ?? {};
+    // One that only leaves a check without a result does not count, whatever its end.
+    const mayCheck =
+      (zero?.kind ?? failed?.kind ?? unknown?.kind) !== undefined && pending.givenUpKind === undefined;
+    if (!mayCheck && pending.script !== true) continue;
+    if (oldest === undefined || Date.parse(pending.at) < Date.parse(oldest.at)) oldest = pending;
+  }
+  return oldest;
 }
 
 /**
@@ -1071,8 +1744,8 @@ function evictOldestIfFull(
  * refuses these rows in every per-call dollar aggregate and the real money rides
  * the `session.tokens` carrier (ADR-C12).
  *
- * `errored` is ABSENT here and added by `releaseCall` only where an exit code genuinely
- * exists. Absent is not "false": the worker's rate keys on PRESENCE (`errorRateFromRows`),
+ * `errored` is ABSENT here and added only where a row tells how the call ended: an exit
+ * code, or whether a patch was applied. Absent is not "false": the worker's rate keys on PRESENCE (`errorRateFromRows`),
  * so a call with no observable result lands in NEITHER leg and can never pull the rate
  * toward a fabricated 0%.
  */

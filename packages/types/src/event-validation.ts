@@ -7,8 +7,29 @@
  * secrets, thresholds, or worker-only behavior.
  */
 import { z } from "zod";
+import { ACCOUNT_REF_PATTERN } from "./accounts.ts";
 import { EVENT_BATCH_SCHEMA_VERSION } from "./event-protocol.ts";
-import { SESSION_END_REASONS, type EventBatch, type SessionEvent } from "./events.ts";
+import {
+  GITHUB_REPOSITORY_PATTERN,
+  LINE_SURVIVAL_RUNGS,
+  SESSION_COMPACT_TRIGGERS,
+  SESSION_END_REASONS,
+  SESSION_TURN_OUTCOMES,
+  UNDO_KINDS,
+  type EventBatch,
+  type SessionEvent,
+} from "./events.ts";
+import {
+  INTEGRITY_EVENT_LIMITS,
+  RUN_VERIFICATION_STATUSES,
+  VERIFICATION_CHECK_KINDS,
+} from "./integrity.ts";
+import {
+  MACHINE_COMMAND_DESCRIPTOR_PATTERN,
+  MACHINE_EVENT_LIMITS,
+  MACHINE_HOUR_BUCKET_PATTERN,
+  MACHINE_PLATFORMS,
+} from "./machine.ts";
 
 export { EVENT_BATCH_SCHEMA_VERSION } from "./event-protocol.ts";
 export const EVENT_BATCH_EVENT_LIMIT = 128;
@@ -57,6 +78,7 @@ const agentVersion = z
   .max(EVENT_STRING_LIMITS.version)
   .regex(/^[0-9A-Za-z._+-]+$/);
 const saltedHash = z.string().regex(/^[0-9a-f]{64}$/);
+const accountRef = z.string().regex(ACCOUNT_REF_PATTERN);
 
 const gitContext = z.enum([
   "no-repo",
@@ -82,7 +104,7 @@ const capabilitiesSchema = z
     duration: z.enum(["measured", "inferred"]).optional(),
     verification: z.enum(["both", "failures-only", "passes-only", "none"]).optional(),
     costScope: z.enum(["call", "session"]).optional(),
-    usageWindow: z.enum(["count", "ratio", "none"]).optional(),
+    usageWindow: z.enum(["count", "ratio", "both", "none"]).optional(),
   })
   .strict();
 
@@ -93,9 +115,14 @@ const toolModelSchema = z
     outputTokens: nonNegativeInt,
     cacheReadTokens: nonNegativeInt,
     cacheWriteTokens: nonNegativeInt,
+    cacheWrite1hTokens: nonNegativeInt.optional(),
     costUsd: nonNegativeNumber,
   })
-  .strict();
+  .strict()
+  .refine((entry) => (entry.cacheWrite1hTokens ?? 0) <= entry.cacheWriteTokens, {
+    path: ["cacheWrite1hTokens"],
+    message: "cacheWrite1hTokens is a part of cacheWriteTokens and cannot be more",
+  });
 
 const sessionTokenModelSchema = z
   .object({
@@ -127,6 +154,12 @@ export const SessionStartEventSchema = z
     agentVersion,
     capabilities: capabilitiesSchema.optional(),
     branchWorkType: z.enum(["feature", "fix", "refactor", "chore", "other"]).optional(),
+    githubRepository: z.string().regex(GITHUB_REPOSITORY_PATTERN).optional(),
+    parentSessionId: boundedId.optional(),
+    rootSessionId: boundedId.optional(),
+    depth: nonNegativeInt.optional(),
+    startedIntoFullMachine: z.boolean().optional(),
+    accountRef: accountRef.optional(),
   })
   .strict();
 
@@ -177,6 +210,16 @@ export const ToolCallEventSchema = z
     dirLabel: boundedLabel.optional(),
     verificationKind: z.enum(["test", "build", "typecheck", "lint"]).optional(),
     verificationPassed: z.boolean().optional(),
+    alsoPassedKinds: z
+      .array(z.enum(VERIFICATION_CHECK_KINDS))
+      .min(1)
+      .max(VERIFICATION_CHECK_KINDS.length - 1)
+      .optional(),
+    unresolvedKinds: z
+      .array(z.enum(VERIFICATION_CHECK_KINDS))
+      .min(1)
+      .max(VERIFICATION_CHECK_KINDS.length)
+      .optional(),
     fileLanguage: z
       .enum([
         "typescript",
@@ -205,9 +248,42 @@ export const ToolCallEventSchema = z
         "svelte",
       ])
       .optional(),
-    undoKind: z.enum(["reset-hard", "restore", "clean", "revert"]).optional(),
+    undoKind: z.enum(UNDO_KINDS).optional(),
+    spawnedSessionId: boundedId.optional(),
+    spawnedSessionIds: z
+      .array(boundedId)
+      .min(1)
+      .max(INTEGRITY_EVENT_LIMITS.maxSpawnedSessionIds)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
+    durationMs: z.number().int().min(0).max(86_400_000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((call, ctx) => {
+    const others = call.alsoPassedKinds;
+    const named = [...(others ?? []), ...(call.verificationKind ? [call.verificationKind] : [])];
+    const open = call.unresolvedKinds ?? [];
+    if (new Set(open).size !== open.length || open.some((kind) => named.includes(kind))) {
+      ctx.addIssue({
+        code: "custom",
+        message: "unresolvedKinds names each kind once, and none that has a word of its own",
+      });
+    }
+    if (others === undefined) return;
+    if (
+      call.verificationKind === undefined ||
+      others.includes(call.verificationKind) ||
+      new Set(others).size !== others.length
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "alsoPassedKinds names each other kind once, beside a verificationKind",
+      });
+    }
+    if (call.errored === true || call.verificationPassed === false) {
+      ctx.addIssue({ code: "custom", message: "a call that failed proves no other kind" });
+    }
+  });
 
 export const SessionEndEventSchema = z
   .object({
@@ -222,6 +298,14 @@ export const SessionNotificationEventSchema = z
     kind: z.literal("session.notification"),
     ...envelope,
     notificationType: z.enum(["permission_prompt", "idle_prompt", "other"]),
+  })
+  .strict();
+
+export const SessionTurnEventSchema = z
+  .object({
+    kind: z.literal("session.turn"),
+    ...envelope,
+    outcome: z.enum(SESSION_TURN_OUTCOMES),
   })
   .strict();
 
@@ -273,7 +357,7 @@ export const SessionLineSurvivalEventSchema = z
     repoId: saltedHash,
     repoLabel: boundedLabel.optional(),
     gitContext,
-    rung: z.literal("3d"),
+    rung: z.enum(LINE_SURVIVAL_RUNGS),
     fate: z.enum(["retained", "overwritten", "unreachable", "unknown"]),
     commitsChecked: positiveInt,
     linesAuthored: nonNegativeInt,
@@ -364,6 +448,7 @@ export const AgentQuotaEventSchema = z
     // AgentId is deliberately open in the wire contract so a new collector
     // adapter does not require a coordinated @seorak/types release.
     tool: boundedAgent,
+    accountRef: accountRef.optional(),
     windows: z
       .array(
         z
@@ -376,6 +461,240 @@ export const AgentQuotaEventSchema = z
       )
       .min(1)
       .max(EVENT_QUOTA_WINDOW_LIMIT),
+  })
+  .strict();
+
+const hourBucketTimestamp = z
+  .iso
+  .datetime({ offset: true })
+  .max(EVENT_STRING_LIMITS.timestamp)
+  .regex(MACHINE_HOUR_BUCKET_PATTERN);
+
+const machineChip = z
+  .string()
+  .min(1)
+  .max(MACHINE_EVENT_LIMITS.chipCharacters)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,127}$/);
+
+const machineArch = z
+  .string()
+  .min(1)
+  .max(MACHINE_EVENT_LIMITS.archCharacters)
+  .regex(/^[A-Za-z0-9._-]+$/);
+
+const bucketSeconds = z.number().min(0).max(3600);
+const logicalCoresCount = z.number().int().min(1).max(4096);
+
+const machineHardwareSchema = z
+  .object({
+    chip: machineChip.nullable(),
+    physicalCores: positiveInt.nullable(),
+    logicalCores: logicalCoresCount,
+    memoryBytes: positiveInt,
+    platform: z.enum(MACHINE_PLATFORMS).nullable(),
+    arch: machineArch.nullable(),
+  })
+  .strict();
+
+const machineLoadProjectSliceSchema = z
+  .object({
+    repoId: saltedHash,
+    repoLabel: boundedLabel,
+    loggedCoreSeconds: nonNegativeNumber,
+    unloggedCoreSeconds: nonNegativeNumber,
+    peakCores: nonNegativeNumber,
+    peakMemoryBytes: nonNegativeInt.nullable(),
+    saturatedSeconds: bucketSeconds,
+  })
+  .strict();
+
+const machineLoadAgentSliceSchema = z
+  .object({
+    agent: boundedAgent,
+    coreSeconds: nonNegativeNumber,
+    peakCores: nonNegativeNumber,
+  })
+  .strict();
+
+const machineSaturationWindowSchema = z
+  .object({
+    startedAt: timestamp,
+    endedAt: timestamp,
+    durationSeconds: nonNegativeNumber,
+    peakLoad1m: nonNegativeNumber,
+    avgLoad1m: nonNegativeNumber,
+    peakSwapBytes: nonNegativeInt.nullable(),
+    repoIds: z.array(saltedHash).max(MACHINE_EVENT_LIMITS.repoIdsPerSaturationWindow),
+    agents: z.array(boundedAgent).max(MACHINE_EVENT_LIMITS.agentsPerSaturationWindow),
+  })
+  .strict();
+
+export const MachineLoadEventSchema = z
+  .object({
+    kind: z.literal("machine.load"),
+    ...envelope,
+    deviceId: boundedId,
+    bucket: hourBucketTimestamp,
+    hardware: machineHardwareSchema,
+    latestLoad1m: nonNegativeNumber.nullable(),
+    latestSwapUsedBytes: nonNegativeInt.nullable(),
+    observedSeconds: bucketSeconds,
+    saturatedSeconds: bucketSeconds,
+    peakLoad1m: nonNegativeNumber.nullable(),
+    peakAt: timestamp.nullable(),
+    peakSwapBytes: nonNegativeInt.nullable(),
+    unattributedCoreSeconds: nonNegativeNumber,
+    byProject: z
+      .array(machineLoadProjectSliceSchema)
+      .max(MACHINE_EVENT_LIMITS.projectsPerBucket),
+    byAgent: z
+      .array(machineLoadAgentSliceSchema)
+      .max(MACHINE_EVENT_LIMITS.agentsPerBucket),
+    saturationWindows: z
+      .array(machineSaturationWindowSchema)
+      .max(MACHINE_EVENT_LIMITS.saturationWindowsPerBucket),
+  })
+  .strict()
+  .superRefine((event, ctx) => {
+    if (event.saturatedSeconds > event.observedSeconds) {
+      ctx.addIssue({ code: "custom", message: "saturatedSeconds exceeds observedSeconds" });
+    }
+    if (Date.parse(event.bucket) > Date.parse(event.at)) {
+      ctx.addIssue({ code: "custom", message: "bucket is after at" });
+    }
+    for (const window of event.saturationWindows) {
+      if (Date.parse(window.startedAt) > Date.parse(window.endedAt)) {
+        ctx.addIssue({ code: "custom", message: "saturation window ends before it starts" });
+      }
+    }
+    for (const slice of event.byProject) {
+      if (slice.saturatedSeconds > event.observedSeconds) {
+        ctx.addIssue({ code: "custom", message: "project saturatedSeconds exceeds observedSeconds" });
+      }
+    }
+  });
+
+export const MachineCommandEventSchema = z
+  .object({
+    kind: z.literal("machine.command"),
+    ...envelope,
+    deviceId: boundedId,
+    commandRunId: boundedId,
+    command: z.string().regex(MACHINE_COMMAND_DESCRIPTOR_PATTERN),
+    startedAt: timestamp,
+    endedAt: timestamp.nullable(),
+    durationSeconds: nonNegativeNumber,
+    avgCores: nonNegativeNumber,
+    peakCores: nonNegativeNumber,
+    peakMemoryBytes: nonNegativeInt.nullable(),
+    cpuCores: logicalCoresCount,
+    load1mAtStart: nonNegativeNumber.nullable(),
+    startedIntoFullMachine: z.boolean(),
+    ranDuringSaturation: z.boolean(),
+    repoId: saltedHash.nullable(),
+    repoLabel: boundedLabel.nullable(),
+    joinedSessionId: boundedId.nullable(),
+    agent: boundedAgent.nullable(),
+  })
+  .strict()
+  .superRefine((event, ctx) => {
+    if (event.agent !== null && event.joinedSessionId === null) {
+      ctx.addIssue({ code: "custom", message: "agent without a joined session" });
+    }
+    if (event.repoLabel !== null && event.repoId === null) {
+      ctx.addIssue({ code: "custom", message: "repoLabel without repoId" });
+    }
+    const carrier = event.joinedSessionId ?? `machine:${event.deviceId}`;
+    if (event.sessionId !== carrier) {
+      ctx.addIssue({ code: "custom", message: "sessionId is not the joined session or the device carrier" });
+    }
+    if (event.endedAt !== null && Date.parse(event.endedAt) < Date.parse(event.startedAt)) {
+      ctx.addIssue({ code: "custom", message: "endedAt is before startedAt" });
+    }
+  });
+
+const sessionHygieneSchema = z
+  .object({
+    diffInspected: z.boolean(),
+    testFilesDeleted: nonNegativeInt,
+    testCasesDeleted: nonNegativeInt,
+    skipsAdded: nonNegativeInt,
+    suppressionsAdded: nonNegativeInt,
+    editThrashFiles: nonNegativeInt,
+    assertionsWeakened: nonNegativeInt.optional().default(0),
+    gateFilesModified: nonNegativeInt.optional().default(0),
+    emptyCatchesAdded: nonNegativeInt.optional().default(0),
+  })
+  .strict();
+
+const runVerificationReceiptSchema = z
+  .object({
+    status: z.enum(RUN_VERIFICATION_STATUSES),
+    editCalls: nonNegativeInt,
+    verifiedKinds: z.array(z.enum(VERIFICATION_CHECK_KINDS)).max(VERIFICATION_CHECK_KINDS.length),
+    verificationRunsTotal: nonNegativeInt,
+    verificationRunsPassed: nonNegativeInt,
+    lastVerificationPassed: z.boolean().nullable(),
+    unverifiedEditsAfterCheck: nonNegativeInt,
+    hygiene: sessionHygieneSchema,
+  })
+  .strict()
+  .superRefine((receipt, ctx) => {
+    if (receipt.verificationRunsPassed > receipt.verificationRunsTotal) {
+      ctx.addIssue({
+        code: "custom",
+        message: "verificationRunsPassed exceeds verificationRunsTotal",
+      });
+    }
+    if (receipt.unverifiedEditsAfterCheck > receipt.editCalls) {
+      ctx.addIssue({
+        code: "custom",
+        message: "unverifiedEditsAfterCheck exceeds editCalls",
+      });
+    }
+    if (new Set(receipt.verifiedKinds).size !== receipt.verifiedKinds.length) {
+      ctx.addIssue({
+        code: "custom",
+        message: "verifiedKinds contains duplicates",
+      });
+    }
+  });
+
+export const SessionIntegrityEventSchema = z
+  .object({
+    kind: z.literal("session.integrity"),
+    ...envelope,
+    repoId: saltedHash,
+    repoLabel: boundedLabel,
+    receipt: runVerificationReceiptSchema,
+    rescuedFromSessionId: boundedId.optional(),
+    rescuedFromAgent: boundedAgent.optional(),
+    rescuedFilesCount: positiveInt.optional(),
+  })
+  .strict()
+  .superRefine((event, ctx) => {
+    const hasSession = event.rescuedFromSessionId !== undefined;
+    const hasAgent = event.rescuedFromAgent !== undefined;
+    const hasCount = event.rescuedFilesCount !== undefined;
+    if (hasSession !== hasAgent || hasSession !== hasCount) {
+      ctx.addIssue({
+        code: "custom",
+        message: "rescue attribution fields must all be present or all absent",
+      });
+    }
+    if (event.rescuedFromSessionId === event.sessionId) {
+      ctx.addIssue({
+        code: "custom",
+        message: "session cannot rescue itself",
+      });
+    }
+  });
+
+export const SessionCompactEventSchema = z
+  .object({
+    kind: z.literal("session.compact"),
+    ...envelope,
+    trigger: z.enum(SESSION_COMPACT_TRIGGERS).optional(),
   })
   .strict();
 
@@ -395,6 +714,11 @@ export const SESSION_EVENT_SCHEMAS = {
   "session.prompt": SessionPromptEventSchema,
   "session.tokens": SessionTokensEventSchema,
   "agent.quota": AgentQuotaEventSchema,
+  "session.turn": SessionTurnEventSchema,
+  "machine.load": MachineLoadEventSchema,
+  "machine.command": MachineCommandEventSchema,
+  "session.integrity": SessionIntegrityEventSchema,
+  "session.compact": SessionCompactEventSchema,
 } as const satisfies Record<SessionEvent["kind"], z.ZodType>;
 
 export const SESSION_EVENT_KINDS = Object.freeze(
@@ -413,6 +737,11 @@ export const SessionEventSchema = z.discriminatedUnion("kind", [
   SessionPromptEventSchema,
   SessionTokensEventSchema,
   AgentQuotaEventSchema,
+  SessionTurnEventSchema,
+  MachineLoadEventSchema,
+  MachineCommandEventSchema,
+  SessionIntegrityEventSchema,
+  SessionCompactEventSchema,
 ]);
 
 /**
@@ -429,9 +758,29 @@ export const EventBatchEnvelopeSchema = z
   })
   .strict();
 
+/** A machine event names the computer that observed it, and that is the
+ *  computer sending the batch. */
+export function machineEventMatchesBatchDevice(
+  event: SessionEvent,
+  batchDeviceId: string,
+): boolean {
+  return (
+    (event.kind !== "machine.load" && event.kind !== "machine.command") ||
+    event.deviceId === batchDeviceId
+  );
+}
+
 export const EventBatchSchema = EventBatchEnvelopeSchema.extend({
   events: z.array(SessionEventSchema).max(EVENT_BATCH_EVENT_LIMIT),
-}).strict();
+})
+  .strict()
+  .superRefine((batch, ctx) => {
+    for (const event of batch.events) {
+      if (!machineEventMatchesBatchDevice(event as SessionEvent, batch.deviceId)) {
+        ctx.addIssue({ code: "custom", message: "machine event deviceId differs from the batch deviceId" });
+      }
+    }
+  });
 
 /** Validate without ever turning Zod's paths or rejected values into output. */
 export function parseSessionEvent(value: unknown): SessionEvent | null {

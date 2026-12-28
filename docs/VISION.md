@@ -1,9 +1,9 @@
 # Product vision
 
-Seorak gives an individual developer an **honest, holistic view of performance
-across coding-agent work**. It helps them understand what agents did, choose
-when work needs attention, and learn when and under which measured conditions
-work tends to hold up.
+**Seorak is the performance layer for agentic development.** It gives an
+individual developer and their coding agents a deterministic, zero-LLM-tax view
+of performance, run verification, contention, and outcome durability across
+projects, models, and parallel sessions.
 
 **Buyer:** the developer. Not a manager. Not HR.
 
@@ -11,11 +11,11 @@ work tends to hold up.
 
 ## The problem
 
-Agentic coding spreads attention: many repos, more than one agent (Claude Code, Codex, …), cost and thrash that are easy to miss, and little honest feedback on whether a day or week of AI-assisted work actually landed.
+Agentic coding spreads execution across many repos, worktrees, subagent swarms, and tools (Claude Code, Codex, Google Gemini CLI and Antigravity, Cursor, OpenCode, and custom orchestrators). Cost, stale verification, silent test shortcuts, file collisions, and thrash are easy to miss, and vendor usage pages answer only “how many tokens.”
 
-Vendor usage pages answer “how many tokens.” They do not answer “how did development go,” “which projects and agents paid off,” or “do I need to look right now.”
+They do not answer “did this run actually re-verify after its final edit,” “are two concurrent agents colliding on the same files,” “which models and tools produce code that survives in git,” or “do I need to look right now.”
 
-Seorak does not maximize keyboard hours. It measures the **performance of the work**, never grades the person. Honest-empty beats invented trends.
+Seorak does not maximize keyboard hours. It measures the **performance and integrity of the work**, never grades the person. Honest-empty beats invented trends.
 
 ---
 
@@ -51,11 +51,11 @@ Everything in the product should serve one of these. Supporting machinery (captu
 | Support | Serves |
 |---------|--------|
 | Session stat (terminal, web, mobile) | Clarity + away oversight |
-| Web Overview (customizable widget board) | Period clarity evidence and drill |
+| Web Overview (unified operational cockpit) | Period clarity evidence and drill |
 | Web Compare (same scope, adjacent equal windows) | Period clarity change over time |
-| Terminal narrative | Period clarity in prose |
+| Terminal CLI (`seorak`, `fleet`, `preflight`, `verify`) | Period clarity and scriptable gates |
 | Intervention (local or remote nudge when user-set thresholds cross) | Away oversight + in-session course correction |
-| Replay (keyframes worth reviewing) | Period clarity |
+| Replay (branching swarm waterfall and verification receipts) | Period clarity |
 | Developer model (`GET /developer-model`) | Developer model |
 
 Surface jobs: [specs/surfaces.md](./specs/surfaces.md). Ship state: [STATUS.md](./STATUS.md).
@@ -66,7 +66,7 @@ Surface jobs: [specs/surfaces.md](./specs/surfaces.md). Ship state: [STATUS.md](
 
 **Build for value you feel without a paid story:**
 
-1. **Period clarity** — make the window answerable. Terminal speaks in prose; web Overview keeps the customizable board and offers an opt-in **Summary** glass chip (same chrome and one-word label pattern as Customize / Ask; before the range pills → bottom fade with the read).
+1. **Period clarity**: make the window answerable. The CLI prints instant direct-SQLite operational summaries and scriptable gates; web Overview delivers a unified fixed-hierarchy operational cockpit with inline drill tabs and a `Cmd+K` jump palette.
 2. **Developer model** — period-scoped identity and payoff from measured data; self-baselines and Claude-vs-Codex on *your* work only. No peer norms, no person grades.
 
 **Long-term roadmap (sequenced, not current build focus):**
@@ -135,4 +135,4 @@ Team coordination, manager/HR productivity, IDE features, cross-vendor memory pr
 
 Full list and copy rules: [reference/voice-and-scope.md](./reference/voice-and-scope.md).
 
-Capture today: **Claude Code** and **Codex**. Capability honesty: [specs/multi-tool.md](./specs/multi-tool.md).
+Capture today: **Claude Code**, **Codex**, **Google Antigravity**, **Gemini CLI**, **Cursor**, **OpenCode**, and **Open Local Ingest** (`POST /v1/ingest` + `seorak emit`) for orchestrators such as Salidium. Capability honesty: [specs/multi-tool.md](./specs/multi-tool.md). Independent verification & MCP architecture: [ADR 010](./adr/010-independent-performance-and-verification-layer.md).

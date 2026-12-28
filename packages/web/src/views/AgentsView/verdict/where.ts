@@ -4,7 +4,7 @@
  * no cross-tool claim, it just says where the work landed.
  */
 import type { ProjectRollup } from '../../../lib/apiSchemas.js';
-import { getToolMeta } from '../../../lib/toolMeta.js';
+import { formatAgentLabel } from '../../../lib/agentLabels.js';
 import { count, fmtCount } from '../../../lib/voice/index.js';
 
 import { blank, text, type MatrixCell } from './cells.js';
@@ -39,7 +39,7 @@ export function buildAgentsWhere(
       return {
         repoId: p.repoId,
         project: p.project,
-        agentLabels: p.byAgent.map((a) => getToolMeta(a.agent).label).join(', '),
+        agentLabels: p.byAgent.map((a) => formatAgentLabel(a.agent)).join(', '),
         cells,
         multi: p.byAgent.length > 1,
       };

@@ -1,14 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { link, mkdir, open, unlink } from "node:fs/promises";
+import { link, open, unlink } from "node:fs/promises";
 import { resolveEventLogPathContext, type EventLogPathContext } from "./paths.ts";
 
 export const CAPTURE_FAILURE_SCHEMA_VERSION = 1 as const;
-export const CAPTURE_FAILURE_REASON = "event-log-lock-timeout" as const;
+
+/**
+ * Every failure that can cost a hook its event. Opting out and a purge are not
+ * here, because neither is a failure.
+ */
+export const CAPTURE_FAILURE_REASONS = [
+  "event-log-lock-timeout",
+  "hook-lease-failed",
+  "hook-failed",
+] as const;
+export type CaptureFailureReason = (typeof CAPTURE_FAILURE_REASONS)[number];
 
 export interface CaptureFailureSnapshot {
   schemaVersion: typeof CAPTURE_FAILURE_SCHEMA_VERSION;
-  reason: typeof CAPTURE_FAILURE_REASON;
+  reason: CaptureFailureReason;
   recordedAt: string;
 }
 
@@ -29,7 +39,7 @@ function parseCaptureFailure(value: unknown): CaptureFailureSnapshot | null {
   if (
     Object.keys(record).length !== 3 ||
     record.schemaVersion !== CAPTURE_FAILURE_SCHEMA_VERSION ||
-    record.reason !== CAPTURE_FAILURE_REASON ||
+    !CAPTURE_FAILURE_REASONS.some((reason) => reason === record.reason) ||
     typeof record.recordedAt !== "string" ||
     !Number.isFinite(Date.parse(record.recordedAt)) ||
     new Date(record.recordedAt).toISOString() !== record.recordedAt
@@ -40,22 +50,26 @@ function parseCaptureFailure(value: unknown): CaptureFailureSnapshot | null {
 }
 
 /**
- * Constant-size, content-free evidence that at least one hook event was lost.
- * The first complete marker wins through an atomic hard-link create; later
- * failures leave that truthful evidence intact instead of racing to fabricate a
- * "latest" timestamp or growing an unbounded journal.
+ * Constant-size, content-free evidence that a hook failed in a way that can lose
+ * its event. The first complete marker wins through an atomic hard-link create;
+ * later failures leave that truthful evidence intact instead of racing to
+ * fabricate a "latest" timestamp or growing an unbounded journal.
+ *
+ * Fails when the state directory is missing. Creating it here could bring back
+ * what a purge has just removed, or put a directory where a purge that has
+ * already begun found none, which that purge would then refuse to delete.
  */
 export async function recordCaptureFailure(
   paths: EventLogPathContext,
+  reason: CaptureFailureReason,
   recordedAt: string = new Date().toISOString(),
 ): Promise<void> {
   const snapshot: CaptureFailureSnapshot = {
     schemaVersion: CAPTURE_FAILURE_SCHEMA_VERSION,
-    reason: CAPTURE_FAILURE_REASON,
+    reason,
     recordedAt,
   };
   const temporary = `${paths.captureFailure}.${randomUUID()}.tmp`;
-  await mkdir(paths.directory, { recursive: true, mode: 0o700 });
   try {
     const handle = await open(temporary, "wx", 0o600);
     try {

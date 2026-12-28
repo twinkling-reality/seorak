@@ -15,7 +15,7 @@ describe('hasPersonalDisplayName', () => {
   });
 
   it('accepts a real handle', () => {
-    expect(hasPersonalDisplayName('Glendon')).toBe(true);
+    expect(hasPersonalDisplayName('Alex')).toBe(true);
   });
 });
 
@@ -25,7 +25,7 @@ describe('identityGreeting', () => {
   });
 
   it('uses the handle with a comma when set', () => {
-    expect(identityGreeting('Glendon')).toBe('Glendon, ');
+    expect(identityGreeting('Alex')).toBe('Alex, ');
   });
 });
 
@@ -33,12 +33,12 @@ describe('applyIdentityLead', () => {
   it('prepends squircle lead and lowercases the following opener for a real handle', () => {
     const prose = applyIdentityLead(
       [{ type: 'text', text: 'Run your first agent sessions and this read starts filling in: ' }],
-      'Glendon',
+      'Alex',
     );
     expect(prose[0]).toEqual({
       type: 'identityLead',
-      displayName: 'Glendon',
-      greeting: 'Glendon, ',
+      displayName: 'Alex',
+      greeting: 'Alex, ',
     });
     expect(prose[1]).toEqual({
       type: 'text',

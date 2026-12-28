@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 
 import { DetailView, type DetailTabDef } from '../../../components/DetailView/index.js';
 import RangePills from '../../../components/RangePills/RangePills.jsx';
@@ -17,6 +17,10 @@ import { LinesPanel } from './panels/LinesPanel.js';
 import { CostPanel } from './panels/CostPanel.js';
 import { ProjectsPanel } from './panels/ProjectsPanel.js';
 
+const ContextDepthPanel = lazy(() =>
+  import('./panels/ContextDepthPanel.js').then((m) => ({ default: m.ContextDepthPanel })),
+);
+
 /* UsageDetailView — volume + spend, bound to OverviewSnapshot.
  *
  * Tabs bind to real fields: Sessions (usage.totals + outcomes counts),
@@ -30,7 +34,7 @@ import { ProjectsPanel } from './panels/ProjectsPanel.js';
  * a tab without a prior-window aggregate renders MISSING_DELTA. That is the
  * intended honest behavior, not a bug. */
 
-const BASE_USAGE_TABS = ['sessions', 'edits', 'lines', 'cost'] as const;
+const BASE_USAGE_TABS = ['sessions', 'edits', 'lines', 'cost', 'context'] as const;
 const USAGE_TABS = [...BASE_USAGE_TABS, 'projects'] as const;
 type UsageTab = (typeof USAGE_TABS)[number];
 
@@ -129,6 +133,14 @@ export default function UsageDetailView({
             }
           : MISSING_DELTA,
     },
+    {
+      id: 'context',
+      label: 'Context depth',
+      value:
+        overview.performance.contextDepth.totalTurns > 0
+          ? fmtCount(overview.performance.contextDepth.totalTurns)
+          : '--',
+    },
   ];
   if (hasProjectTab) {
     tabs.push({
@@ -161,6 +173,11 @@ export default function UsageDetailView({
       {activeTab === 'edits' && <EditsPanel overview={overview} />}
       {activeTab === 'lines' && <LinesPanel overview={overview} />}
       {activeTab === 'cost' && <CostPanel overview={overview} />}
+      {activeTab === 'context' && (
+        <Suspense fallback={null}>
+          <ContextDepthPanel overview={overview} />
+        </Suspense>
+      )}
       {activeTab === 'projects' && hasProjectTab && (
         <ProjectsPanel projects={usage.projects} onOpenProject={onOpenProject} />
       )}

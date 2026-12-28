@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const hooksSource = readFileSync(new URL("../src/hooks.ts", import.meta.url), "utf8");
 const collectorRoot = new URL("..", import.meta.url);
 
 function sourceFilesUnder(root: URL): URL[] {
@@ -11,6 +10,14 @@ function sourceFilesUnder(root: URL): URL[] {
     return /\.(?:[cm]?js|ts)$/.test(entry.name) ? [child] : [];
   });
 }
+
+/** The builder facade and every builder module behind it. */
+const hooksSource = [
+  new URL("./src/hooks.ts", collectorRoot),
+  ...sourceFilesUnder(new URL("./src/hook-events/", collectorRoot)),
+]
+  .map((path) => readFileSync(path, "utf8"))
+  .join("\n");
 
 describe("hooks module boundary", () => {
   it("does not re-export adapter-owned values or types", () => {
@@ -43,14 +50,14 @@ describe("hooks module boundary", () => {
     }
   });
 
-  it("binds each installed hook executable directly to the Claude parser", () => {
+  it("binds each installed hook executable directly to the hook input dispatcher", () => {
     const hookBins = sourceFilesUnder(new URL("./bin/", collectorRoot)).filter(
       (path) => /hook-[^/]+\.mjs$/.test(path.pathname),
     );
-    expect(hookBins).toHaveLength(5);
+    expect(hookBins).toHaveLength(6);
     for (const path of hookBins) {
       const source = readFileSync(path, "utf8");
-      expect(source).toContain("parseClaudeCodeHook");
+      expect(source).toMatch(/parse(?:AnyHookInput|ClaudeCodeHook)/);
       expect(source).toMatch(/input\?\.phase\s*!==/);
     }
   });

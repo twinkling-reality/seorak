@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import * as modelPresentation from './views/ModelView/modelPresentationTypes.js';
-import * as replaySummary from './views/ReplayView/replayScopeSummary.js';
 import * as shareStripRamp from './widgets/bodies/atoms/shareStripRamp.js';
 import * as systemComponents from './components/system/index.js';
 import * as toolMeta from './lib/toolMeta.js';
@@ -15,20 +14,6 @@ import type { vizRampColor } from './widgets/bodies/atoms/shareStripRamp.js';
 import type { inkRampColor } from './widgets/bodies/atoms/shareStripRamp.js';
 // @ts-expect-error accentRampColor was removed; use vizSeqColor.
 import type { accentRampColor } from './widgets/bodies/atoms/shareStripRamp.js';
-// @ts-expect-error scopeHasActivityDetail was removed; use scopeHasMoreDetail.
-import type { scopeHasActivityDetail } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error scopeActivityPlainText was removed; use scopeMoreDetailPlainText.
-import type { scopeActivityPlainText } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error the flat Replay summary prose was removed; use compileReplayClarity.
-import type { scopeSummaryPlainText } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error the flat Replay summary prose was removed; use compileReplayClarity.
-import type { scopeOrientationPlainText } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error the flat Replay summary prose was removed; use compileReplayClarity.
-import type { scopeMoreDetailPlainText } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error the flat Replay summary prose was removed; use compileReplayClarity.
-import type { scopeHasMoreDetail } from './views/ReplayView/replayScopeSummary.js';
-// @ts-expect-error ReplayScopeBody was removed; Replay Summary is PeriodClarityReveal.
-import type { ReplayScopeBody } from './views/ReplayView/replayScopeSummary.js';
 // @ts-expect-error ModelTopic was removed; use ModelInsight.
 import type { ModelTopic } from './views/ModelView/modelPresentationTypes.js';
 // @ts-expect-error modelTopicById was removed; use modelInsightById.
@@ -45,32 +30,10 @@ describe('removed web contracts', () => {
     expect(shareStripRamp).not.toHaveProperty('vizRampColor');
     expect(shareStripRamp).not.toHaveProperty('inkRampColor');
     expect(shareStripRamp).not.toHaveProperty('accentRampColor');
-    expect(replaySummary).not.toHaveProperty('scopeHasActivityDetail');
-    expect(replaySummary).not.toHaveProperty('scopeActivityPlainText');
-    expect(replaySummary).not.toHaveProperty('scopeSummaryPlainText');
-    expect(replaySummary).not.toHaveProperty('scopeOrientationPlainText');
-    expect(replaySummary).not.toHaveProperty('ReplayScopeBody');
     expect(modelPresentation).not.toHaveProperty('modelTopicById');
     expect(systemComponents).not.toHaveProperty('useBootProgress');
     expect(toolMeta).not.toHaveProperty('ALIASES');
     expect(toolMeta).not.toHaveProperty('PARTIAL_MATCHES');
-  });
-
-  it('keeps ToolWidgets on vizSeqColor without a local ramp alias', () => {
-    const source = readFileSync(
-      new URL('./widgets/bodies/ToolWidgets.tsx', import.meta.url),
-      'utf8',
-    );
-    expect(source).not.toMatch(/\brampColor\b/);
-    expect(source).toMatch(/\bvizSeqColor\b/);
-  });
-
-  it('keeps the retired live-agents registry key out of production', () => {
-    const source = readFileSync(
-      new URL('./widgets/bodies/LiveWidgets.tsx', import.meta.url),
-      'utf8',
-    );
-    expect(source).not.toContain("'live-agents'");
   });
 
   it('keeps the retired widget-catalog compatibility barrel deleted', () => {
@@ -142,6 +105,14 @@ describe('removed web contracts', () => {
     for (const relativePath of [
       './lib/overviewAdapter.ts',
       './widgets/types.ts',
+      './widgets/IntegrityWidgets.tsx',
+      './widgets/bodies/registry.ts',
+      './widgets/bodies/LiveWidgets.tsx',
+      './widgets/bodies/ToolWidgets.tsx',
+      './widgets/bodies/types.ts',
+      './components/Eyebrow/Eyebrow.tsx',
+      './components/SectionEmpty/SectionEmpty.tsx',
+      './components/SectionOverflow/SectionOverflow.tsx',
       './components/InlineHint/InlineHint.tsx',
       './components/InlineHint/InlineHint.module.css',
       './components/StatCard/StatCard.tsx',
@@ -149,7 +120,15 @@ describe('removed web contracts', () => {
       './hooks/useSessionTimeline.ts',
       './lib/agentGradient.ts',
       './lib/summarize.ts',
+      './lib/widgetReadiness.ts',
+      './periodClarity/compilePeriodClarity.ts',
       './styles/dashboardAlignment.ts',
+      './styles/dashboardChrome.module.css',
+      './views/CompareView/compileCompareNarrative.ts',
+      './views/ReplayView/replayPlayback.ts',
+      './views/ReplayView/replayReviewModel.ts',
+      './views/ReplayView/replayScopeSummary.ts',
+      './chat/index.ts',
     ]) {
       expect(existsSync(new URL(relativePath, import.meta.url)), relativePath).toBe(false);
     }
@@ -158,8 +137,6 @@ describe('removed web contracts', () => {
   it('keeps the live board on SessionSummary field names', () => {
     const sources = [
       './components/LiveSessionsTable/LiveSessionsTable.tsx',
-      './widgets/bodies/LiveWidgets.tsx',
-      './widgets/bodies/types.ts',
       './views/OverviewView/LiveNowView.tsx',
       './views/ProjectView/useProjectData.ts',
     ].map((relativePath) => readFileSync(new URL(relativePath, import.meta.url), 'utf8'));

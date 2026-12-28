@@ -72,6 +72,6 @@ test("every Live Activity state projects product-safe copy", () => {
       ["statusLine", copy.statusLine],
       ["modeLabel", copy.modeLabel],
       ["contextLabel", copy.contextLabel],
-    ].forEach(([field, value]) => assertProductCopy(value, `state[${index}].${field}`));
+    ].forEach(([field, value]) => assertProductCopy(value!, `state[${index}].${field}`));
   });
 });

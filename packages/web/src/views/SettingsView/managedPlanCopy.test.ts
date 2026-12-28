@@ -183,6 +183,17 @@ describe('unavailableSurfacesSummary', () => {
     );
   });
 
+  it('names the machine footprint as unavailable on a plane that does not serve it', () => {
+    const status = localStatus();
+    status.descriptor.surfaces = SURFACES.filter((surface) => surface !== 'footprint');
+    expect(unavailableSurfacesSummary(status)).toBe(
+      'This plane does not answer the machine footprint. Those are unavailable here, not empty.',
+    );
+    expect(completenessSummary(status, 'footprint')).toBe(
+      'This plane does not answer the machine footprint, so there is nothing here to call complete.',
+    );
+  });
+
   it('reads as a sentence in both places the integrations label is quoted', () => {
     // A label is only correct in the sentences it lands in, and there are two
     // of them with different grammar. Pinned because a surface added without

@@ -53,14 +53,14 @@ export function checkLocalPrivateMcpSource(
 export function checkLocalPrivateMcpDependencies(
   manifest = JSON.parse(readFileSync(COLLECTOR_MANIFEST, "utf8")),
 ) {
-  if (manifest.dependencies?.["@modelcontextprotocol/server"] !== "2.0.0") {
+  if (manifest.dependencies?.["@modelcontextprotocol/server"] !== "2.4.0") {
     throw new LocalPrivateMcpCheckError(
-      "collector must depend exactly on @modelcontextprotocol/server 2.0.0",
+      "collector must depend exactly on @modelcontextprotocol/server 2.4.0",
     );
   }
-  if (manifest.devDependencies?.["@modelcontextprotocol/client"] !== "2.0.0") {
+  if (manifest.devDependencies?.["@modelcontextprotocol/client"] !== "2.4.0") {
     throw new LocalPrivateMcpCheckError(
-      "collector verifier must use @modelcontextprotocol/client 2.0.0",
+      "collector verifier must use @modelcontextprotocol/client 2.4.0",
     );
   }
 }

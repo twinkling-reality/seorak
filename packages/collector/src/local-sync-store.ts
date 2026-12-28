@@ -13,12 +13,22 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  COMPACT_SYNC_LIMITS,
+  type CompactSyncHourMachine,
+} from "@seorak/types";
+import {
+  buildCompactSyncHourMachineIn,
+  readLocalSessionMachineStartsIn,
+} from "./local-machine-store.ts";
+import { openLocalHistory } from "./local-store/schema.ts";
+import {
+  LOCAL_SESSION_SYNC_CADENCE_MS,
   mapLocalSessionRow,
-  openLocalHistory,
   type LocalHourRow,
   type LocalSessionRow,
   type LocalTransitionRow,
-} from "./local-store.ts";
+} from "./local-store/types.ts";
+import { AS_STORED } from "./usage-counting.ts";
 
 export interface LocalSyncCandidate {
   batchId: string;
@@ -38,6 +48,16 @@ export interface LocalSyncCandidate {
     lastLocalSequence: number;
     jsonl: string;
   }>;
+  sessionMachineStarts?: Record<string, boolean>;
+  hourMachines?: Record<string, CompactSyncHourMachine>;
+}
+
+/** Rows of a candidate by the key each is stored under. */
+export interface LocalSyncRows {
+  sessions: string[];
+  hours: string[];
+  transitions: string[];
+  archives: string[];
 }
 
 export interface LocalManagedSyncState {
@@ -113,6 +133,27 @@ function mapHour(row: Record<string, unknown>): LocalHourRow {
 }
 
 const LOCAL_ARCHIVE_RAW_CHUNK_BYTES = 400 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A session owes an archive part when it has ended, or when nothing came for a day: Codex,
+ * OpenCode and Antigravity report no end. What comes after that goes into a later part.
+ * A last event more than a day ahead is from a clock that was ahead. Then the time at which the
+ * session was stored tells whether it is quiet.
+ */
+const ARCHIVE_IS_DUE = `archive_synced = 0
+  AND (ended_at IS NOT NULL
+    OR julianday(last_event_at) <= julianday(:quietSince)
+    OR (julianday(last_event_at) > julianday(:dayAhead)
+      AND next_sync_at_ms NOT BETWEEN :quietSinceMs AND :quietSinceMs + ${DAY_MS} + 2 * ${LOCAL_SESSION_SYNC_CADENCE_MS}))`;
+
+function quietSince(nowMs: number): { quietSince: string; quietSinceMs: number; dayAhead: string } {
+  return {
+    quietSince: new Date(nowMs - DAY_MS).toISOString(),
+    quietSinceMs: nowMs - DAY_MS,
+    dayAhead: new Date(nowMs + DAY_MS).toISOString(),
+  };
+}
 
 function archiveForSession(
   database: DatabaseSync,
@@ -159,42 +200,93 @@ function archiveForSession(
 }
 
 export function buildLocalSyncCandidate(
-  options: { nowMs?: number; limit?: number; directory?: string } = {},
+  options: {
+    nowMs?: number;
+    limit?: number;
+    directory?: string;
+    /** Rows to leave out, so that those behind them still find a place. */
+    without?: LocalSyncRows;
+    withoutArchives?: boolean;
+  } = {},
 ): LocalSyncCandidate | null {
+  const without = (kind: keyof LocalSyncRows): string => JSON.stringify(options.without?.[kind] ?? []);
   const nowMs = options.nowMs ?? Date.now();
-  const limit = Math.max(1, Math.min(8, options.limit ?? 8));
+  const sessionLimit = Math.max(
+    1,
+    Math.min(
+      COMPACT_SYNC_LIMITS.sessionsPerBatch,
+      options.limit ?? COMPACT_SYNC_LIMITS.sessionsPerBatch,
+    ),
+  );
+  const hourLimit = Math.max(
+    1,
+    Math.min(
+      COMPACT_SYNC_LIMITS.hoursPerBatch,
+      options.limit ?? COMPACT_SYNC_LIMITS.hoursPerBatch,
+    ),
+  );
+  const transitionLimit = Math.max(
+    1,
+    Math.min(
+      COMPACT_SYNC_LIMITS.transitionsPerBatch,
+      options.limit ?? COMPACT_SYNC_LIMITS.transitionsPerBatch,
+    ),
+  );
   const database = openLocalHistory(options.directory);
   try {
     const sessions = database
       .prepare(
         `
         SELECT * FROM local_session
-         WHERE dirty = 1 AND next_sync_at_ms <= ?
+         WHERE dirty = 1
+           -- No wait is longer than the cadence, so a time long after it is from a clock that was ahead.
+           AND (next_sync_at_ms <= :now OR next_sync_at_ms > :now + 2 * ${LOCAL_SESSION_SYNC_CADENCE_MS})
+           AND session_id NOT IN (SELECT value FROM json_each(:without))
          ORDER BY next_sync_at_ms, session_id
-         LIMIT ?
+         LIMIT :limit
       `,
       )
-      .all(nowMs, limit)
-      .map((row) => mapLocalSessionRow(row as Record<string, unknown>));
-    const dirtyBuckets = database
+      .all({ now: nowMs, without: without("sessions"), limit: sessionLimit })
+      .map((row) => mapLocalSessionRow(row as Record<string, unknown>, AS_STORED));
+    const nowHourBucket = new Date(nowMs).toISOString().slice(0, 13);
+    // An hour more than a day ahead is from a clock that was ahead, and is not waited for. The
+    // cell gives such an hour up when it holds the hour of receipt, so a nearer one waits.
+    const dayAheadBucket = new Date(nowMs + DAY_MS).toISOString().slice(0, 13);
+    const dueBuckets = database
       .prepare(
         `
-        SELECT DISTINCT bucket FROM local_hour
-         WHERE dirty = 1
-           AND (
-             bucket < ?
-             OR EXISTS (
-               SELECT 1 FROM local_session AS session
-                WHERE session.session_id = local_hour.session_id
-                  AND session.ended_at IS NOT NULL
+        SELECT bucket FROM (
+          SELECT DISTINCT bucket FROM local_hour
+           WHERE dirty = 1
+             AND (
+               bucket < ? OR bucket > ?
+               OR (bucket = ? AND EXISTS (
+                 SELECT 1 FROM local_session AS session
+                  WHERE session.session_id = local_hour.session_id
+                    AND session.ended_at IS NOT NULL
+               ))
              )
-           )
-         ORDER BY bucket
-         LIMIT ?
+          UNION
+          SELECT bucket FROM local_machine_hour_state
+           WHERE dirty = 1 AND (bucket < ? OR bucket > ?)
+        )
+        WHERE bucket NOT IN (SELECT value FROM json_each(?))
+        ORDER BY bucket
       `,
       )
-      .all(new Date(nowMs).toISOString().slice(0, 13), limit)
+      .all(nowHourBucket, dayAheadBucket, nowHourBucket, nowHourBucket, dayAheadBucket, without("hours"))
       .map((row) => String((row as { bucket?: unknown }).bucket));
+    const hasSessionRows = database.prepare("SELECT 1 FROM local_hour WHERE bucket = ? LIMIT 1");
+    const dirtyBuckets: string[] = [];
+    const hourMachinesObj: Record<string, CompactSyncHourMachine> = {};
+    for (const bucket of dueBuckets) {
+      if (dirtyBuckets.length === hourLimit) break;
+      const machine = buildCompactSyncHourMachineIn(database, bucket);
+      // A damaged machine hour has nothing to send, and must not take the place of one that has.
+      if (machine === undefined && hasSessionRows.get(bucket) === undefined) continue;
+      if (machine !== undefined) hourMachinesObj[bucket] = machine;
+      dirtyBuckets.push(bucket);
+    }
     const hours =
       dirtyBuckets.length === 0
         ? []
@@ -206,10 +298,10 @@ export function buildLocalSyncCandidate(
             )
             .all(...dirtyBuckets)
             .map((row) => mapHour(row as Record<string, unknown>));
-    const hourSessionCounts = dirtyBuckets.map((bucket) => {
-      const row = database
-        .prepare(
-          `
+    const countSessionBucketStmt =
+      dirtyBuckets.length > 0
+        ? database.prepare(
+            `
           SELECT
             SUM(CASE WHEN substr(started_at, 1, 13) = ? THEN 1 ELSE 0 END) AS started,
             SUM(CASE WHEN ended_at IS NOT NULL AND substr(ended_at, 1, 13) = ?
@@ -218,9 +310,15 @@ export function buildLocalSyncCandidate(
            WHERE substr(started_at, 1, 13) = ?
               OR (ended_at IS NOT NULL AND substr(ended_at, 1, 13) = ?)
         `,
-        )
-        .get(bucket, bucket, bucket, bucket) as
-        { started?: unknown; ended?: unknown } | undefined;
+          )
+        : null;
+    const hourSessionCounts = dirtyBuckets.map((bucket) => {
+      const row = countSessionBucketStmt!.get(
+        bucket,
+        bucket,
+        bucket,
+        bucket,
+      ) as { started?: unknown; ended?: unknown } | undefined;
       return {
         bucket,
         sessionsStarted: Number(row?.started ?? 0),
@@ -233,11 +331,12 @@ export function buildLocalSyncCandidate(
         SELECT event_id, session_id, at, transition
           FROM local_transition
          WHERE synced = 0
+           AND event_id NOT IN (SELECT value FROM json_each(?))
          ORDER BY at, event_id
          LIMIT ?
       `,
       )
-      .all(limit)
+      .all(without("transitions"), transitionLimit)
       .map((row) => ({
         eventId: String((row as Record<string, unknown>).event_id),
         sessionId: String((row as Record<string, unknown>).session_id),
@@ -251,20 +350,32 @@ export function buildLocalSyncCandidate(
         `
         SELECT session_id
           FROM local_session
-         WHERE ended_at IS NOT NULL AND archive_synced = 0
-         ORDER BY ended_at, session_id
+         WHERE ${ARCHIVE_IS_DUE}
+           AND session_id NOT IN (SELECT value FROM json_each(:without))
+         ORDER BY COALESCE(ended_at, last_event_at), session_id
          LIMIT 2
       `,
       )
-      .all()
+      .all({ ...quietSince(nowMs), without: without("archives") })
       .map((row) => String((row as { session_id?: unknown }).session_id));
-    const archives = archiveSessions.flatMap((sessionId) => {
+    const archives = (options.withoutArchives === true ? [] : archiveSessions).flatMap((sessionId) => {
       const archive = archiveForSession(database, sessionId);
       return archive === null ? [] : [archive];
     });
+    const sessionStartsMap = readLocalSessionMachineStartsIn(
+      database,
+      sessions.map((session) => session.sessionId),
+    );
+    const sessionMachineStarts =
+      sessionStartsMap.size > 0
+        ? Object.fromEntries(sessionStartsMap.entries())
+        : undefined;
+    const hourMachines =
+      Object.keys(hourMachinesObj).length > 0 ? hourMachinesObj : undefined;
     if (
       sessions.length === 0 &&
       hours.length === 0 &&
+      hourMachines === undefined &&
       transitions.length === 0 &&
       archives.length === 0
     ) {
@@ -280,6 +391,8 @@ export function buildLocalSyncCandidate(
         contentDigest,
         eventCount,
       })),
+      ...(sessionMachineStarts !== undefined ? { sessionMachineStarts } : {}),
+      ...(hourMachines !== undefined ? { hourMachines } : {}),
     });
     return {
       batchId: createHash("sha256").update(canonical).digest("hex"),
@@ -288,6 +401,8 @@ export function buildLocalSyncCandidate(
       hourSessionCounts,
       transitions,
       archives,
+      ...(sessionMachineStarts !== undefined ? { sessionMachineStarts } : {}),
+      ...(hourMachines !== undefined ? { hourMachines } : {}),
     };
   } finally {
     database.close();
@@ -391,12 +506,13 @@ export function readLocalManagedSyncState(
  * Count what is still owed, and find the oldest instant that owes it.
  *
  * A dirty session or hour is one whose revision the managed copy has not
- * acknowledged; an unsynced archive is an ended session whose raw chunk has not
+ * acknowledged; an unsynced archive is a session whose raw chunk is due and has not
  * been accepted. All three are counted from the same snapshot so a surface never
  * shows an empty backlog beside a pending instant.
  */
 export function readLocalManagedBacklog(
   directory?: string,
+  nowMs: number = Date.now(),
 ): LocalManagedBacklog {
   const database = openLocalHistory(directory);
   try {
@@ -406,15 +522,14 @@ export function readLocalManagedBacklog(
         SELECT
           (SELECT COUNT(*) FROM local_session WHERE dirty = 1) AS sessions,
           (SELECT COUNT(*) FROM local_hour WHERE dirty = 1) AS hours,
-          (SELECT COUNT(*) FROM local_session
-            WHERE ended_at IS NOT NULL AND archive_synced = 0) AS archives,
+          (SELECT COUNT(*) FROM local_session WHERE ${ARCHIVE_IS_DUE}) AS archives,
           (SELECT MIN(started_at) FROM local_session
-            WHERE dirty = 1 OR (ended_at IS NOT NULL AND archive_synced = 0))
+            WHERE dirty = 1 OR (${ARCHIVE_IS_DUE}))
             AS pending_session_from,
           (SELECT MIN(bucket) FROM local_hour WHERE dirty = 1) AS pending_hour_from
       `,
       )
-      .get() as Record<string, unknown>;
+      .get(quietSince(nowMs)) as Record<string, unknown>;
     const sessionFrom = toStrictIso(counts.pending_session_from);
     const hourFrom =
       typeof counts.pending_hour_from === "string"
@@ -445,7 +560,8 @@ export function readLocalManagedBacklog(
  * Normalize a stored instant to the strict UTC form the shared parsers demand.
  *
  * WHY THIS IS NEEDED. `event-validation.ts` accepts `z.iso.datetime({ offset:
- * true })`, so a stored `at` may legitimately read `2026-08-01T10:00:00+02:00`.
+ * true })`, and an older build stored the time as given, so a stored `at` may
+ * legitimately read `2026-08-01T10:00:00+02:00`.
  * Every parser in `@seorak/types/data-plane` instead requires
  * `new Date(value).toISOString() === value`, which that form fails. Handing one
  * through unchanged makes a `RebaselineAcknowledgement` or a
@@ -453,9 +569,9 @@ export function readLocalManagedBacklog(
  * simply never completes and the coverage read is discarded, with nothing
  * saying why. Normalizing at this boundary removes that whole class.
  *
- * Seorak's own hooks always write `Z` (`hooks.ts`, `new Date().toISOString()`),
- * so this is reachable only through an imported log or a future third-party
- * adapter. It is cheap enough to do unconditionally rather than to rely on that.
+ * Seorak's own hooks always write `Z` (`nowIso` in `hook-events/envelope.ts`),
+ * and `storedTime` now spells every appended time so, which leaves the rows an
+ * older build stored from an imported log or a third-party adapter. It is cheap enough to do unconditionally rather than to rely on that.
  *
  * A malformed value returns null rather than a guess, because a fabricated
  * instant is worse than an absent one.
@@ -470,9 +586,9 @@ function toStrictIso(value: unknown): string | null {
  * The oldest instant local history reaches, or null when it holds nothing.
  *
  * `MIN` over TEXT is a lexicographic comparison, which equals chronological
- * order for the `Z`-normalized instants Seorak writes. A log that mixed UTC
- * offsets can order two rows wrongly and name an instant later than the true
- * oldest.
+ * order for the one spelling `storedTime` keeps. Rows an older build stored
+ * with mixed UTC offsets can be ordered wrongly and name an instant later than
+ * the true oldest.
  *
  * THE ERROR HAS ONE DIRECTION, AND IT IS THE SAFE ONE. `MIN` returns some row's
  * ACTUAL stored value, and the chronologically earliest value is by definition
@@ -483,6 +599,9 @@ function toStrictIso(value: unknown): string | null {
  * the opposite of the overclaim a remembered `acknowledged_history_from` would
  * have produced, which is why this value is the one worth serving.
  *
+ * Before the first event is stored, the machine hour that is still running is all
+ * there is, and its last sample is likewise no earlier than its first.
+ *
  * Left bounded rather than exact because closing it means scanning every event
  * row to answer a one-line UI claim, and the bound already rules out the only
  * dangerous direction. `managed-coverage.test.ts` pins it.
@@ -491,7 +610,12 @@ export function localHistoryFrom(directory?: string): string | null {
   const database = openLocalHistory(directory);
   try {
     const row = database
-      .prepare("SELECT MIN(at) AS first_at FROM local_event")
+      .prepare(
+        `SELECT COALESCE(
+           (SELECT MIN(at) FROM local_event),
+           (SELECT MIN(updated_at) FROM local_machine_hour_state)
+         ) AS first_at`,
+      )
       .get() as { first_at?: unknown } | undefined;
     return toStrictIso(row?.first_at);
   } finally {
@@ -500,25 +624,34 @@ export function localHistoryFrom(directory?: string): string | null {
 }
 
 /**
- * The newest instant local history reaches, or null when it holds nothing.
+ * The newest instant up to `nowMs` that local history reaches, or null when it
+ * holds nothing. What a clock that ran ahead wrote is passed over, or it would be
+ * the answer until that instant comes. The running machine hour counts: it is
+ * served, and its row is stored when it ends.
  *
  * The mirror of `localHistoryFrom`, and it inherits the same lexicographic
  * caveat with the same safe direction. `MAX` over TEXT returns some row's ACTUAL
  * stored value, and the chronologically latest value is by definition no earlier
- * than every value in the set, so a mixed-offset log can make this land at or
- * BEFORE the true newest, never after it.
+ * than every value in the set, so rows an older build stored with mixed
+ * offsets can make this land at or BEFORE the true newest, never after it.
  *
  * This answers "how far does what this plane serves actually reach", so erring
  * earlier UNDERSTATES the coverage: it claims less of the record than is really
  * there. That is the direction a completeness claim must err in, which is why
  * `selfHostedDataPlaneStatus` can build `synchronizedThrough` from it.
  */
-export function localHistoryThrough(directory?: string): string | null {
+export function localHistoryThrough(directory?: string, nowMs = Date.now()): string | null {
   const database = openLocalHistory(directory);
   try {
     const row = database
-      .prepare("SELECT MAX(at) AS last_at FROM local_event")
-      .get() as { last_at?: unknown } | undefined;
+      .prepare(
+        `SELECT MAX(at) AS last_at FROM (
+           SELECT MAX(at) AS at FROM local_event WHERE at <= ?1
+           UNION ALL
+           SELECT MAX(updated_at) FROM local_machine_hour_state WHERE updated_at <= ?1
+         )`,
+      )
+      .get(new Date(nowMs).toISOString()) as { last_at?: unknown } | undefined;
     return toStrictIso(row?.last_at);
   } finally {
     database.close();
@@ -555,6 +688,22 @@ export function recordLocalSyncError(
       `,
       )
       .run(input.reason, input.at, input.retriable ? 1 : 0);
+  } finally {
+    database.close();
+  }
+}
+
+/** Drop the record of a fault on the way to the cell, once the cell has answered again. */
+export function clearLocalTransportError(directory?: string): void {
+  const database = openLocalHistory(directory);
+  try {
+    database
+      .prepare(
+        `UPDATE local_sync_state
+            SET last_error_reason = NULL, last_error_at = NULL, last_error_retriable = NULL
+          WHERE scope = 'managed' AND last_error_reason IN ('network', 'service-unavailable')`,
+      )
+      .run();
   } finally {
     database.close();
   }
@@ -605,6 +754,59 @@ export interface LocalRebaselineResult {
   resendable: { sessions: number; hours: number; archives: number };
 }
 
+/** Nothing counts as sent any more. What is on this computer stays as it is. */
+const SEND_EVERYTHING_AGAIN = `
+  DELETE FROM local_archive_checkpoint;
+  UPDATE local_session
+     SET synced_revision = 0,
+         dirty = 1,
+         archive_synced = 0,
+         archive_digest = NULL,
+         next_sync_at_ms = 0;
+  UPDATE local_hour SET synced_revision = 0, dirty = 1;
+  UPDATE local_machine_hour_state SET dirty = 1;
+  UPDATE local_transition SET synced = 0;
+`;
+
+/**
+ * Go on from where the cell stands in the chain of this installation: after its newest
+ * batch, or at sequence 1 when it holds none. Nothing is deleted on either side. A cell that is
+ * behind, or at a lower baseline, lost batches, as after a restore of its database, so
+ * everything is due again.
+ *
+ * Does nothing when the chain is no longer at `expectedNext`: somebody else has moved it.
+ */
+export function continueManagedChain(
+  newest: { sequence: number; batchSha256: string } | null,
+  expectedNext: number,
+  baselineEpoch: number,
+  directory?: string,
+): boolean {
+  const database = openLocalHistory(directory);
+  try {
+    return transaction(database, () => {
+      const held = newest?.sequence ?? 0;
+      const known = database
+        .prepare("SELECT baseline_epoch FROM local_sync_state WHERE scope = 'managed'")
+        .get() as { baseline_epoch?: unknown } | undefined;
+      const setBack = held < expectedNext || baselineEpoch < Number(known?.baseline_epoch ?? 0);
+      const moved = database
+        .prepare(
+          `UPDATE local_sync_state
+              SET next_sequence = ?, previous_batch_sha256 = ?, baseline_epoch = ?,
+                  pending_batch_json = NULL, pending_candidate_json = NULL
+            WHERE scope = 'managed' AND next_sequence = ?`,
+        )
+        .run(held + 1, newest?.batchSha256 ?? null, baselineEpoch, expectedNext);
+      if (Number(moved.changes) === 0) return false;
+      if (setBack) database.exec(SEND_EVERYTHING_AGAIN);
+      return true;
+    });
+  } finally {
+    database.close();
+  }
+}
+
 /**
  * Rebuild the managed copy from authoritative local history.
  *
@@ -652,11 +854,10 @@ export function applyLocalRebaseline(
             SELECT
               (SELECT COUNT(*) FROM local_session WHERE dirty = 1) AS sessions,
               (SELECT COUNT(*) FROM local_hour WHERE dirty = 1) AS hours,
-              (SELECT COUNT(*) FROM local_session
-                WHERE ended_at IS NOT NULL AND archive_synced = 0) AS archives
+              (SELECT COUNT(*) FROM local_session WHERE ${ARCHIVE_IS_DUE}) AS archives
           `,
           )
-          .get() as Record<string, unknown>;
+          .get(quietSince(Date.parse(now))) as Record<string, unknown>;
         return {
           applied: false,
           baselineEpoch: current,
@@ -668,17 +869,7 @@ export function applyLocalRebaseline(
           },
         };
       }
-      database.exec(`
-        DELETE FROM local_archive_checkpoint;
-        UPDATE local_session
-           SET synced_revision = 0,
-               dirty = 1,
-               archive_synced = 0,
-               archive_digest = NULL,
-               next_sync_at_ms = 0;
-        UPDATE local_hour SET synced_revision = 0, dirty = 1;
-        UPDATE local_transition SET synced = 0;
-      `);
+      database.exec(SEND_EVERYTHING_AGAIN);
       database
         .prepare(
           `
@@ -704,10 +895,10 @@ export function applyLocalRebaseline(
           SELECT
             (SELECT COUNT(*) FROM local_session) AS sessions,
             (SELECT COUNT(*) FROM local_hour) AS hours,
-            (SELECT COUNT(*) FROM local_session WHERE ended_at IS NOT NULL) AS archives
+            (SELECT COUNT(*) FROM local_session WHERE ${ARCHIVE_IS_DUE}) AS archives
         `,
         )
-        .get() as Record<string, unknown>;
+        .get(quietSince(Date.parse(now))) as Record<string, unknown>;
       return {
         applied: true,
         baselineEpoch,
@@ -789,6 +980,42 @@ export function persistPendingCompactSync(
   }
 }
 
+/** Forget the pending batch, whose rows stay due, unless it changed meanwhile. */
+export function dropPendingCompactSync(pendingJson: string, directory?: string): boolean {
+  const database = openLocalHistory(directory);
+  try {
+    const result = database
+      .prepare(
+        `UPDATE local_sync_state SET pending_batch_json = NULL, pending_candidate_json = NULL
+          WHERE scope = 'managed' AND pending_batch_json = ?`,
+      )
+      .run(pendingJson);
+    return Number(result.changes) === 1;
+  } finally {
+    database.close();
+  }
+}
+
+/** Swap the pending batch for another over the same candidate, unless it changed meanwhile. */
+export function replacePendingCompactSync(
+  pendingJson: string,
+  batchJson: string,
+  directory?: string,
+): boolean {
+  const database = openLocalHistory(directory);
+  try {
+    const result = database
+      .prepare(
+        `UPDATE local_sync_state SET pending_batch_json = ?
+          WHERE scope = 'managed' AND pending_batch_json = ?`,
+      )
+      .run(batchJson, pendingJson);
+    return Number(result.changes) === 1;
+  } finally {
+    database.close();
+  }
+}
+
 /**
  * The newest local instant this candidate covered.
  *
@@ -806,6 +1033,10 @@ function candidateCoversThrough(candidate: LocalSyncCandidate): string | null {
   }
   for (const hour of candidate.hours) {
     const close = `${hour.bucket}:59:59.999Z`;
+    if (covered === null || close > covered) covered = close;
+  }
+  for (const bucket of Object.keys(candidate.hourMachines ?? {})) {
+    const close = `${bucket}:59:59.999Z`;
     if (covered === null || close > covered) covered = close;
   }
   return covered;
@@ -840,73 +1071,112 @@ function acknowledgeCandidateOnDatabase(
   database: DatabaseSync,
   candidate: LocalSyncCandidate,
 ): void {
-  for (const session of candidate.sessions) {
-    database
-      .prepare(
-        `
-        UPDATE local_session
-           SET synced_revision = MAX(synced_revision, ?),
-               dirty = CASE WHEN revision <= ? THEN 0 ELSE 1 END
-         WHERE session_id = ?
-      `,
-      )
-      .run(session.revision, session.revision, session.sessionId);
+  if (candidate.sessions.length > 0) {
+    const updateSession = database.prepare(
+      `
+      UPDATE local_session
+         SET synced_revision = MAX(synced_revision, ?),
+             dirty = CASE WHEN revision <= ? THEN 0 ELSE 1 END
+       WHERE session_id = ?
+    `,
+    );
+    for (const session of candidate.sessions) {
+      updateSession.run(session.revision, session.revision, session.sessionId);
+    }
   }
-  for (const hour of candidate.hours) {
-    database
-      .prepare(
-        `
-        UPDATE local_hour
-           SET synced_revision = MAX(synced_revision, ?),
-               dirty = CASE WHEN revision <= ? THEN 0 ELSE 1 END
-         WHERE bucket = ? AND session_id = ?
-      `,
-      )
-      .run(hour.revision, hour.revision, hour.bucket, hour.sessionId);
+  if (candidate.hours.length > 0) {
+    const updateHour = database.prepare(
+      `
+      UPDATE local_hour
+         SET synced_revision = MAX(synced_revision, ?),
+             dirty = CASE WHEN revision <= ? THEN 0 ELSE 1 END
+       WHERE bucket = ? AND session_id = ?
+    `,
+    );
+    for (const hour of candidate.hours) {
+      updateHour.run(hour.revision, hour.revision, hour.bucket, hour.sessionId);
+    }
   }
-  for (const transition of candidate.transitions) {
-    database
-      .prepare("UPDATE local_transition SET synced = 1 WHERE event_id = ?")
-      .run(transition.eventId);
+  const ackBuckets = new Set<string>([
+    ...candidate.hours.map((hour) => hour.bucket),
+    ...Object.keys(candidate.hourMachines ?? {}),
+  ]);
+  if (ackBuckets.size > 0) {
+    const updateMachineHour = database.prepare(
+      "UPDATE local_machine_hour_state SET dirty = 0 WHERE bucket = ?",
+    );
+    for (const bucket of ackBuckets) {
+      // An hour that changed after the batch was built stays unsent.
+      const sent = JSON.stringify(candidate.hourMachines?.[bucket]);
+      if (JSON.stringify(buildCompactSyncHourMachineIn(database, bucket)) === sent) {
+        updateMachineHour.run(bucket);
+      }
+    }
   }
-  for (const archive of candidate.archives) {
-    database
-      .prepare(
-        `
-        INSERT INTO local_archive_checkpoint (
-          session_id, last_local_sequence, updated_at
-        ) VALUES (?, ?, ?)
-        ON CONFLICT (session_id) DO UPDATE SET
-          last_local_sequence = MAX(
-            local_archive_checkpoint.last_local_sequence,
-            excluded.last_local_sequence
-          ),
-          updated_at = excluded.updated_at
-      `,
-      )
-      .run(
+  if (candidate.transitions.length > 0) {
+    const updateTransition = database.prepare(
+      "UPDATE local_transition SET synced = 1 WHERE event_id = ?",
+    );
+    for (const transition of candidate.transitions) {
+      updateTransition.run(transition.eventId);
+    }
+  }
+  if (candidate.archives.length > 0) {
+    const upsertArchiveCheckpoint = database.prepare(
+      `
+      INSERT INTO local_archive_checkpoint (
+        session_id, last_local_sequence, updated_at
+      ) VALUES (?, ?, ?)
+      ON CONFLICT (session_id) DO UPDATE SET
+        last_local_sequence = MAX(
+          local_archive_checkpoint.last_local_sequence,
+          excluded.last_local_sequence
+        ),
+        updated_at = excluded.updated_at
+    `,
+    );
+    const updateSessionArchive = database.prepare(
+      `
+      UPDATE local_session
+         SET archive_digest = ?,
+             archive_synced = CASE WHEN NOT EXISTS (
+               SELECT 1 FROM local_event
+                WHERE session_id = ? AND local_seq > ?
+             ) THEN 1 ELSE 0 END
+       WHERE session_id = ?
+    `,
+    );
+    const updatedAt = new Date().toISOString();
+    for (const archive of candidate.archives) {
+      upsertArchiveCheckpoint.run(
         archive.sessionId,
         archive.lastLocalSequence,
-        new Date().toISOString(),
+        updatedAt,
       );
-    database
-      .prepare(
-        `
-        UPDATE local_session
-           SET archive_digest = ?,
-               archive_synced = CASE WHEN NOT EXISTS (
-                 SELECT 1 FROM local_event
-                  WHERE session_id = ? AND local_seq > ?
-               ) THEN 1 ELSE 0 END
-         WHERE session_id = ?
-      `,
-      )
-      .run(
+      updateSessionArchive.run(
         archive.contentDigest,
         archive.sessionId,
         archive.lastLocalSequence,
         archive.sessionId,
       );
+    }
+  }
+}
+
+/**
+ * Make the newest hour that was sent due again. An installation that missed a baseline
+ * and has nothing new asks with it whether the cell still holds its chain. False when
+ * none was sent.
+ */
+export function resendNewestHour(directory?: string): boolean {
+  const database = openLocalHistory(directory);
+  try {
+    const result = database
+      .prepare("UPDATE local_hour SET dirty = 1 WHERE bucket = (SELECT MAX(bucket) FROM local_hour WHERE dirty = 0)")
+      .run();
+    return Number(result.changes) > 0;
+  } finally {
+    database.close();
   }
 }
 
@@ -915,6 +1185,8 @@ export function acknowledgePendingCompactSync(
     batchId: string;
     batchSha256: string;
     candidate: LocalSyncCandidate;
+    /** The baseline the cell had named before it took the batch: the chain belongs to it. */
+    baselineEpoch: number;
   },
   directory?: string,
 ): void {
@@ -952,11 +1224,12 @@ export function acknowledgePendingCompactSync(
                  next_sequence = next_sequence + 1,
                  previous_batch_sha256 = ?,
                  pending_batch_json = NULL,
-                 pending_candidate_json = NULL
+                 pending_candidate_json = NULL,
+                 baseline_epoch = MAX(baseline_epoch, ?)
            WHERE scope = 'managed'
         `,
         )
-        .run(now, input.batchSha256);
+        .run(now, input.batchSha256, input.baselineEpoch);
       // Coverage advances in the same transaction as the checkpoints it
       // describes, so a surface can never read a synchronized-through instant
       // for rows that are still dirty.

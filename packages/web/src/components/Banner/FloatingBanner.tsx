@@ -4,13 +4,8 @@
 import { type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import Banner from './Banner.js';
+import Banner, { type BannerAction } from './Banner.js';
 import styles from './FloatingBanner.module.css';
-
-interface BannerAction {
-  label: string;
-  onClick: () => void;
-}
 
 interface Props {
   variant?: 'error' | 'info' | 'success';
@@ -19,6 +14,8 @@ interface Props {
   meta?: string;
   actions?: BannerAction[];
   onDismiss?: () => void;
+  dismissLabel?: string;
+  testId?: string;
 }
 
 function getFloaterZone(): HTMLElement | null {
@@ -33,6 +30,8 @@ export default function FloatingBanner({
   meta,
   actions,
   onDismiss,
+  dismissLabel,
+  testId,
 }: Props) {
   const zone = getFloaterZone();
 
@@ -45,6 +44,8 @@ export default function FloatingBanner({
         meta={meta}
         actions={actions}
         onDismiss={onDismiss}
+        dismissLabel={dismissLabel}
+        testId={testId}
       >
         {children}
       </Banner>

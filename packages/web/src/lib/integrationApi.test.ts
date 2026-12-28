@@ -132,6 +132,48 @@ describe('integrationApi', () => {
     }
   });
 
+  it('lists the local-only scopes a local credential holds, and nothing as unrecognized', () => {
+    const listed = parseIntegrationCredentialList({
+      apiVersion: 'v1',
+      credentials: [
+        { ...summary, scopes: ['footprint:read', 'resources:read'] },
+        { ...summary, credentialRef: `icr_${'b'.repeat(32)}`, scopes: ['resources:read', 'period:read'] },
+      ],
+    });
+    expect(listed.credentials.map((credential) => [credential.scopes, credential.unrecognizedScopes]))
+      .toEqual([
+        [['footprint:read', 'resources:read'], false],
+        // Canonical order: the shared scopes, then the local-only ones.
+        [['period:read', 'resources:read'], false],
+      ]);
+  });
+
+  it('keeps a credential listed and revocable when its scopes are unknown or empty', () => {
+    const listed = parseIntegrationCredentialList({
+      apiVersion: 'v1',
+      credentials: [
+        { ...summary, scopes: ['sessions:read', 'limits:read'] },
+        // A newer server naming a scope this dashboard does not know.
+        { ...summary, credentialRef: `icr_${'b'.repeat(32)}`, scopes: ['period:read', 'future:read'] },
+        // An older server listing a limits:read-only grant it does not know.
+        { ...summary, credentialRef: `icr_${'c'.repeat(32)}`, scopes: [] },
+      ],
+    });
+    expect(listed.credentials.map((credential) => [
+      credential.credentialRef.slice(4, 5),
+      credential.scopes,
+      credential.unrecognizedScopes,
+    ])).toEqual([
+      ['a', ['sessions:read', 'limits:read'], false],
+      ['b', ['period:read'], true],
+      ['c', [], true],
+    ]);
+    expect(() => parseIntegrationCredentialList({
+      apiVersion: 'v1',
+      credentials: [{ ...summary, scopes: ['period:read', 7] }],
+    })).toThrow('Private integration response is invalid.');
+  });
+
   it('rejects malformed or internal-looking owner inventory rows', () => {
     expect(() => parseIntegrationCredentialList({
       apiVersion: 'v1',

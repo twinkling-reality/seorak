@@ -11,10 +11,10 @@ import { WIDGET_CATALOG } from '../catalog/index.js';
 const VALID_VIEWS = ['live', 'usage', 'outcomes', 'activity', 'tools', 'codebase'];
 
 const TABS_BY_VIEW: Record<string, readonly string[]> = {
-  live: ['sessions', 'files'],
+  live: ['sessions', 'files', 'fleet'],
   usage: ['sessions', 'edits', 'lines', 'cost', 'projects'],
-  outcomes: ['sessions', 'watch'],
-  activity: ['rhythm'],
+  outcomes: ['sessions', 'verification', 'watch'],
+  activity: ['rhythm', 'machine'],
   tools: ['tools', 'errors'],
   codebase: ['files', 'directories', 'git'],
 };
@@ -35,6 +35,7 @@ const QUESTIONS_BY_TAB: Record<string, Record<string, readonly string[]>> = {
   live: {
     sessions: ['active-sessions', 'needs-you'],
     files: ['files-in-play'],
+    fleet: ['collisions', 'subagent-trees', 'concurrent-repos'],
   },
   usage: {
     sessions: ['volume', 'active-now', 'volume-vs-prior', 'tool-density'],
@@ -45,10 +46,12 @@ const QUESTIONS_BY_TAB: Record<string, Record<string, readonly string[]>> = {
   },
   outcomes: {
     sessions: ['how-ended', 'shipped', 'line-survival', 'survived', 'one-shot', 'ended-by-day', 'stuck', 'recent-outcomes'],
+    verification: ['posture', 'hygiene', 'receipts'],
     watch: ['what-fired', 'by-kind', 'watch-limits'],
   },
   activity: {
     rhythm: ['when', 'busiest-days', 'hours-of-day'],
+    machine: ['saturation', 'by-project', 'commands'],
   },
   tools: {
     tools: ['volume'],

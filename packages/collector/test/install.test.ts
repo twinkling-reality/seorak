@@ -11,10 +11,14 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +36,7 @@ import {
   removeHooks,
   seorakCommandPath,
   stripHooks,
+  writeBackupNoClobber,
 } from "../src/install.ts";
 
 const REAL_BIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "bin");
@@ -49,14 +54,17 @@ afterEach(() => {
 });
 
 describe("mergeHooks (pure)", () => {
-  it("adds all six bindings to an empty settings object", () => {
+  it("adds all eight bindings to an empty settings object", () => {
     const { settings, added, skipped } = mergeHooks({}, "/bin");
-    expect(added.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "UserPromptSubmit"]);
+    expect(added.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"]);
     expect(skipped).toEqual([]);
     // PostToolUse and PostToolUseFailure are SEPARATE events — both bound.
-    const hooks = settings.hooks as Record<string, unknown>;
+    const hooks = settings.hooks as Record<string, any[]>;
     expect(hooks.PostToolUse).toBeDefined();
     expect(hooks.PostToolUseFailure).toBeDefined();
+    // So are Stop and StopFailure: a failed turn fires StopFailure INSTEAD of Stop.
+    expect(hooks.Stop![0].hooks[0].command).toContain("hook-turn-end.mjs");
+    expect(hooks.StopFailure![0].hooks[0].command).toContain("hook-turn-end.mjs");
   });
 
   it("preserves existing non-Seorak hooks (merge, not clobber)", () => {
@@ -70,19 +78,19 @@ describe("mergeHooks (pure)", () => {
     const hooks = settings.hooks as Record<string, any[]>;
     // The user's own SessionStart hook survives, Seorak's is appended alongside.
     expect(hooks.SessionStart).toHaveLength(2);
-    expect(hooks.SessionStart[0].hooks[0].command).toBe("echo mine");
-    expect(hooks.SessionStart[1].hooks[0].command).toContain("hook-session-start.mjs");
+    expect(hooks.SessionStart![0].hooks[0].command).toBe("echo mine");
+    expect(hooks.SessionStart![1].hooks[0].command).toContain("hook-session-start.mjs");
     // An unrelated event the user configured is untouched.
     expect(hooks.PreToolUse).toHaveLength(1);
     // The original object is NOT mutated.
     expect((existing.hooks.SessionStart as any[]).length).toBe(1);
   });
 
-  it("is idempotent — a second merge skips all six and adds nothing", () => {
+  it("is idempotent — a second merge skips all eight and adds nothing", () => {
     const once = mergeHooks({}, "/bin");
     const twice = mergeHooks(once.settings, "/bin");
     expect(twice.added).toEqual([]);
-    expect(twice.skipped.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "UserPromptSubmit"]);
+    expect(twice.skipped.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"]);
     // No duplicate groups introduced.
     const hooks = twice.settings.hooks as Record<string, any[]>;
     expect(hooks.SessionStart).toHaveLength(1);
@@ -163,11 +171,11 @@ describe("stripHooks (pure)", () => {
       "/bin",
     ).settings;
     const { settings, removed } = stripHooks(merged);
-    expect(removed.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "UserPromptSubmit"]);
+    expect(removed.sort()).toEqual(["Notification", "PostToolUse", "PostToolUseFailure", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"]);
     const hooks = settings.hooks as Record<string, any[]>;
     // The user's own SessionStart hook remains; the empty events are dropped.
     expect(hooks.SessionStart).toHaveLength(1);
-    expect(hooks.SessionStart[0].hooks[0].command).toBe("echo mine");
+    expect(hooks.SessionStart![0].hooks[0].command).toBe("echo mine");
     expect(hooks.PostToolUse).toBeUndefined();
     expect(hooks.SessionEnd).toBeUndefined();
   });
@@ -175,7 +183,7 @@ describe("stripHooks (pure)", () => {
   it("drops the hooks key entirely when nothing is left", () => {
     const merged = mergeHooks({}, "/bin").settings;
     const { settings, removed } = stripHooks(merged);
-    expect(removed).toHaveLength(6);
+    expect(removed).toHaveLength(8);
     expect(settings.hooks).toBeUndefined();
   });
 
@@ -190,25 +198,25 @@ describe("presentEvents (pure)", () => {
   it("reports 6/6 present after a merge", () => {
     const merged = mergeHooks({}, "/bin").settings;
     const { present, missing } = presentEvents(merged);
-    expect(present).toHaveLength(6);
+    expect(present).toHaveLength(8);
     expect(missing).toEqual([]);
   });
 
-  it("names the missing event on a 5/6 file", () => {
+  it("names the missing event on a 7/8 file", () => {
     const merged = mergeHooks({}, "/bin").settings;
     // Drop one event (the often-forgotten PostToolUseFailure) from a full merge.
     const partial = { ...merged, hooks: { ...(merged.hooks as Record<string, unknown>) } };
     delete (partial.hooks as Record<string, unknown>).PostToolUseFailure;
     const { present, missing } = presentEvents(partial);
-    expect(present).toHaveLength(5);
+    expect(present).toHaveLength(7);
     expect(missing).toEqual(["PostToolUseFailure"]);
   });
 });
 
 describe("installHooks / removeHooks (fs)", () => {
-  it("writes all six hooks to a fresh file with no backup", () => {
+  it("writes all eight hooks to a fresh file with no backup", () => {
     const result = installHooks({ settingsPath, binDir: REAL_BIN_DIR });
-    expect(result.added).toHaveLength(6);
+    expect(result.added).toHaveLength(8);
     expect(result.backedUp).toBe(false);
     expect(existsSync(settingsPath)).toBe(true);
     expect(existsSync(`${settingsPath}.bak`)).toBe(false);
@@ -219,6 +227,8 @@ describe("installHooks / removeHooks (fs)", () => {
       "PostToolUseFailure",
       "SessionEnd",
       "SessionStart",
+      "Stop",
+      "StopFailure",
       "UserPromptSubmit",
     ]);
   });
@@ -232,6 +242,9 @@ describe("installHooks / removeHooks (fs)", () => {
     const result = installHooks({ settingsPath, binDir: REAL_BIN_DIR });
     expect(result.backedUp).toBe(true);
     expect(existsSync(`${settingsPath}.bak`)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(`${settingsPath}.bak`).mode & 0o777).toBe(0o600);
+    }
     const written = JSON.parse(readFileSync(settingsPath, "utf8"));
     expect(written.other).toBe(1);
     expect(written.hooks.SessionStart).toHaveLength(2); // user's + Seorak's
@@ -253,7 +266,7 @@ describe("installHooks / removeHooks (fs)", () => {
   it("removeHooks strips the Seorak bindings and reports them", () => {
     installHooks({ settingsPath, binDir: REAL_BIN_DIR });
     const removed = removeHooks({ settingsPath });
-    expect(removed.removed).toHaveLength(6);
+    expect(removed.removed).toHaveLength(8);
     const written = JSON.parse(readFileSync(settingsPath, "utf8"));
     expect(written.hooks).toBeUndefined();
   });
@@ -263,6 +276,102 @@ describe("installHooks / removeHooks (fs)", () => {
     const removed = removeHooks({ settingsPath });
     expect(removed.removed).toEqual([]);
     expect(removed.backedUp).toBe(false);
+  });
+
+  it("preserves a pre-existing regular .bak file without clobbering it", () => {
+    const originalBak = '{"preserved":true}\n';
+    writeFileSync(`${settingsPath}.bak`, originalBak, "utf8");
+    writeFileSync(settingsPath, JSON.stringify({ other: 2 }), "utf8");
+
+    const result = installHooks({ settingsPath, binDir: REAL_BIN_DIR });
+    expect(result.added).toHaveLength(8);
+    expect(result.backedUp).toBe(false);
+    expect(readFileSync(`${settingsPath}.bak`, "utf8")).toBe(originalBak);
+    const written = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(written.other).toBe(2);
+  });
+
+  it("refuses to follow a symlink at .bak and leaves both target and settings untouched", () => {
+    const victim = join(dir, "victim.txt");
+    writeFileSync(victim, "do-not-overwrite\n", { mode: 0o644 });
+    symlinkSync(victim, `${settingsPath}.bak`);
+    const initialSettings = JSON.stringify({ keep: 1 }) + "\n";
+    writeFileSync(settingsPath, initialSettings, "utf8");
+
+    expect(() => installHooks({ settingsPath, binDir: REAL_BIN_DIR })).toThrow(
+      /backup|symlink|regular/i,
+    );
+    expect(readFileSync(victim, "utf8")).toBe("do-not-overwrite\n");
+    expect(statSync(victim).mode & 0o777).toBe(0o644);
+    expect(lstatSync(`${settingsPath}.bak`).isSymbolicLink()).toBe(true);
+    expect(readFileSync(settingsPath, "utf8")).toBe(initialSettings);
+  });
+
+  it("refuses to follow a live or dangling symlink at settingsPath", () => {
+    const liveTarget = join(dir, "real-settings.json");
+    writeFileSync(liveTarget, JSON.stringify({ real: true }), "utf8");
+    symlinkSync(liveTarget, settingsPath);
+
+    expect(() => installHooks({ settingsPath, binDir: REAL_BIN_DIR })).toThrow();
+    expect(JSON.parse(readFileSync(liveTarget, "utf8"))).toEqual({ real: true });
+    expect(existsSync(`${settingsPath}.bak`)).toBe(false);
+
+    rmSync(settingsPath);
+    const missingTarget = join(dir, "dangling-target.json");
+    symlinkSync(missingTarget, settingsPath);
+
+    expect(() => installHooks({ settingsPath, binDir: REAL_BIN_DIR })).toThrow();
+    expect(existsSync(missingTarget)).toBe(false);
+  });
+
+  it("writeBackupNoClobber tightens mode to 0600 before writing and unlinks incomplete .bak on write error", () => {
+    const bakPath = `${settingsPath}.bak`;
+    let modeAtWriteTime = -1;
+    expect(() =>
+      writeBackupNoClobber(bakPath, Buffer.from('{"original":true}\n', "utf8"), (fd) => {
+        modeAtWriteTime = fstatSync(fd).mode & 0o777;
+        writeFileSync(fd, Buffer.from('{"trunc', "utf8"));
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      }),
+    ).toThrow(/ENOSPC/);
+
+    if (process.platform !== "win32") {
+      expect(modeAtWriteTime).toBe(0o600);
+    }
+    expect(existsSync(bakPath)).toBe(false);
+
+    // Retry succeeds cleanly because no truncated .bak was left behind.
+    expect(writeBackupNoClobber(bakPath, Buffer.from('{"original":true}\n', "utf8"))).toBe(true);
+    expect(readFileSync(bakPath, "utf8")).toBe('{"original":true}\n');
+    if (process.platform !== "win32") {
+      expect(statSync(bakPath).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("fails closed without hanging on a FIFO at .bak or settingsPath", () => {
+    if (process.platform === "win32") return;
+
+    // 1. FIFO at .bak alongside regular settingsPath.
+    const initialSettings = JSON.stringify({ keep: 1 }) + "\n";
+    writeFileSync(settingsPath, initialSettings, "utf8");
+    execFileSync("mkfifo", [`${settingsPath}.bak`]);
+
+    expect(() => installHooks({ settingsPath, binDir: REAL_BIN_DIR })).toThrow(
+      /backup|regular/i,
+    );
+    expect(lstatSync(`${settingsPath}.bak`).isFIFO()).toBe(true);
+    expect(readFileSync(settingsPath, "utf8")).toBe(initialSettings);
+
+    // 2. FIFO at settingsPath itself.
+    rmSync(`${settingsPath}.bak`);
+    rmSync(settingsPath);
+    execFileSync("mkfifo", [settingsPath]);
+
+    expect(() => installHooks({ settingsPath, binDir: REAL_BIN_DIR })).toThrow(
+      /regular file/i,
+    );
+    expect(lstatSync(settingsPath).isFIFO()).toBe(true);
+    expect(existsSync(`${settingsPath}.bak`)).toBe(false);
   });
 });
 

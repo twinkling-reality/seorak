@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SIGNAL_IDS } from '@seorak/types';
 import {
   overviewSnapshotSchema,
   interventionsArraySchema,
@@ -128,7 +129,21 @@ describe('overviewSnapshotSchema — notification availability round-trip', () =
       state: 'unknown',
       supportedBy: [],
     });
-    expect(Object.keys(parsed.notificationAvailability?.signals ?? {})).toHaveLength(8);
+    expect(parsed.notificationAvailability?.signals.full_machine).toEqual({
+      state: 'unknown',
+      supportedBy: [],
+    });
+    expect(parsed.notificationAvailability?.signals.file_collision).toEqual({
+      state: 'unknown',
+      supportedBy: [],
+    });
+    expect(parsed.notificationAvailability?.signals.stale_verification).toEqual({
+      state: 'unknown',
+      supportedBy: [],
+    });
+    expect(Object.keys(parsed.notificationAvailability?.signals ?? {})).toHaveLength(
+      SIGNAL_IDS.length,
+    );
   });
 
   it('accepts a rolling-deploy response from an older worker without the contract', () => {
@@ -170,15 +185,31 @@ describe('overviewSnapshotSchema — thresholds round-trip (FOLLOW-UP #3)', () =
         highBurnRateUsdPerMinute: 0.25,
         stuckLoopRepeatedToolCalls: 8,
         stuckLoopErroredToolCalls: 2,
-        // The two NOTIFICATIONS.md bounds are now required (z.object() strips an
-        // undeclared key); a worker serving thresholds carries all seven.
         wentColdMinutes: 10,
+        fullMachineLoadMultiplier: 1.5,
+        heavyCommandMinCores: 4,
+        machineMemoryReserveGiB: 6,
+        machineSwapGrowthMiBPerMin: 512,
+        staleVerificationEdits: 3,
         dailyCostCapUsd: 20,
+        accountQuotaWarningPercent: 85,
+        accountQuotaCriticalPercent: 95,
+        projectSpendSharePercent: 70,
+        sessionTokenBudgetK: 500,
       },
     };
     const parsed = overviewSnapshotSchema.parse(raw);
     expect(parsed.thresholds.costSpikeUsd).toBe(2.5);
     expect(parsed.thresholds.stuckLoopErroredToolCalls).toBe(2);
+    expect(parsed.thresholds.fullMachineLoadMultiplier).toBe(1.5);
+    expect(parsed.thresholds.heavyCommandMinCores).toBe(4);
+    expect(parsed.thresholds.machineMemoryReserveGiB).toBe(6);
+    expect(parsed.thresholds.machineSwapGrowthMiBPerMin).toBe(512);
+    expect(parsed.thresholds.staleVerificationEdits).toBe(3);
+    expect(parsed.thresholds.accountQuotaWarningPercent).toBe(85);
+    expect(parsed.thresholds.accountQuotaCriticalPercent).toBe(95);
+    expect(parsed.thresholds.projectSpendSharePercent).toBe(70);
+    expect(parsed.thresholds.sessionTokenBudgetK).toBe(500);
   });
 
   it('rejects omitted current thresholds', () => {
@@ -342,8 +373,21 @@ describe('interventionsArraySchema', () => {
     expect(parsed[0].interruptionLevel).toBe('timeSensitive');
   });
 
-  it('accepts the four new catalog signal kinds (8-signal SignalId set)', () => {
-    for (const kind of ['went_cold', 'session_ended', 'daily_cost_cap', 'first_error']) {
+  it('accepts the catalog signal kinds (12-signal SignalId set)', () => {
+    for (const kind of [
+      'went_cold',
+      'full_machine',
+      'machine_memory',
+      'file_collision',
+      'stale_verification',
+      'session_ended',
+      'daily_cost_cap',
+      'first_error',
+      'project_spend_share',
+      'token_budget',
+      'account_quota_high',
+      'account_quota_reset',
+    ]) {
       expect(interventionsArraySchema.safeParse([{ ...fired, kind }]).success).toBe(true);
     }
   });

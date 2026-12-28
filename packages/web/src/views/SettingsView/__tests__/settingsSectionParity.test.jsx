@@ -66,6 +66,7 @@ const NOTIFY = {
     long_session: { enabled: true },
     stuck_loop: { enabled: true },
     went_cold: { enabled: true },
+    full_machine: { enabled: true },
     session_ended: { enabled: false },
     daily_cost_cap: { enabled: false },
     first_error: { enabled: false },

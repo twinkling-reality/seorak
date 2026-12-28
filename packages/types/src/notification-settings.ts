@@ -17,6 +17,7 @@
  */
 import { SIGNAL_CATALOG, SIGNAL_IDS, isSignalId } from "./notification-catalog.ts";
 import type { SignalId } from "./intervention.ts";
+import { resolveCanonicalRepoId, type ProjectMerges } from "./project-merges.ts";
 
 /** A signal's stored config. `enabled` is always resolved (the UI toggle reads
  *  it); `thresholds` + `alwaysNotify` stay SPARSE — absent means "use the catalog
@@ -106,7 +107,14 @@ function coerceThresholds(raw: unknown, id: SignalId): Record<string, number> | 
   const out: Record<string, number> = {};
   for (const meta of SIGNAL_CATALOG[id].thresholds) {
     const v = positiveOrUndefined(obj[meta.key]);
-    if (v !== undefined) out[meta.key] = v;
+    if (
+      v !== undefined &&
+      (meta.min === undefined || v >= meta.min) &&
+      (meta.max === undefined || v <= meta.max) &&
+      (!meta.integer || Number.isInteger(v))
+    ) {
+      out[meta.key] = v;
+    }
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -290,4 +298,67 @@ export function coerceNotificationSettings(raw: unknown): NotificationSettings {
     workspaceDelivery:
       obj.workspaceDelivery === "everyone" ? "everyone" : "responsible",
   };
+}
+
+/** A settings family that a person can override for one project: this one, or the Live Activity's. */
+interface ProjectOverrides {
+  perProject: Record<string, unknown>;
+}
+
+/** The projects whose overrides a patch of such a family changes. */
+export function projectsEditedBy(patch: unknown): Set<string> {
+  return new Set(Object.keys(asObject(asObject(patch).perProject)));
+}
+
+/** The merged ids of each project that something is merged into, in order. */
+function mergedInto(merges: ProjectMerges): Map<string, string[]> {
+  const members = new Map<string, string[]>();
+  for (const id of Object.keys(merges.byRepo).sort()) {
+    const target = resolveCanonicalRepoId(merges, id);
+    // Merges that lead in a circle name no project.
+    if (target === id || resolveCanonicalRepoId(merges, target) !== target) continue;
+    members.set(target, [...(members.get(target) ?? []), id]);
+  }
+  return members;
+}
+
+/**
+ * The settings as a person sees and edits them once projects are merged: one override for
+ * the whole project, under the id it is merged into. It is that project's own, or, where it
+ * has none, the one of a merged id (the first in order, so that every reader takes the same).
+ *
+ * With `edited`, only those projects are folded. That is what a save of them starts from:
+ * it replaces what was stored under the merged ids, or a mute from there could not be
+ * lifted. Every other override stays as stored, so an unmerge gives each id its own again.
+ */
+export function foldMergedProjectSettings<Settings extends ProjectOverrides>(
+  settings: Settings,
+  merges: ProjectMerges,
+  edited?: ReadonlySet<string>,
+): Settings {
+  const perProject: Record<string, unknown> = { ...settings.perProject };
+  for (const [target, merged] of mergedInto(merges)) {
+    if (edited && !edited.has(target)) continue;
+    const from = [target, ...merged].find((id) => perProject[id] !== undefined);
+    if (from !== undefined) perProject[target] = perProject[from];
+    for (const id of merged) delete perProject[id];
+  }
+  return { ...settings, perProject };
+}
+
+/** The settings that alerts and the Live Activity are judged by: every id of a merged
+ *  project has the override that {@link foldMergedProjectSettings} shows, because a
+ *  session keeps its own id. */
+export function settingsOfMergedProjects<Settings extends ProjectOverrides>(
+  settings: Settings,
+  merges: ProjectMerges,
+): Settings {
+  const perProject: Record<string, unknown> = {
+    ...foldMergedProjectSettings(settings, merges).perProject,
+  };
+  for (const [target, merged] of mergedInto(merges)) {
+    const shown = perProject[target];
+    if (shown) for (const id of merged) perProject[id] = shown;
+  }
+  return { ...settings, perProject };
 }

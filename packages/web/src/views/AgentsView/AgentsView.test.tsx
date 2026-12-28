@@ -21,6 +21,9 @@ vi.mock('../../hooks/useOverview.js', () => ({
 
 vi.mock('../../lib/router.js', () => ({
   navigate: () => {},
+  navigateToReplay: () => {},
+  setQueryParam: () => {},
+  useQueryParam: () => null,
   useLocationHash: () => '',
 }));
 

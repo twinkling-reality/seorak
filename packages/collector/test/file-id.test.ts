@@ -126,9 +126,9 @@ describe("deriveFileCategory", () => {
 describe("file identity through the claude-code adapter", () => {
   it("rides the canonical input for a successful edit — ids only, no path", () => {
     const canonical = parseClaudeCodeHook(editPayload);
-    expect(canonical.file?.fileId).toMatch(/^[0-9a-f]{64}$/);
-    expect(canonical.file?.dirId).toMatch(/^[0-9a-f]{64}$/);
-    expect(canonical.file?.fileLabel).toBeUndefined(); // opt-in is OFF by default
+    expect(canonical?.file?.fileId).toMatch(/^[0-9a-f]{64}$/);
+    expect(canonical?.file?.dirId).toMatch(/^[0-9a-f]{64}$/);
+    expect(canonical?.file?.fileLabel).toBeUndefined(); // opt-in is OFF by default
     const serialized = JSON.stringify(canonical);
     expect(serialized).not.toContain("clientco");
     expect(serialized).not.toContain("invoice.ts");
@@ -138,8 +138,8 @@ describe("file identity through the claude-code adapter", () => {
   it("carries basename labels when fileLabels is opted in", () => {
     writeSettings({ fileLabels: true });
     const canonical = parseClaudeCodeHook(editPayload);
-    expect(canonical.file?.fileLabel).toBe("invoice.ts");
-    expect(canonical.file?.dirLabel).toBe("billing");
+    expect(canonical?.file?.fileLabel).toBe("invoice.ts");
+    expect(canonical?.file?.dirLabel).toBe("billing");
     expect(JSON.stringify(canonical)).not.toContain("clientco");
   });
 
@@ -153,7 +153,7 @@ describe("file identity through the claude-code adapter", () => {
       ...editPayload,
       hook_event_name: "PostToolUseFailure",
     });
-    expect(canonical.file).toBeUndefined();
+    expect(canonical?.file).toBeUndefined();
   });
 });
 

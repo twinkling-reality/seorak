@@ -1,20 +1,30 @@
 #!/usr/bin/env node
-import { parseClaudeCodeHook } from "../src/adapters/claude-code.ts";
+import { parseAnyHookInput } from "../src/adapters/detect.ts";
 import {
   acquireHookInvocationLease,
   createHookEventAppender,
+  recordingHookFailure,
+  requireHookEvent,
+  resolveHookFallbackAccountRef,
 } from "../src/hook-append.ts";
-import { readRawHookInput, toSessionPrompt } from "../src/hooks.ts";
+import { readRawHookInput } from "../src/hook-events/input.ts";
+import { toSessionPrompt } from "../src/hook-events/simple.ts";
 
 const releaseHookLease = await acquireHookInvocationLease();
 if (!releaseHookLease) process.exit(0);
 process.once("exit", releaseHookLease);
 
-// The UserPromptSubmit payload carries the prompt TEXT; it is NEVER read. The
-// builder mints an ENVELOPE-ONLY session.prompt (count + timestamp), the honest
-// basis for turns-per-session / steering cadence (CAPTURE-FOUNDATION ADR-CF8).
-const appendHookEvent = createHookEventAppender();
-const input = parseClaudeCodeHook(readRawHookInput());
-if (input?.phase !== "userPrompt") process.exit(0);
-const event = toSessionPrompt(input);
-if (event) await appendHookEvent(event);
+await recordingHookFailure(async () => {
+  const appendHookEvent = createHookEventAppender();
+  const input = parseAnyHookInput(readRawHookInput(), "userPrompt");
+  if (input?.phase !== "userPrompt") {
+    if (input?.stdoutJsonAck) process.stdout.write("{}\n");
+    process.exit(0);
+  }
+  const fallbackAccountRef = resolveHookFallbackAccountRef(input);
+  await appendHookEvent(
+    requireHookEvent(toSessionPrompt(input)),
+    fallbackAccountRef !== undefined ? { fallbackAccountRef } : undefined,
+  );
+  if (input.stdoutJsonAck) process.stdout.write("{}\n");
+});

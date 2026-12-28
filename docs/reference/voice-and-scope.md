@@ -90,7 +90,7 @@ Capture today: Claude Code and Codex ([specs/multi-tool.md](../specs/multi-tool.
 | “Performance” framing | Work outcomes only; no person-grades |
 | Surface allocation | Validate with users; mobile bet is live + interrupts |
 | Intervention expressiveness | User-set catalog + numbers; no automatic adaptation from observed patterns |
-| Pro / monetization | $12 managed infrastructure only; validate demand without inventing feature fences |
+| Monetization | Free for individuals, no paid solo plan; Team at $12 per developer only if a paid pilot proves demand |
 | Committed vs `.port/` | `docs/` is truth; promote from `.port/` when decisions land |
 
 ---

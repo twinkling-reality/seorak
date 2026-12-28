@@ -224,8 +224,8 @@ threshold, and posts an `osascript` banner on the host. A routable plane must no
 turn a network request into a notification on somebody's screen, and it does not
 — structurally, not carefully.
 
-`sweepLocalInterventions` and `deliverLocalInterventions` have exactly one caller
-each, and it is a daemon TIMER. The plane's `/interventions` route calls
+`sweepLocalInterventions` and the `BannerQueue` that shows what it fired are used
+only by the daemon's TIMERS. The plane's `/interventions` route calls
 `listLocalInterventions`, which reads the recorded ledger and evaluates nothing.
 `local-plane.ts` imports neither the sweep nor the notifier, and a test asserts
 that import boundary rather than a runtime behaviour, because that is where it

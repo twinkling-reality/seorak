@@ -1,46 +1,62 @@
+/* Dot-free Ambient Instrument freshness readout (DESIGN_LANGUAGE.md).
+   Replaces the legacy pulsing green dot with a quiet tabular-mono cadence
+   readout separated by a 1px hairline rule. */
+
 .freshness {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-1) 76%, transparent);
   font-family: var(--mono);
   font-size: var(--text-2xs);
-  letter-spacing: var(--tracking-eyebrow);
+  line-height: 1;
+  letter-spacing: var(--tracking-stat);
+  font-variant-numeric: tabular-nums;
   color: var(--soft);
   white-space: nowrap;
   user-select: none;
 }
 
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--live, var(--accent));
-  animation: livePulse 2s ease-out infinite;
+:global([data-theme='dark']) .freshness {
+  background: color-mix(in srgb, var(--surface-1) 70%, transparent);
+  border-color: var(--border-subtle);
+}
+
+.state {
+  font-weight: 500;
+  color: var(--lum-sky-text);
+  letter-spacing: 0.02em;
+}
+
+.divider {
+  width: 1px;
+  height: 10px;
+  background: var(--border-default);
+  flex-shrink: 0;
+}
+
+.stamp {
+  color: var(--soft);
 }
 
 .degraded {
+  border-color: color-mix(in srgb, var(--danger) 36%, transparent);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface-1));
+}
+
+.degraded .state {
   color: var(--danger);
 }
 
-.degraded .dot {
-  background: var(--danger);
-  animation: none;
+.degraded .divider {
+  background: color-mix(in srgb, var(--danger) 28%, transparent);
 }
 
-@keyframes livePulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--live, var(--accent)) 55%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 5px transparent;
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dot {
-    animation: none;
-  }
+.degraded .stamp {
+  color: var(--muted);
 }

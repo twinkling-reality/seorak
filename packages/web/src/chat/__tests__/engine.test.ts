@@ -1,4 +1,4 @@
-// Honesty regression suite for the chat stub engine — the same discipline as
+// Honesty regression suite for the chat stub engine - the same discipline as
 // the widget copy-honesty guards: a missing measurement must surface as an
 // explicit null citation + plain "not measured" copy, NEVER a zero-fill or an
 // invented number, and the copy must hold the voice rules (no em dashes, no
@@ -103,8 +103,54 @@ describe('answerFromSnapshot honesty', () => {
     ];
     const a = answerFromSnapshot('is anything running right now?', ground(o, live));
     expect(a.content).toContain('2 sessions running');
-    expect(a.content).toContain('juicysticky looks stuck');
+    expect(a.content).toContain('Looking stuck: juicysticky.');
     expect(a.citations[0]).toMatchObject({ signalId: 'live-sessions', value: '2 running' });
+  });
+
+  it('counts a session that waits for the developer as waiting, not as running', () => {
+    const live = [
+      liveSession({ sessionId: 'a' }),
+      liveSession({ sessionId: 'b', project: 'atlas', awaitingInput: true }),
+    ];
+    const a = answerFromSnapshot('is anything running?', ground(createEmptyOverview(30), live));
+    expect(a.content).toBe('1 session running right now. Waiting on you: atlas.');
+    expect(a.citations[0]).toMatchObject({ signalId: 'live-sessions', value: '1 running' });
+  });
+
+  it('says that nothing is running when every session waits, and names all that wait', () => {
+    const live = [
+      liveSession({ sessionId: 'a', project: 'atlas', awaitingInput: true }),
+      liveSession({ sessionId: 'b', project: 'seorak', awaitingInput: true, status: 'stuck' }),
+      liveSession({ sessionId: 'c', project: 'done', awaitingInput: true, status: 'ended' }),
+    ];
+    const a = answerFromSnapshot('is anything running?', ground(createEmptyOverview(30), live));
+    expect(a.content).toBe('Nothing is running right now. Waiting on you: atlas, seorak.');
+    expect(a.citations[0]).toMatchObject({ value: '0 running' });
+  });
+
+  it('does not call a waiting session ended or in flight when it counts sessions', () => {
+    const o = createEmptyOverview(30);
+    o.usage.totals.sessions = 5;
+    o.outcomes.endedCount = 4;
+    o.outcomes.activeCount = 1;
+    const live = [
+      liveSession({ sessionId: 'a' }),
+      liveSession({ sessionId: 'b', project: 'atlas', awaitingInput: true }),
+    ];
+    const a = answerFromSnapshot('how many sessions?', ground(o, live));
+    expect(a.content).toBe(
+      '5 sessions in the last 30 days. 1 session running right now. Waiting on you: atlas.',
+    );
+    expect(a.citations[1]).toMatchObject({ signalId: 'live-sessions', value: '1 running' });
+  });
+
+  it('answers what waits, from the overview board until the first /live answers', () => {
+    const o = createEmptyOverview(30);
+    o.live = [liveSession({ project: 'atlas', awaitingInput: true })];
+    for (const question of ['what is waiting on me?', 'which session needs me?']) {
+      const a = answerFromSnapshot(question, ground(o));
+      expect(a.content).toBe('Nothing is running right now. Waiting on you: atlas.');
+    }
   });
 
   it('admits when it cannot answer instead of guessing', () => {
@@ -139,7 +185,7 @@ describe('answerFromSnapshot honesty', () => {
       }
       for (const q of questions) {
         const a = answerFromSnapshot(q, ground(o));
-        expect(a.content, q).not.toContain('—'); // no em dashes in copy
+        expect(a.content, q).not.toContain('\u2014'); // no em dashes in copy
         expect(a.content, q).not.toMatch(/insight|supercharge|empower/i);
       }
     }

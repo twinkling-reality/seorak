@@ -144,6 +144,7 @@
 
 /* ── Shimmer word ── */
 .word {
+  display: inline-block;
   font-family: var(--mono);
   font-weight: 400;
   letter-spacing: 0.18em;
@@ -152,15 +153,17 @@
     90deg,
     var(--muted) 0%,
     var(--ink) 40%,
-    var(--muted) 60%,
+    var(--accent) 52%,
+    var(--muted) 68%,
     var(--muted) 100%
   );
-  background-size: 300% 100%;
+  background-size: 260% 100%;
+  background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   color: transparent;
-  animation: shimmer 2.6s ease-in-out infinite;
+  animation: wordShimmer 2.2s linear infinite;
 }
 
 /* Override ONLY the gradient image: the `background` shorthand would reset
@@ -651,7 +654,25 @@
   line-height: 1.4;
 }
 
+.orbitalRing {
+  display: inline-block;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-default);
+  border-top-color: var(--live);
+  border-right-color: color-mix(in srgb, var(--ink) 42%, transparent);
+  animation: ringRotate 0.9s linear infinite;
+}
+
 /* ── Keyframes ── */
+@keyframes wordShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 @keyframes screenIn {
   from {
     opacity: 0;

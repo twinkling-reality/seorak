@@ -1,6 +1,6 @@
 {
   "name": "@seorak/dashboard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Twinkling Reality",
   "license": "Apache-2.0",
   "description": "Seorak's primary dashboard, built. The interface the collector's local data plane serves.",

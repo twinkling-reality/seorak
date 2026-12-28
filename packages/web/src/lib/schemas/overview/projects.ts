@@ -1,6 +1,6 @@
 // Project rollup + daily usage point shapes.
 import { z } from 'zod';
-import type { ProjectRollup, DailyPoint } from '@seorak/types';
+import type { CostDelta, ProjectRollup, DailyPoint } from '@seorak/types';
 import { endReasonCountSchema, hourlyEndReasonsSchema } from './end-reasons.js';
 import { hourBucketSchema, agentHourPointSchema } from './activity.js';
 import { toolCallRollupSchema, modelRollupSchema, verificationRollupSchema } from './tools.js';
@@ -11,6 +11,8 @@ import {
   agentModelRollupSchema,
   agentDailyPointSchema,
 } from './agents.js';
+import { projectIntegrityRollupSchema } from './integrity.js';
+import { usagePartialSchema } from './usage-partial.js';
 
 export const dailyPointSchema: z.ZodType<DailyPoint> = z.object({
   day: z.string(),
@@ -23,11 +25,17 @@ export const dailyPointSchema: z.ZodType<DailyPoint> = z.object({
   // field is dropped from GET /overview with zero diagnostics. Dropping it for
   // real is a wire-contract decision, not a schema tidy-up.
   tokensTotal: z.number().optional(),
+  partial: usagePartialSchema.optional(),
 }) as unknown as z.ZodType<DailyPoint>;
 
 export const periodDeltaSchema = z.object({
   current: z.number(),
   previous: z.number().nullable(),
+});
+
+/** A change of the cost, with what the earlier of the two sums lacks. */
+export const costDeltaSchema: z.ZodType<CostDelta> = periodDeltaSchema.extend({
+  previousPartial: usagePartialSchema.optional(),
 });
 
 export const projectRollupSchema: z.ZodType<ProjectRollup> = z.object({
@@ -46,6 +54,7 @@ export const projectRollupSchema: z.ZodType<ProjectRollup> = z.object({
   // null (never 0) per repo when no session reported cost — silent-zero ban,
   // mirroring byAgent.
   costUsd: z.number().nullable(),
+  partial: usagePartialSchema.optional(),
   lastEventAt: z.string(),
   // Per-repo glance metrics are present on every current worker response. null
   // means the measurement is honestly unavailable, never that the field vanished.
@@ -53,9 +62,7 @@ export const projectRollupSchema: z.ZodType<ProjectRollup> = z.object({
   cacheReuseRatio: z.number().nullable(),
   shipRate: z.number().nullable(),
   oneShotRate: z.number().nullable(),
-  costDelta: z
-    .object({ current: z.number(), previous: z.number().nullable() })
-    .nullable(),
+  costDelta: costDeltaSchema.nullable(),
   // z.lazy: endReasonCountSchema is declared just below, so defer the reference
   // to parse time (avoids the module-load temporal-dead-zone).
   endReasons: z.array(z.lazy(() => endReasonCountSchema)),
@@ -251,4 +258,5 @@ export const projectRollupSchema: z.ZodType<ProjectRollup> = z.object({
     })
     .optional(),
   interventionFires: z.number().optional(),
+  integrity: projectIntegrityRollupSchema.optional(),
 }) as unknown as z.ZodType<ProjectRollup>;

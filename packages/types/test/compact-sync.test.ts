@@ -6,6 +6,7 @@ import {
   parseCompactSyncBatch,
   parseCompactSyncErrorResponse,
   parseCompactSyncHealthResponse,
+  parseCompactSyncChainResponse,
   parseCompactSyncReceipt,
   seorakRoutes,
   type CompactSyncBatch,
@@ -186,13 +187,76 @@ test("status, timestamps, hour buckets, and transitions reject contradictions", 
     }),
     null,
   );
+    assert.equal(
+      parseCompactSyncBatch({
+        ...valid,
+        liveTransitions: [{
+          ...valid.liveTransitions[0]!,
+          kind: "completed",
+          status: "active",
+        }],
+      }),
+      null,
+    );
+});
+
+test("additive session full-machine fact and hourly machine rollup validate strictly", () => {
+  const valid = batch();
+  const withMachine = {
+    ...valid,
+    sessions: [{ ...valid.sessions[0]!, startedIntoFullMachine: true }],
+    hours: [{
+      ...valid.hours[0]!,
+      machine: {
+        cpuCores: 18,
+        observedSeconds: 3600,
+        saturatedSeconds: 1200,
+        peakLoad1m: 68.4,
+        peakSwapBytes: 32_212_254_720,
+        loggedCoreSeconds: 9800,
+        unloggedCoreSeconds: 1200,
+        unattributedCoreSeconds: 420,
+        heavyCommandCount: 3,
+      },
+    }],
+  };
+  assert.deepEqual(parseCompactSyncBatch(withMachine), withMachine);
+  // A machine-full moment is not a live transition; it travels as machine.command.
   assert.equal(
     parseCompactSyncBatch({
-      ...valid,
+      ...withMachine,
       liveTransitions: [{
         ...valid.liveTransitions[0]!,
-        kind: "completed",
+        kind: "full_machine",
         status: "active",
+      }],
+    }),
+    null,
+  );
+
+  assert.equal(
+    parseCompactSyncBatch({
+      ...withMachine,
+      sessions: [{ ...withMachine.sessions[0]!, startedIntoFullMachine: "yes" }],
+    }),
+    null,
+  );
+  assert.equal(
+    parseCompactSyncBatch({
+      ...withMachine,
+      hours: [{
+        ...withMachine.hours[0]!,
+        machine: { ...withMachine.hours[0]!.machine!, saturatedSeconds: 3601 },
+      }],
+    }),
+    null,
+  );
+  assert.equal(
+    parseCompactSyncBatch({
+      ...withMachine,
+      hours: [{
+        ...withMachine.hours[0]!,
+        machine: { ...withMachine.hours[0]!.machine!, extra: 1 },
       }],
     }),
     null,
@@ -258,6 +322,10 @@ test("health compatibility, receipts, and protocol errors are closed contracts",
   };
   assert.deepEqual(parseCompactSyncReceipt(receipt), receipt);
   assert.equal(parseCompactSyncReceipt({ ...receipt, accepted: false }), null);
+  assert.deepEqual(parseCompactSyncChainResponse({ receipt }), { receipt });
+  assert.deepEqual(parseCompactSyncChainResponse({ receipt: null }), { receipt: null });
+  assert.equal(parseCompactSyncChainResponse({ receipt: { ...receipt, accepted: false } }), null);
+  assert.equal(parseCompactSyncChainResponse({ error: "not found" }), null);
   assert.deepEqual(
     parseCompactSyncErrorResponse({
       error: "compact sync rejected",
@@ -280,4 +348,6 @@ test("entitlement and sync route builders encode opaque ids", () => {
     seorakRoutes.compactSyncBatch("batch/a?b"),
     "/sync/v1/batches/batch%2Fa%3Fb",
   );
+  assert.equal(seorakRoutes.compactSyncChain("computer/a"), "/sync/v1/chains/computer%2Fa");
+  assert.equal(seorakRoutes.compactSyncChain("a", 7), "/sync/v1/chains/a?sequence=7");
 });

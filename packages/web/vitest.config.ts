@@ -48,8 +48,8 @@ export default defineConfig({
     // evidence that 60000 is wrong. The stretch is roughly proportional to the
     // oversubscription, so what it shows is that no wall-clock bound survives
     // unbounded contention. Check what else was running before raising this: the
-    // pre-push hook runs its gates strictly sequentially and never creates that
-    // condition.
+    // pre-push hook may let some gates overlap but never two suites, and never
+    // creates that condition.
     //
     // The spread is also NOT monotonic in load: load average 97.3 peaked at
     // 2154ms while 91.5 peaked at 5636ms, because instantaneous contention beats

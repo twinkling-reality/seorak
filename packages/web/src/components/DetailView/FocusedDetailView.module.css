@@ -121,9 +121,9 @@
 
   .list {
     flex-direction: row;
-    gap: 0;
+    gap: 6px;
     overflow-x: auto;
-    padding-bottom: 4px;
+    padding-bottom: 10px;
     scrollbar-width: none;
     border-bottom: 1px solid var(--divider);
   }
@@ -134,14 +134,21 @@
 
   .item {
     flex: 0 0 auto;
-    padding: 10px 16px 12px;
-    border-bottom: 2px solid transparent;
-    /* Chip-mode hit target: underline on active reads as a tab bar
-     * without importing pill-with-border chrome. */
+    padding: 7px 12px;
+    border: 1px solid transparent;
+    border-radius: 9px;
   }
 
   .itemActive {
-    border-bottom-color: var(--ink);
+    background: color-mix(in srgb, var(--lum-sky) 24%, var(--surface-1));
+    border-color: color-mix(in srgb, var(--lum-sky-stroke) 40%, transparent);
+    color: var(--lum-sky-ink);
+  }
+
+  :global([data-theme='dark']) .itemActive {
+    background: rgba(126, 219, 255, 0.16);
+    border-color: rgba(126, 219, 255, 0.36);
+    color: #eef9ff;
   }
 }
 

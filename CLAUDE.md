@@ -1,6 +1,6 @@
 # Seorak
 
-Performance tracking for agentic development.
+The performance layer for agentic development.
 
 **This repository is the public core.** It holds everything needed to capture,
 store, understand, and read your own agentic-development record on your own
@@ -22,9 +22,10 @@ why, is [`docs/adr/005`](docs/adr/005-open-core-repository-and-free-ui-packaging
 Numbered as they are cited: several gates and documents in this tree name these
 rules by number, so the numbers are stable even where a rule's wording is not.
 
-1. **Collector boundary** — `packages/collector` reaches a data service over
-   HTTP only; it depends on `packages/types` and Node builtins, and carries zero
-   third-party npm in production. It never imports a service implementation.
+1. **Collector boundary**: `packages/collector` reaches a data service over
+   HTTP only; it depends on `packages/types`, Node builtins, `@seorak/dashboard`
+   (static assets), and the pinned `@modelcontextprotocol/server@2.4.0` MCP
+   runtime adapter. It never imports a service implementation.
 2. **Types boundary** — `packages/types` is publish-safe only: no secrets and no
    scoring, evaluation, or extraction implementation. Public wire catalogs,
    default settings, and vendor list prices may live there when every consumer
@@ -73,8 +74,8 @@ product including the parts kept private, and says which is which.
 
 ## Product (pointers only)
 
-Three jobs: period clarity · developer model · away oversight (nudges shipped;
-agent control out of scope, [ADR 008](docs/adr/008-seorak-observes-and-does-not-control-agents.md)).
+Three jobs: period clarity · developer model · away oversight (nudges and deterministic run verification shipped;
+agent control out of scope, [ADR 008](docs/adr/008-seorak-observes-and-does-not-control-agents.md), [ADR 010](docs/adr/010-independent-performance-and-verification-layer.md)).
 
 The local product is complete and account-free: capture, history, the primary
 dashboard, reports, replay, export, and local intervention all run from this tree

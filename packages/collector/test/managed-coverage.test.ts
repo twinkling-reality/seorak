@@ -12,10 +12,10 @@
  *   the backlog was measured, was empty, and something was actually
  *   acknowledged, and the parser in @seorak/types refuses anything less.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   ENTITLEMENT_SCHEMA_VERSION,
   hostedCapabilitiesForAuthority,
@@ -39,6 +39,7 @@ import {
   appendLocalEvent,
   listLocalSessions,
   localHistoryCounts,
+  openLocalHistory,
   replayLocalSession,
 } from "../src/local-store.ts";
 import {
@@ -49,12 +50,21 @@ import {
   readLocalManagedSyncState,
 } from "../src/local-sync-store.ts";
 import { localArchiveKeyPath } from "../src/paths.ts";
+import { managedCellAnswer } from "./support/managed-cell.ts";
 
 const NOW_MS = Date.parse("2026-08-15T12:00:00.000Z");
 
+const directories: string[] = [];
+
 function directory(): string {
-  return mkdtempSync(join(tmpdir(), "seorak-managed-coverage-"));
+  const dir = mkdtempSync(join(tmpdir(), "seorak-managed-coverage-"));
+  directories.push(dir);
+  return dir;
 }
+
+afterEach(() => {
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * Capture on the FIXTURE clock, which is the same clock every drain below runs
@@ -278,7 +288,7 @@ describe("upgrade backfill coverage", () => {
     });
     // The backlog is measured even here, because the local plane can always
     // count it. It is the REMOTE copy that is unknown, not the local record.
-    expect(value.backlog).toEqual({ sessions: 1, hours: 1, archives: 0 });
+    expect(value.backlog).toEqual({ sessions: 1, hours: 1, archives: 1 });
     expect(value.pendingFrom).toBe("2026-08-01T10:00:00.000Z");
   });
 
@@ -344,6 +354,93 @@ describe("upgrade backfill coverage", () => {
     expect(value.managedCopyComplete).toBe(false);
     expect(value.state).toBe("backfilling");
     expect(value.pendingFrom).toBe("2026-08-14T10:00:00.000Z");
+  });
+
+  it.each([
+    ["a late event", ["session.delta"]],
+    ["a resume", ["session.start", "session.end"]],
+  ])("sends the events of %s that came after the archive of the session", async (_name, kinds) => {
+    const dir = directory();
+    append(start("one", "2026-08-15T10:00:00.000Z"), dir);
+    append(end("one", "2026-08-15T10:10:00.000Z"), dir);
+    const batches: CompactSyncBatch[] = [];
+    const drain = (nowMs: number) =>
+      drainManagedCompactSync({
+        workerUrl: "https://worker.test",
+        installationId: "install-1",
+        directory: dir,
+        nowMs,
+        fetchImpl: async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          const answer = managedCellAnswer(path, init?.method, String(init?.body), nowMs, batches);
+          return new Response(JSON.stringify(answer), { status: answer === null ? 404 : 200 });
+        },
+      });
+    await drain(NOW_MS);
+    const sentTo = () => batches.flatMap((batch) => batch.archives).map((part) => [part.firstLocalSequence, part.lastLocalSequence]);
+    expect(sentTo()).toEqual([[1, 2]]);
+
+    for (const [index, kind] of kinds.entries()) {
+      const at = `2026-08-15T10:2${index}:00.000Z`;
+      const event =
+        kind === "session.start"
+          ? { ...start("one", at), eventId: "one-again" }
+          : kind === "session.end"
+            ? { ...end("one", at), eventId: "one-end-again" }
+            : {
+                kind,
+                eventId: "one-late",
+                sessionId: "one",
+                at,
+                repoId: "a".repeat(64),
+                repoLabel: "seorak",
+                gitContext: "clean",
+                startGitContext: "clean",
+                headMoved: false,
+                filesTouchedUncommitted: 0,
+                linesAddedUncommitted: 0,
+                linesDeletedUncommitted: 0,
+                generatedLinesExcludedUncommitted: 0,
+              };
+      append(event as SessionEvent, dir);
+    }
+    expect(coverage(dir).managedCopyComplete).toBe(false);
+    for (let hour = 1; hour <= 3; hour += 1) await drain(NOW_MS + hour * 60 * 60_000);
+    expect(sentTo()).toEqual([[1, 2], [3, 2 + kinds.length]]);
+  });
+
+  it("archives a session that never reports an end once it was quiet for a day", async () => {
+    const dir = directory();
+    append(start("one", "2026-08-15T10:00:00.000Z"), dir);
+    const batches: CompactSyncBatch[] = [];
+    const drain = (nowMs: number) =>
+      drainManagedCompactSync({
+        workerUrl: "https://worker.test",
+        installationId: "install-1",
+        directory: dir,
+        nowMs,
+        fetchImpl: async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          const answer = managedCellAnswer(path, init?.method, String(init?.body), nowMs, batches);
+          return new Response(JSON.stringify(answer), { status: answer === null ? 404 : 200 });
+        },
+      });
+    const sentTo = () => batches.flatMap((batch) => batch.archives).map((part) => [part.firstLocalSequence, part.lastLocalSequence]);
+    const aDayLater = Date.parse("2026-08-16T10:00:00.000Z");
+    await drain(NOW_MS);
+    await drain(aDayLater - 1);
+    expect(sentTo()).toEqual([]);
+    expect(readLocalManagedBacklog(dir, aDayLater - 1).archives).toBe(0);
+
+    expect(coverage(dir, aDayLater)).toMatchObject({ backlog: { archives: 1 }, managedCopyComplete: false });
+    await drain(aDayLater);
+    expect(sentTo()).toEqual([[1, 1]]);
+    expect(coverage(dir, aDayLater).managedCopyComplete).toBe(true);
+
+    append({ ...start("one", "2026-08-17T10:00:00.000Z"), eventId: "one-again" }, dir);
+    await drain(Date.parse("2026-08-17T12:00:00.000Z"));
+    await drain(Date.parse("2026-08-18T12:00:00.000Z"));
+    expect(sentTo()).toEqual([[1, 1], [2, 2]]);
   });
 
   it("names a retriable stall as paused and a permanent one as blocked", async () => {
@@ -889,13 +986,18 @@ describe("rebaseline after the managed copy is deleted", () => {
 
   it("fails hosted sync closed when a candidate cannot be encoded", async () => {
     const dir = directory();
-    // A stored instant the compact-sync protocol will not accept. Building the
-    // batch throws, and ADR-001's rollback matrix says the answer is to fail
-    // hosted sync closed and repair explicitly, never to take the drain down.
-    append(
-      { ...start("bad", "2026-08-01T10:00:00.000Z"), at: "2026-08-01T12:00:00.000+02:00" },
-      dir,
-    );
+    // Sync state no batch can be built on: a first batch that names a batch before it.
+    // The runbook's rollback matrix says the answer is to fail hosted sync closed and
+    // repair explicitly, never to take the drain down.
+    append(start("bad", "2026-08-01T10:00:00.000Z"), dir);
+    const writer = openLocalHistory(dir);
+    try {
+      writer
+        .prepare("UPDATE local_sync_state SET previous_batch_sha256 = ? WHERE scope = 'managed'")
+        .run("f".repeat(64));
+    } finally {
+      writer.close();
+    }
     const script = worker({ plan: "pro" });
     const result = await drainManagedCompactSync({
       workerUrl: "https://worker.test",
@@ -915,6 +1017,58 @@ describe("rebaseline after the managed copy is deleted", () => {
     // Local capture and local reads are untouched by the refusal.
     expect(localHistoryCounts(dir)).toMatchObject({ events: 1 });
     expect(replayLocalSession("bad", dir)).toHaveLength(1);
+  });
+
+  it("fails hosted sync closed when a batch cannot be built for a reason outside the protocol", async () => {
+    const dir = directory();
+    append(start("ended", "2026-08-01T10:00:00.000Z"), dir);
+    append(
+      { kind: "session.end", eventId: "ended-end", sessionId: "ended", at: "2026-08-01T10:05:00.000Z", reason: "other" },
+      dir,
+    );
+    mkdirSync(dirname(localArchiveKeyPath(dir)), { recursive: true });
+    writeFileSync(localArchiveKeyPath(dir), "short");
+    const result = await drainManagedCompactSync({
+      workerUrl: "https://worker.test",
+      installationId: "install-1",
+      directory: dir,
+      nowMs: NOW_MS,
+      fetchImpl: worker({ plan: "pro" }).fetchImpl,
+    });
+    expect(result).toMatchObject({ kind: "handled", result: { blocked: true, retriable: false } });
+    expect(coverage(dir)).toMatchObject({ state: "blocked", lastError: { reason: "local-state", retriable: false } });
+  });
+
+  it("syncs a session whose events were written at a UTC offset, its times sent in Z", async () => {
+    const dir = directory();
+    // Before the history kept one spelling, this offset blocked hosted sync.
+    append(
+      { ...start("offset", "2026-08-01T10:00:00.000Z"), at: "2026-08-01T12:00:00.000+02:00" },
+      dir,
+    );
+    const script = worker({ plan: "pro" });
+    const uploads: string[] = [];
+    const result = await drainManagedCompactSync({
+      workerUrl: "https://worker.test",
+      installationId: "install-1",
+      directory: dir,
+      nowMs: NOW_MS,
+      fetchImpl: async (url, init) => {
+        const response = await script.fetchImpl(url, init);
+        const body = String(init?.body ?? "");
+        if (body.includes('"sequence"')) uploads.push(body);
+        return response;
+      },
+    });
+    expect(result).toMatchObject({ kind: "handled", result: { blocked: false } });
+    expect(coverage(dir).state).not.toBe("blocked");
+    expect(uploads.length).toBeGreaterThan(0);
+    expect(uploads.join("\n")).toContain("2026-08-01T10:00:00.000Z");
+    expect(uploads.join("\n")).not.toContain("+02:00");
+    expect(listLocalSessions({ directory: dir }).find((row) => row.sessionId === "offset")).toMatchObject({
+      startedAt: "2026-08-01T10:00:00.000Z",
+      lastEventAt: "2026-08-01T10:00:00.000Z",
+    });
   });
 
   it("normalizes a UTC-offset instant so the handshake cannot stall silently", async () => {
@@ -946,7 +1100,7 @@ describe("rebaseline after the managed copy is deleted", () => {
     expect(script.acknowledgements).toHaveLength(1);
   });
 
-  it("errs later, never earlier, when mixed offsets defeat a lexicographic MIN", () => {
+  it("errs later, never earlier, when offsets an older build stored defeat a lexicographic MIN", () => {
     const dir = directory();
     // Chronologically: 08:00Z, then 09:00Z. Lexicographically the `+02:00` row
     // sorts LAST, so `MIN(at)` picks the 09:00Z row and misses the true oldest.
@@ -958,6 +1112,14 @@ describe("rebaseline after the managed copy is deleted", () => {
       { ...start("earlier-real", "2026-08-01T10:00:00.000Z"), at: "2026-08-01T10:00:00.000+02:00" },
       dir,
     );
+    // This build stores both in one spelling, and the MIN is exact.
+    expect(localHistoryFrom(dir)).toBe("2026-08-01T08:00:00.000Z");
+    const database = openLocalHistory(dir);
+    try {
+      database.exec("UPDATE local_event SET at = json_extract(payload_json, '$.at')");
+    } finally {
+      database.close();
+    }
     const reported = localHistoryFrom(dir);
     const trueEarliest = Math.min(
       ...["2026-08-01T09:00:00.000Z", "2026-08-01T10:00:00.000+02:00"].map((v) =>

@@ -1,5 +1,6 @@
 import clsx from 'clsx';
-import { type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
+import { hourGlyph } from '../../../lib/localTime.js';
 import { DAY_LABELS } from '../../../widgets/utils.js';
 import styles from './HourHeatmap.module.css';
 
@@ -8,7 +9,7 @@ const HOUR_LABELS = [0, 3, 6, 9, 12, 15, 18, 21];
 export interface HourCell {
   /** 0 = Sunday, 6 = Saturday. */
   dow: number;
-  /** 0–23 clock hour. Callers pass VIEWER-LOCAL hours (the worker buckets in UTC;
+  /** 0-23 clock hour. Callers pass VIEWER-LOCAL hours (the worker buckets in UTC;
    *  localize via lib/localTime.localizeHourBuckets before rendering). */
   hour: number;
   /** Cell weight (e.g. session count). */
@@ -23,8 +24,7 @@ export interface HourHeatmapPeak {
 interface Props {
   /** Sparse cell list. Missing cells render as the empty floor. */
   data: ReadonlyArray<HourCell>;
-  /** Optional row filter - render only these day-of-week indices. Pass
-   *  `[1,2,3,4,5]` for a weekday-only mini-grid; defaults to all 7 rows. */
+  /** Optional row filter - render only these day-of-week indices. */
   compactRows?: ReadonlyArray<number>;
   /** Cell height (and y-label row height) in px when sizing='fixed'. Default 14. */
   cellSize?: number;
@@ -32,17 +32,9 @@ interface Props {
   sizing?: 'fixed' | 'stretch';
   /** Ring the busiest cell so the peak reads without hover. */
   peak?: HourHeatmapPeak | null;
-  /** Hide the bottom hour-tick labels. Useful when the heatmap renders
-   *  in a tight slot or sits inline with other small-multiples that
-   *  share an axis caption. */
+  /** Hide the bottom hour-tick labels. */
   hideXLabels?: boolean;
-  /** Opacity normalization mode:
-   *   - 'p95' (default): normalize against the 95th-percentile populated
-   *     value, clamped at 1. Hot cells stay saturated; the long tail keeps
-   *     signal. This is the dashboard-grade default.
-   *   - 'max': normalize against the absolute max. Faithful to outliers
-   *     at the cost of squashing the rest of the grid.
-   */
+  /** Opacity normalization mode ('p95' or 'max'). */
   scale?: 'p95' | 'max';
 }
 
@@ -64,21 +56,21 @@ function computeMax(grid: number[][], scale: 'p95' | 'max'): number {
   return populated[Math.max(0, Math.floor(populated.length * 0.95) - 1)] ?? 0;
 }
 
-function hourGlyph(h: number): string {
-  if (h === 0) return '12a';
-  if (h < 12) return `${h}a`;
-  if (h === 12) return '12p';
-  return `${h - 12}p`;
+function heatmapColor(norm: number, isPeak: boolean): string {
+  if (isPeak) return 'var(--viz-heat-peak)';
+  if (norm >= 0.78) return 'var(--viz-heat-high)';
+  if (norm >= 0.44) {
+    const t = Math.round(((norm - 0.44) / 0.34) * 100);
+    return `color-mix(in srgb, var(--viz-heat-high) ${t}%, var(--viz-heat-mid))`;
+  }
+  const t = Math.round((norm / 0.44) * 100);
+  return `color-mix(in srgb, var(--viz-heat-mid) ${t}%, var(--viz-heat-low))`;
 }
 
 /**
- * Hour × day-of-week heatmap. Single primitive shared by:
- *   - the `heatmap` widget body
- *   - ActivityDetailView's peak-hour question
- *   - any future weekday/weekend mini-grid (via `compactRows`)
- *
- * Color is always `var(--viz-series)`; opacity modulates volume.
- * Lavender (--live) is never used — this is retrospective rhythm data.
+ * Hour x day-of-week heatmap using Seorak's luminous thermal-lavender ramp
+ * with staggered column wave entrance, interactive row/column crosshair
+ * spotlight, and crisp peak ring highlight.
  */
 export default function HourHeatmap({
   data,
@@ -89,6 +81,7 @@ export default function HourHeatmap({
   hideXLabels = false,
   scale = 'p95',
 }: Props) {
+  const [hoverSlot, setHoverSlot] = useState<{ dow: number; hour: number } | null>(null);
   const grid = buildGrid(data);
   const max = computeMax(grid, scale);
   const rows = compactRows ?? [0, 1, 2, 3, 4, 5, 6];
@@ -98,12 +91,25 @@ export default function HourHeatmap({
     '--cell-size': `${cellSize}px`,
   } as CSSProperties;
 
+  const hoverVal =
+    hoverSlot != null ? (grid[hoverSlot.dow]?.[hoverSlot.hour] ?? 0) : null;
+  const peakVal = peak != null ? (grid[peak.dow]?.[peak.hour] ?? 0) : 0;
+
   return (
-    <div className={clsx(styles.wrap, stretch && styles.wrapStretch)}>
+    <div
+      className={clsx(styles.wrap, stretch && styles.wrapStretch)}
+      onMouseLeave={() => setHoverSlot(null)}
+    >
       <div className={clsx(styles.grid, stretch && styles.gridStretch)} style={styleVar}>
         <div className={clsx(styles.yLabels, stretch && styles.yLabelsStretch)}>
           {rows.map((dow) => (
-            <span key={dow} className={styles.yLabel}>
+            <span
+              key={dow}
+              className={clsx(
+                styles.yLabel,
+                hoverSlot?.dow === dow && styles.yLabelActive,
+              )}
+            >
               {DAY_LABELS[dow] ?? ''}
             </span>
           ))}
@@ -114,9 +120,17 @@ export default function HourHeatmap({
               {rows.map((dow) => {
                 const val = grid[dow]?.[hour] ?? 0;
                 const norm = max > 0 ? Math.min(1, val / max) : 0;
-                const opacity = max > 0 && val > 0 ? 0.12 + norm * 0.88 : 1;
                 const isPeak =
                   peak != null && peak.dow === dow && peak.hour === hour && val > 0;
+                const isTarget =
+                  hoverSlot != null && hoverSlot.dow === dow && hoverSlot.hour === hour;
+                const isCrosshair =
+                  hoverSlot != null &&
+                  !isTarget &&
+                  (hoverSlot.dow === dow || hoverSlot.hour === hour);
+                const isDimmed =
+                  hoverSlot != null && !isTarget && !isCrosshair;
+
                 return (
                   <div
                     key={dow}
@@ -125,8 +139,11 @@ export default function HourHeatmap({
                       stretch && styles.cellStretch,
                       val > 0 ? styles.cellFilled : styles.cellEmpty,
                       isPeak && styles.cellPeak,
+                      isCrosshair && styles.cellCrosshair,
+                      isDimmed && styles.cellDimmed,
                     )}
-                    style={val > 0 ? { opacity } : undefined}
+                    style={val > 0 ? { background: heatmapColor(norm, isPeak) } : undefined}
+                    onMouseEnter={() => setHoverSlot({ dow, hour })}
                     title={`${DAY_LABELS[dow] ?? ''} ${hourGlyph(hour)}: ${val} ${
                       val === 1 ? 'session' : 'sessions'
                     }`}
@@ -138,12 +155,37 @@ export default function HourHeatmap({
         </div>
       </div>
       {hideXLabels ? null : (
-        <div className={styles.xLabels}>
-          {HOUR_LABELS.map((h) => (
-            <span key={h} className={styles.xLabel}>
-              {hourGlyph(h)}
-            </span>
-          ))}
+        <div className={styles.footerRow}>
+          <div className={styles.xLabels}>
+            {HOUR_LABELS.map((h) => (
+              <span key={h} className={styles.xLabel}>
+                {hourGlyph(h)}
+              </span>
+            ))}
+          </div>
+          {!stretch ? (
+            <div className={styles.readoutBar} aria-live="polite">
+              {hoverSlot != null && hoverVal != null ? (
+                <>
+                  <span className={styles.readoutTag}>Inspecting</span>
+                  <span className={styles.readoutVal}>
+                    {`${DAY_LABELS[hoverSlot.dow] ?? ''} ${hourGlyph(hoverSlot.hour)}: ${hoverVal} ${
+                      hoverVal === 1 ? 'session' : 'sessions'
+                    }`}
+                  </span>
+                </>
+              ) : peak && peakVal > 0 ? (
+                <>
+                  <span className={styles.readoutTag}>Busiest Slot</span>
+                  <span className={styles.readoutVal}>
+                    {`${DAY_LABELS[peak.dow] ?? ''} ${hourGlyph(peak.hour)}: ${peakVal} ${
+                      peakVal === 1 ? 'session' : 'sessions'
+                    }`}
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       )}
     </div>

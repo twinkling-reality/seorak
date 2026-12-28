@@ -5,6 +5,7 @@ import {
   normalizeToolId,
   projectHues,
   resolveToolIdentity,
+  resolveToolMonogram,
   TOOL_IDENTITY,
   toolRegistryProblems,
 } from "../src/identity.ts";
@@ -105,4 +106,32 @@ test("every registry entry carries a label and a brand hue", () => {
     assert.ok(entry.label.trim().length > 0, `${id} has no label`);
     assert.match(entry.brandColor, /^#[0-9a-f]{6}$/i, `${id} brand color is not a hex`);
   }
+});
+
+test("all six shipped adapters resolve to known canonical labels, hues, and distinct monograms", () => {
+  const expected = [
+    { raw: "claude-code", id: "claude", label: "Claude Code", color: "#d9773c", monogram: "CC" },
+    { raw: "codex", id: "codex", label: "Codex", color: "#10a37f", monogram: "CX" },
+    { raw: "antigravity", id: "antigravity", label: "Antigravity", color: "#6366f1", monogram: "AG" },
+    { raw: "gemini-cli", id: "geminicli", label: "Gemini CLI", color: "#3b82f6", monogram: "GM" },
+    { raw: "cursor", id: "cursor", label: "Cursor", color: "#111111", monogram: "CU" },
+    { raw: "opencode", id: "opencode", label: "OpenCode", color: "#22c55e", monogram: "OC" },
+  ] as const;
+
+  const monograms = new Set<string>();
+  for (const item of expected) {
+    const resolved = resolveToolIdentity(item.raw);
+    assert.equal(resolved.known, true, item.raw);
+    assert.equal(resolved.id, item.id, item.raw);
+    assert.equal(resolved.label, item.label, item.raw);
+    assert.equal(resolved.brandColor, item.color, item.raw);
+    const monogram = resolveToolMonogram(item.raw);
+    assert.equal(monogram, item.monogram, item.raw);
+    monograms.add(monogram);
+  }
+  assert.equal(monograms.size, expected.length);
+  assert.equal(resolveToolMonogram("salidium-runner"), "SR");
+  assert.equal(resolveToolMonogram("salidium"), "SA");
+  assert.equal(resolveToolMonogram("v0"), "V0");
+  assert.equal(resolveToolMonogram(""), "TO");
 });

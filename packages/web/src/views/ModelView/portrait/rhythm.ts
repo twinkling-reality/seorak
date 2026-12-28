@@ -106,7 +106,7 @@ function daypartInsight(
   return {
     id: 'daypart',
     facet: 'rhythm',
-    linkedTerm: `${part} developer`,
+    linkedTerm: `${part} window`,
     // What this card MEASURED, not the facet it belongs to. The facet is already
     // carried by the card's hue, and heading it "When you work" put the identical
     // title on the weekday card beside it — two different measurements under one
@@ -270,7 +270,7 @@ export const rhythmProducer: PortraitProducer = {
         notability,
         insights: [daypart, steady],
         segments: [
-          { type: 'text', text: `Lately you’ve been ${article(daypart.linkedTerm)} ` },
+          { type: 'text', text: `Lately your sessions ran in ${article(daypart.linkedTerm)} ` },
           { type: 'insight', insightId: daypart.id },
           { type: 'text', text: ', steadiest on ' },
           { type: 'insight', insightId: steady.id },
@@ -282,14 +282,14 @@ export const rhythmProducer: PortraitProducer = {
     if (daypart) {
       // The trailing '. ' is load-bearing and used to be missing: with no steady
       // days the old compiler left the daypart insight as the last segment and the
-      // next sentence ran straight into it ("...an evening developerMost of your
+      // next sentence ran straight into it ("...an evening windowMost of your
       // time went to seorak"). A producer that owns a whole sentence cannot end
       // mid-clause.
       return {
         notability,
         insights: [daypart],
         segments: [
-          { type: 'text', text: `Lately you’ve been ${article(daypart.linkedTerm)} ` },
+          { type: 'text', text: `Lately your sessions ran in ${article(daypart.linkedTerm)} ` },
           { type: 'insight', insightId: daypart.id },
           { type: 'text', text: '. ' },
         ],

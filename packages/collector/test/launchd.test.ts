@@ -1,5 +1,5 @@
 import type { SpawnSyncReturns } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   inspectLaunchdService,
   launchdServiceLoaded,
@@ -127,6 +127,25 @@ describe("launchd exact service control", () => {
     });
   });
 
+  it("stops waiting for the service when the clock is set back", () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    let polls = 0;
+    try {
+      const { stopped } = stopLaunchdService("app.test", () => result(0, "operation failed"), "darwin", {
+        sleepMs: (ms) => {
+          if (++polls === 1) vi.setSystemTime(Date.now() - 86_400_000);
+          if (polls > 50) throw new Error("still waits");
+          vi.advanceTimersByTime(ms);
+        },
+        settleDeadlineMs: 100,
+        settlePollMs: 50,
+      });
+      expect(stopped).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails closed when launchctl still reports the exact service", () => {
     // Immediate post-bootout still loaded, and settle also never sees absence.
     const spawn: LaunchctlSpawn = () => result(0, "operation failed");
@@ -160,6 +179,15 @@ describe("launchd exact service control", () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]![0]).toBe("print");
+  });
+
+  it.each([
+    ["app.test = {\n\tstate = running\n\tpid = 41\n\tport = {\n\t\tpid = 9\n\t}\n}", 41],
+    ["app.test = {\n\tstate = spawn scheduled\n\tport = {\n\t\tpid = 9\n\t}\n}", null],
+    ["something else", undefined],
+  ])("reads the process of a loaded service from launchctl: %j", (stdout, pid) => {
+    const spawn = (() => ({ status: 0, stdout, stderr: "" })) as never;
+    expect(inspectLaunchdService("app.test", spawn, "darwin").pid).toBe(pid);
   });
 
   it("distinguishes explicit absence from an unknown launchctl failure", () => {

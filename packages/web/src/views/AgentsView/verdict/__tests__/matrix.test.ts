@@ -47,7 +47,10 @@ describe('buildAgentsMatrix', () => {
     const errors = m.rows.find((r) => r.id === 'tool-errors')!;
     // The denominators DIFFER, and that is the whole hazard. A bare "5.2% vs 3.6%" hides
     // that Claude's is over 9,412 calls and Codex's is over 224 of the 509 it made.
-    expect(errors.cells[0]).toEqual({ text: '5.2% (489 of 9,412)', empty: false });
+    expect(errors.cells[0]).toEqual({
+      text: `5.2% (489 of ${(9412).toLocaleString()})`,
+      empty: false,
+    });
     expect(errors.cells[1]).toEqual({ text: '3.6% (8 of 224)', empty: false });
   });
 
@@ -79,7 +82,7 @@ describe('buildAgentsMatrix', () => {
       }),
     ]);
     const errors = m.rows.find((r) => r.id === 'tool-errors')!;
-    expect(errors.cells[0]!.text).toBe('0.2% (4 of 2,000)');
+    expect(errors.cells[0]!.text).toBe(`0.2% (4 of ${(2000).toLocaleString()})`);
     expect(errors.cells[0]!.text).not.toContain('0% ');
 
     // And below one part in a thousand it says so rather than printing 0.0%.
@@ -92,7 +95,7 @@ describe('buildAgentsMatrix', () => {
       }),
     ]);
     expect(tiny.rows.find((r) => r.id === 'tool-errors')!.cells[0]!.text).toBe(
-      '<0.1% (1 of 50,000)',
+      `<0.1% (1 of ${(50_000).toLocaleString()})`,
     );
   });
 

@@ -16,13 +16,16 @@ interface SkeletonStatGridProps {
   count?: number;
 }
 
-export function SkeletonStatGrid({ count = 4 }: SkeletonStatGridProps) {
+export function SkeletonStatGrid({ count = 5 }: SkeletonStatGridProps) {
   return (
-    <div className={styles.statGrid}>
+    <div
+      className={clsx(styles.statGrid, count === 5 && styles.statGridFive)}
+    >
       {Array.from({ length: count }, (_, i) => (
-        <div key={i} className={styles.statCell} style={{ animationDelay: `${i * 60}ms` }}>
-          <SkeletonLine width={56} height={10} delay={i * 60} />
-          <SkeletonLine width="60%" height={48} delay={i * 60 + 40} />
+        <div key={i} className={styles.statCell} style={{ animationDelay: `${i * 50}ms` }}>
+          <SkeletonLine width={64} height={11} delay={i * 70} />
+          <SkeletonLine width="64%" height={38} delay={i * 70 + 40} />
+          <SkeletonLine width="78%" height={11} delay={i * 70 + 80} />
         </div>
       ))}
     </div>

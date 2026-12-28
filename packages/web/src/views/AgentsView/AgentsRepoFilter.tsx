@@ -11,11 +11,10 @@ import ProjectDropdown, {
   ProjectDropdownItemCount,
   ProjectDropdownItemLabel,
   ProjectDropdownItemName,
-  ProjectDropdownSwatch,
   ProjectDropdownToggle,
   ProjectDropdownTriggerLabel,
 } from '../../components/ProjectDropdown/ProjectDropdown.js';
-import { projectGradient } from '../../lib/projectGradient.js';
+import ProjectSquircle, { projectSquircleKey } from '../../components/ProjectSquircle/ProjectSquircle.js';
 
 export interface AgentsRepoOption {
   repoId: string;
@@ -38,10 +37,10 @@ export default function AgentsRepoFilter({ repos, selected, onChange }: Props) {
   const firstSelected = repos.find((r) => selectedSet.has(r.repoId)) ?? repos[0] ?? null;
 
   const label = allSelected
-    ? 'All projects'
+    ? 'All Projects'
     : selected.length === 1
-      ? (firstSelected?.project ?? 'Selected projects')
-      : `${selected.length} projects`;
+      ? (firstSelected?.project ?? 'Selected Projects')
+      : `${selected.length} Projects`;
 
   const toggle = useCallback(
     (repoId: string) => {
@@ -81,11 +80,13 @@ export default function AgentsRepoFilter({ repos, selected, onChange }: Props) {
       ariaLabel={`Filter agents by project: ${label}`}
       trigger={
         <>
-          <ProjectDropdownSwatch
-            style={{
-              background: projectGradient(allSelected ? 'all-projects' : (firstSelected?.repoId ?? 'all-projects')),
-            }}
-          />
+          {!allSelected && firstSelected ? (
+            <ProjectSquircle
+              projectKey={projectSquircleKey(firstSelected.repoId, firstSelected.project)}
+              label={firstSelected.project}
+              size="xs"
+            />
+          ) : null}
           <ProjectDropdownTriggerLabel>{label}</ProjectDropdownTriggerLabel>
         </>
       }
@@ -103,7 +104,11 @@ export default function AgentsRepoFilter({ repos, selected, onChange }: Props) {
             role="menuitemcheckbox"
             aria-checked={active}
           >
-            <ProjectDropdownSwatch style={{ background: projectGradient(repo.repoId) }} />
+            <ProjectSquircle
+              projectKey={projectSquircleKey(repo.repoId, repo.project)}
+              label={repo.project}
+              size="xs"
+            />
             <ProjectDropdownItemLabel>
               <ProjectDropdownItemName>{repo.project}</ProjectDropdownItemName>
               <ProjectDropdownItemCount>{repo.sessions.toLocaleString()}</ProjectDropdownItemCount>

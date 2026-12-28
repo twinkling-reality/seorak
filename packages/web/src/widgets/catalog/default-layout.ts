@@ -76,6 +76,12 @@ export const FULL_DEFAULT_LAYOUT: WidgetSlot[] = [
   { id: 'edits', colSpan: 3, rowSpan: 2 },
   { id: 'stuckness', colSpan: 3, rowSpan: 2 },
 
+  // The machine reading: time past one full set of cores, who spent the machine,
+  // and what ran while it was full. Period evidence, so it sits after the stat
+  // rows rather than in the NOW band; fitContent keeps it short until the
+  // daemon has sampled load.
+  { id: 'machine-load', colSpan: 12, rowSpan: 3 },
+
   // Half-card bands, clean 6+6 pairs. Daily sessions trend beside tool split;
   // hot files + recurrence beside each other. All honest-empty until data accrues.
   // Half-card bands, clean 6+6 pairs. Daily sessions trend beside tool split;

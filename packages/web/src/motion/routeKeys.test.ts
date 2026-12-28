@@ -8,20 +8,23 @@ import { marketingRouteKey } from './routeKeys.js';
  */
 describe('marketingRouteKey', () => {
   it('keeps one key for the whole developer reference so a read swaps in place', () => {
-    const overview = marketingRouteKey('docs-api', '/docs/api');
+    const overview = marketingRouteKey('docs', '/docs');
     for (const [page, path] of [
-      ['docs-api', '/docs/api'],
-      ['docs-api-read', '/docs/api/search'],
-      ['docs-api-read', '/docs/api/profile'],
-      ['docs-mcp', '/docs/mcp'],
-      ['docs-mcp-read', '/docs/mcp/get_public_profile'],
+      ['docs', '/docs'],
+      ['docs', '/docs/quickstart'],
+      ['docs', '/docs/api'],
+      ['docs', '/docs/api/preflight'],
+      ['docs', '/docs/api/sessions'],
+      ['docs', '/docs/mcp'],
+      ['docs', '/docs/mcp/verify_run'],
+      ['docs', '/docs/public/api/profile'],
     ] as const) {
       expect(marketingRouteKey(page, path), `${page} ${path}`).toBe(overview);
     }
   });
 
   it('still remounts on the way into and out of the reference', () => {
-    const docs = marketingRouteKey('docs-api', '/docs/api');
+    const docs = marketingRouteKey('docs', '/docs/api');
     expect(marketingRouteKey('pricing', '/pricing')).not.toBe(docs);
     expect(marketingRouteKey('developers', '/developers')).not.toBe(docs);
   });

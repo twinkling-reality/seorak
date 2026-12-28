@@ -15,33 +15,32 @@
 .emptyTitle {
   font-family: var(--sans);
   font-size: var(--text-lg);
-  font-weight: 300;
+  font-weight: 500;
   color: var(--ink);
-  opacity: var(--opacity-secondary);
   line-height: 1.4;
 }
 
 .large .emptyTitle {
   font-family: var(--display);
   font-size: 1.8rem;
+  font-weight: 300;
   letter-spacing: var(--display-spacing);
   line-height: var(--display-line);
-  opacity: 0.7;
+  color: var(--ink);
 }
 
 .emptyHint {
   font-family: var(--sans);
   font-size: var(--text-base);
   font-weight: 400;
-  color: var(--ink);
-  opacity: var(--opacity-tertiary);
+  color: var(--muted);
   line-height: 1.5;
   max-width: 34ch;
 }
 
 .large .emptyHint {
   font-size: var(--text-md);
-  opacity: 0.45;
+  color: var(--muted);
 }
 
 /* Allow code tags inside hint HTML */

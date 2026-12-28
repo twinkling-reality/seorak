@@ -13,11 +13,11 @@ import type { PortraitContext, PortraitProducer, PortraitSentence } from './type
  * copy map stays in step with a union it does not own.
  */
 const END_REASON_COPY: Record<EndReasonCount['reason'], string> = {
-  clear: 'close the chat',
-  resume: 'pick a session back up',
-  prompt_input_exit: 'leave at the input',
-  logout: 'log out',
-  bypass_permissions_disabled: 'stop when permissions tighten',
+  clear: 'clear the session',
+  resume: 'resume a prior run',
+  prompt_input_exit: 'exit at the prompt',
+  logout: 'end on logout',
+  bypass_permissions_disabled: 'stop at a permission gate',
   other: 'end another way',
 };
 

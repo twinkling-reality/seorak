@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionEvent } from "@seorak/types";
 import { appendLocalEvent } from "../src/local-store.ts";
-import { buildLocalOverview } from "../src/local-projection.ts";
+import { buildLocalLive, buildLocalOverview } from "../src/local-projection.ts";
 import {
   FIXTURE_PRICED_MODEL,
   FIXTURE_UNPRICED_MODEL,
@@ -242,6 +242,7 @@ describe("the session count counts sessions that measured something", () => {
         measureless("current-idle-a", 2, 10),
         measureless("current-idle-b", 3, 10),
         measureless("current-idle-c", 4, 10),
+        measureless("earlier", 20, 10),
         working("prior-real", 9, 9),
         measureless("prior-idle-a", 9, 10),
         measureless("prior-idle-b", 10, 10),
@@ -276,7 +277,7 @@ describe("the session count counts sessions that measured something", () => {
     );
     // The start-counted leg agrees with the headline about the same session, so
     // the delta cannot report a session the count above it refuses.
-    expect(snapshot.usage.totals.sessionsDelta.current).toBe(1);
+    expect(snapshot.usage.totals.sessionsDelta?.current).toBe(1);
   });
 
   it("keeps a carrier-priced session in the count beside measureless ones", () => {
@@ -288,7 +289,7 @@ describe("the session count counts sessions that measured something", () => {
       ),
     );
     expect(snapshot.usage.totals.sessions).toBe(1);
-    expect(snapshot.usage.totals.sessionsDelta.current).toBe(1);
+    expect(snapshot.usage.totals.sessionsDelta?.current).toBe(1);
   });
 
   it("does not let the skip flip `costPartial` in either direction", () => {
@@ -317,5 +318,129 @@ describe("the session count counts sessions that measured something", () => {
     );
     expect(partial.usage.cost.costPartial).toBe(true);
     expect(partial.usage.totals.sessions).toBe(2);
+  });
+
+  it("sets `costPartial` for a session whose priced part lies before the window", () => {
+    const later = working("mixed", 1, 9, FIXTURE_UNPRICED_MODEL).filter(
+      (event) => event.kind === "tool.call",
+    );
+    const snapshot = overview(
+      seededWith(working("mixed", 20, 9), later.map((event) => ({ ...event, eventId: "later" }))),
+    );
+    expect(snapshot.usage.cost.totalUsd).toBeNull();
+    expect(snapshot.usage.cost.costPartial).toBe(true);
+  });
+});
+
+/** A Claude Code session whose one call holds no usage: it worked, and nothing
+ *  about its cost was measured. */
+function withoutUsage(id: string, dayOffset: number, hour: number): SessionEvent[] {
+  return working(id, dayOffset, hour).map((event) => {
+    if (event.kind !== "tool.call") return event;
+    const { models: _models, ...call } = event;
+    return { ...call, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  });
+}
+
+describe("a session that measured no usage has no cost", () => {
+  it("reads null, never $0, in the headline and in every rollup below it", () => {
+    const snapshot = overview(seededWith(withoutUsage("quiet", 2, 9)));
+    expect(snapshot.usage.totals.sessions).toBe(1);
+    expect(snapshot.usage.cost.totalUsd).toBeNull();
+    expect(snapshot.usage.cost.sessionsWithCost).toBe(0);
+    expect(snapshot.usage.projects[0]!.costUsd).toBeNull();
+    expect(snapshot.usage.projects[0]!.byAgent[0]!.costUsd).toBeNull();
+    expect(snapshot.tools.byAgent[0]!.costUsd).toBeNull();
+    // Nothing the price table lacks a row for was used, so nothing is missing.
+    expect(snapshot.usage.cost.costPartial).toBeUndefined();
+  });
+
+  it("does not count a carrier whose only tokens are listed at $0 as a priced session", () => {
+    const free = carrierPriced("codex-free", 1, 14).map((event) =>
+      event.kind === "session.tokens"
+        ? {
+            ...event,
+            models: event.models.map((model) => ({
+              ...model,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              // The price table lists cache writes at $0 for this model.
+              cacheWriteTokens: 1_000,
+            })),
+          }
+        : event,
+    );
+    const snapshot = overview(
+      seededWith(free, carrierPriced("codex-real", 1, 15)),
+    );
+    expect(snapshot.usage.cost.sessionsWithCost).toBe(1);
+  });
+
+  it("leaves the money of the priced session beside it alone", () => {
+    const alone = overview(seededWith(working("real", 2, 9)));
+    const beside = overview(
+      seededWith(working("real", 2, 9), withoutUsage("quiet", 2, 10)),
+    );
+    expect(beside.usage.cost.totalUsd).toBe(alone.usage.cost.totalUsd);
+    expect(beside.usage.cost.sessionsWithCost).toBe(1);
+    expect(beside.usage.cost.costPartial).toBeUndefined();
+  });
+
+  it("sets `costPartial` by the hosted rule when an empty call sits beside an unpriced one", () => {
+    // The hosted plane marks a session partial only when nothing in it reached
+    // the cost map, and a call without usage does reach it, at zero. Leaving that
+    // call out of the session count must not change the mark on this plane alone.
+    const empty = withoutUsage("mixed", 2, 9)
+      .filter((event) => event.kind === "tool.call")
+      .map((event) => ({ ...event, eventId: "mixed-empty", at: at(2, 9, 1) }));
+    const snapshot = overview(
+      seededWith(working("mixed", 2, 9, FIXTURE_UNPRICED_MODEL), empty),
+    );
+    expect(snapshot.usage.cost.totalUsd).toBeNull();
+    expect(snapshot.usage.cost.costPartial).toBeUndefined();
+    expect(snapshot.usage.cost.unpricedModels).toEqual([
+      { model: FIXTURE_UNPRICED_MODEL, tokensTotal: 1_800 },
+    ]);
+  });
+});
+
+describe("the live board and a session-costed session that declared no capabilities", () => {
+  const usage = { outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const zeros: SessionEvent[] = [
+    {
+      kind: "session.start",
+      eventId: "cx-start",
+      sessionId: "cx",
+      at: at(0, 11, 50),
+      repoId: REPO,
+      repoLabel: "seorak",
+      agent: "codex",
+      agentVersion: "1.0.0",
+    },
+    {
+      kind: "tool.call",
+      eventId: "cx-call",
+      sessionId: "cx",
+      at: at(0, 11, 55),
+      toolName: "Edit",
+      inputTokens: 0,
+      ...usage,
+      costUsd: 0,
+    },
+  ];
+  const snapshot: SessionEvent = {
+    kind: "session.tokens",
+    eventId: "cx-tokens",
+    sessionId: "cx",
+    at: at(0, 11, 56),
+    models: [{ model: "gpt-5.5", inputTokens: 1_000_000, ...usage }],
+  };
+  const liveCost = (events: SessionEvent[]) =>
+    buildLocalLive({ directory: seededWith(events), nowMs: NOW }).live.map((s) => s.costUsd);
+
+  it("says the stored cost, and null while its calls hold only zeros", () => {
+    expect(liveCost([...zeros, snapshot])).toEqual([5]);
+    expect(liveCost(zeros)).toEqual([null]);
   });
 });

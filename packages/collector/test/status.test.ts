@@ -4,6 +4,9 @@
  * because the lines ARE the product surface: glyph tier (✓/✘ critical, •
  * informational), remedy-on-every-✘, and the exit verdict.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { servicedDaemonProgram } from "../src/launchd.ts";
 import {
@@ -12,6 +15,7 @@ import {
   evaluateCaptureSwitch,
   evaluateCodex,
   evaluateEventsLog,
+  readEventsLog,
   evaluateHeartbeat,
   evaluateHooks,
   evaluateService,
@@ -19,8 +23,14 @@ import {
   probeWorkerIngestAuthority,
   type StatusReportInput,
 } from "../src/status.ts";
+import type {
+  ManagedSyncBacklog,
+  ManagedSyncCoverage,
+  ManagedSyncErrorReason,
+  ManagedSyncState,
+} from "@seorak/types/data-plane";
 import { SEORAK_EVENTS } from "../src/install.ts";
-import { SHIPPING_STATUS_SCHEMA_VERSION } from "../src/shipping-status.ts";
+import { SHIPPING_STATUS_SCHEMA_VERSION, type ShippingStatusSnapshot } from "../src/shipping-status.ts";
 
 const N = SEORAK_EVENTS.length;
 
@@ -58,6 +68,22 @@ function healthy(): StatusReportInput {
     codexRoot: "/home/u/.codex/sessions",
   };
 }
+
+function managedSnapshot(state: "caught-up" | "blocked", updatedAt: string): ShippingStatusSnapshot {
+  const said = { schemaVersion: SHIPPING_STATUS_SCHEMA_VERSION, updatedAt } as const;
+  return state === "caught-up"
+    ? { ...said, state, consecutiveFailures: 0, route: "managed" }
+    : { ...said, state, consecutiveFailures: 1 };
+}
+
+describe("repositories the resource scan skipped", () => {
+  it("get one line, which fails nothing", () => {
+    expect(buildStatusReport(healthy()).lines.join("\n")).not.toContain("• resources:");
+    const { lines, ok } = buildStatusReport({ ...healthy(), skippedRepositories: "The last resource scan skipped 2 repositories." });
+    expect(lines).toContain("• resources: The last resource scan skipped 2 repositories.");
+    expect(ok).toBe(buildStatusReport(healthy()).ok);
+  });
+});
 
 describe("evaluateRuntime and the plist it reads", () => {
   const PLIST = `<?xml version="1.0" encoding="UTF-8"?>
@@ -135,15 +161,28 @@ describe("evaluateRuntime and the plist it reads", () => {
   });
 });
 
+function coverageIn(
+  state: ManagedSyncState,
+  about: { reason?: ManagedSyncErrorReason; backlog?: ManagedSyncBacklog } = {},
+): Pick<ManagedSyncCoverage, "state" | "backlog" | "lastError"> {
+  const at = "2026-08-12T00:00:00.000Z";
+  return {
+    state,
+    backlog: about.backlog ?? null,
+    lastError: about.reason === undefined ? null : { reason: about.reason, at, retriable: state === "paused" },
+  };
+}
+
 describe("buildStatusReport — a caught-up cursor is not a delivery", () => {
   // The eight-day outage this pins: the managed plane acknowledged the local
   // mirror, the cursor reached the end of the log, and every drain returned
   // without error. `caught-up` was true about the CURSOR and said nothing about
   // whether anything reached the worker, so the check stayed green throughout.
-  function withRoute(route: "worker" | "managed" | "local") {
+  function withRoute(route: "worker" | "managed" | "local", managedCoverage?: ReturnType<typeof coverageIn> | null) {
     const input = healthy();
     return buildStatusReport({
       ...input,
+      managedCoverage,
       shipping: {
         kind: "current",
         snapshot: {
@@ -165,10 +204,142 @@ describe("buildStatusReport — a caught-up cursor is not a delivery", () => {
     expect(text).not.toContain("event backlog caught up");
   });
 
+  it.each(["caught-up", "blocked"] as const)("says of a %s sync that this computer belongs to another home", (state) => {
+    const input = healthy();
+    const report = buildStatusReport({
+      ...input,
+      connected: true,
+      managedCoverage: coverageIn("current"),
+      syncsWithAnotherHome: true,
+      shipping: {
+        kind: "current",
+        snapshot: managedSnapshot(state, "2026-08-12T00:00:00.000Z"),
+      },
+    });
+    expect(report.ok).toBe(false);
+    const shipping = report.lines.filter((line) => line.includes(" shipping: "));
+    expect(shipping).toEqual([
+      "✘ shipping: this computer already syncs with another home, so nothing is sent to this one. Its history stays on this machine; `seorak home` lists the homes to switch back to.",
+    ]);
+  });
+
   it("names managed sync rather than implying a POST that never happens", () => {
-    const text = withRoute("managed").lines.join("\n");
+    const text = withRoute("managed", coverageIn("current")).lines.join("\n");
     expect(text).toContain("✓ shipping: managed sync current");
     expect(text).not.toContain("event backlog caught up");
+  });
+
+  it.each<[ReturnType<typeof coverageIn> | null, string, boolean]>([
+    [
+      coverageIn("backfilling", { backlog: { sessions: 236, hours: 1, archives: 298 } }),
+      "• shipping: managed sync under way; still to send: 236 sessions, 1 hour, 298 archives",
+      true,
+    ],
+    [
+      coverageIn("paused", { reason: "capacity", backlog: { sessions: 0, hours: 0, archives: 2 } }),
+      "• shipping: managed sync incomplete, because the archive allowance is spent or the service is busy; still to send: 2 archives",
+      true,
+    ],
+    [
+      coverageIn("paused", { reason: "network", backlog: { sessions: 1, hours: 0, archives: 0 } }),
+      "• shipping: managed sync paused, because the worker could not be reached; still to send: 1 session",
+      true,
+    ],
+    [
+      coverageIn("blocked", { reason: "authority", backlog: { sessions: 0, hours: 0, archives: 0 } }),
+      "• shipping: managed sync is off, because no plan that covers it is known. The complete history stays on this machine",
+      true,
+    ],
+    [
+      // Offline once, and then the plan ended.
+      { ...coverageIn("blocked"), lastError: { reason: "network", at: "2026-08-12T00:00:00.000Z", retriable: true } },
+      "• shipping: managed sync is off, because no plan that covers it is known. The complete history stays on this machine",
+      true,
+    ],
+    [
+      coverageIn("blocked", { reason: "protocol", backlog: { sessions: 3, hours: 2, archives: 0 } }),
+      "✘ shipping: managed sync is blocked, because the worker refuses what is sent; still to send: 3 sessions, 2 hours",
+      false,
+    ],
+    [
+      coverageIn("recovery"),
+      "• shipping: managed service has ended; nothing more is sent. The complete history stays on this machine",
+      true,
+    ],
+    [
+      coverageIn("deleted"),
+      "• shipping: the managed copy was deleted. The complete history stays on this machine",
+      true,
+    ],
+    [
+      coverageIn("not-connected"),
+      "• shipping: managed sync has taken nothing yet",
+      true,
+    ],
+    [null, "• shipping: the state of managed sync could not be read", true],
+  ])("calls managed sync current only when it is, case %#", (coverage, line, ok) => {
+    const report = withRoute("managed", coverage);
+    expect(report.lines.find((each) => each.includes("shipping:"))).toBe(line);
+    expect(report.ok).toBe(ok);
+  });
+
+  it.each<[ReturnType<typeof coverageIn> | undefined, "retrying" | "blocked", string]>([
+    [
+      coverageIn("paused", { reason: "service-unavailable", backlog: { sessions: 1, hours: 0, archives: 0 } }),
+      "retrying",
+      "• shipping: managed sync paused, because the worker is unavailable; still to send: 1 session. The next try is due in 30s.",
+    ],
+    [
+      coverageIn("blocked", { reason: "protocol", backlog: { sessions: 1, hours: 1, archives: 0 } }),
+      "blocked",
+      "✘ shipping: managed sync is blocked, because the worker refuses what is sent; still to send: 1 session, 1 hour. The next try is due in 30s.",
+    ],
+    [
+      coverageIn("blocked", { reason: "local-state", backlog: { sessions: 1, hours: 0, archives: 0 } }),
+      "blocked",
+      "✘ shipping: managed sync is blocked, because the sync state on this computer needs repair; still to send: 1 session. The next try is due in 30s.",
+    ],
+    [undefined, "retrying", "• shipping: backlog retry in 30s after HTTP 503"],
+  ])("says why managed sync does not get through, case %#", (managedCoverage, state, line) => {
+    const input = healthy();
+    const report = buildStatusReport({
+      ...input,
+      managedCoverage,
+      shipping: {
+        kind: "current",
+        snapshot: {
+          schemaVersion: SHIPPING_STATUS_SCHEMA_VERSION,
+          state,
+          updatedAt: new Date(input.nowMs).toISOString(),
+          consecutiveFailures: 1,
+          nextRetryAt: new Date(input.nowMs + 30_000).toISOString(),
+          httpStatus: 503,
+        },
+      },
+    });
+    expect(report.lines.find((each) => each.includes("shipping:"))).toBe(line);
+    expect(report.ok).toBe(state === "retrying");
+  });
+
+  it("still says to check the ingest key when managed sync is refused for it", () => {
+    const input = healthy();
+    const report = buildStatusReport({
+      ...input,
+      managedCoverage: coverageIn("blocked", { reason: "protocol", backlog: { sessions: 1, hours: 0, archives: 0 } }),
+      shipping: {
+        kind: "current",
+        snapshot: {
+          schemaVersion: SHIPPING_STATUS_SCHEMA_VERSION,
+          state: "blocked",
+          updatedAt: new Date(input.nowMs).toISOString(),
+          consecutiveFailures: 1,
+          nextRetryAt: new Date(input.nowMs + 30_000).toISOString(),
+          httpStatus: 401,
+        },
+      },
+    });
+    expect(report.lines.find((each) => each.includes("shipping:"))).toContain("(HTTP 401)");
+    expect(report.lines.find((each) => each.includes("shipping:"))).toContain("Check the ingest key");
   });
 
   it("keeps the delivered wording for the route that actually posts", () => {
@@ -196,7 +367,7 @@ describe("buildStatusReport — healthy", () => {
       "• capture contract: no rejected records in current log generation 3",
     );
     expect(text).toContain(
-      "• capture continuity: no hook contention gaps recorded",
+      "• capture continuity: no hook capture gaps recorded",
     );
     expect(text).toContain("• codex: tailing /home/u/.codex/sessions");
     expect(text).toContain("✓ events: log fresh");
@@ -214,7 +385,7 @@ describe("buildStatusReport — hooks leg", () => {
     expect(line).toContain(`missing ${SEORAK_EVENTS[0]}`);
     expect(line).toContain("seorak setup");
   });
-  it("stale script paths fail even at 6/6 bound (moved checkout)", () => {
+  it("stale script paths fail even with every hook bound (moved checkout)", () => {
     const input = healthy();
     input.staleHookPaths = [{ event: "SessionStart", path: "/old/checkout/bin/hook-session-start.mjs" }];
     const report = buildStatusReport(input);
@@ -233,8 +404,8 @@ describe("buildStatusReport — hooks leg", () => {
   // Version-scoped runtime dirs made "the script exists" stop meaning "the
   // script is current": nothing prunes the old one, so an upgrade could leave
   // hooks on the previous build while the service ran the new one. Existence
-  // alone reported a healthy 6/6 the whole time.
-  it("hooks that exist but belong to another install fail at 6/6 bound", () => {
+  // alone reported every hook healthy the whole time.
+  it("hooks that exist but belong to another install fail with every hook bound", () => {
     const input = healthy();
     input.skewedHookPaths = [
       {
@@ -290,6 +461,58 @@ describe("buildStatusReport — service and daemon legs", () => {
     expect(wedgedReport.ok).toBe(false);
     expect(wedgedReport.lines.join("\n")).toContain("likely wedged");
     expect(wedgedReport.lines.join("\n")).toContain("launchctl kickstart");
+  });
+  it("a loaded service that imports is alive, and one whose last beat of an import is old is wedged", () => {
+    const input = healthy();
+    input.heartbeat = { ...evaluateHeartbeat(input.nowMs - 40_000, input.nowMs), importedPercent: 0 };
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(true);
+    expect(report.lines.join("\n")).toContain("✓ daemon: alive, importing earlier events, 0 % done");
+    expect(report.lines.join("\n")).not.toContain(input.localPlaneUrl);
+
+    input.heartbeat = { ...evaluateHeartbeat(input.nowMs - 10 * 60_000, input.nowMs), importedPercent: 40 };
+    const stopped = buildStatusReport(input);
+    expect(stopped.ok).toBe(false);
+    expect(stopped.lines.join("\n")).toContain("likely wedged");
+    expect(stopped.lines.join("\n")).not.toContain("importing");
+  });
+  // The heartbeat file outlives the daemon, by 90 seconds of "alive" after a stop.
+  it("a fresh heartbeat of a daemon that has ended is not a running daemon", () => {
+    const input = healthy();
+    input.daemonRuns = false;
+    const text = buildStatusReport(input).lines.join("\n");
+    expect(text).toContain("• daemon: not running (last heartbeat 3s ago)");
+    expect(text).toContain("• local: complete history on this machine. The daemon serves the dashboard, at http://127.0.0.1:4317/dashboard, while it runs");
+    expect(text).not.toContain("alive");
+    input.heartbeat = { ...input.heartbeat, importedPercent: 40 };
+    expect(buildStatusReport(input).lines.join("\n")).not.toContain("import");
+  });
+  it("names no dashboard address while the daemon could not open its port", () => {
+    const input = healthy();
+    input.heartbeat = { ...input.heartbeat, dashboardIsDown: true };
+    const report = buildStatusReport(input);
+    const text = report.lines.join("\n");
+    expect(report.ok).toBe(true);
+    expect(text).toContain("• local: complete history on this machine. The dashboard is not up: the daemon could not open port 4317");
+    expect(text).not.toContain(input.localPlaneUrl);
+    input.daemonRuns = false;
+    expect(buildStatusReport(input).lines.join("\n")).toContain("The daemon serves the dashboard, at");
+  });
+  it("no history is not called a complete one", () => {
+    const text = buildStatusReport({ ...healthy(), hasHistory: false }).lines.join("\n");
+    expect(text).toContain("• local: no history on this machine yet");
+    expect(text).not.toContain("complete history on this machine");
+  });
+  // npm replaces the files under a running daemon. Its hooks can upgrade the
+  // history then, which the old daemon cannot read, and every check passed.
+  it("a daemon from before an update fails, with the restart that ends it", () => {
+    const input = healthy();
+    input.daemonOutdated = true;
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(false);
+    expect(report.lines.join("\n")).toContain("✘ daemon: started before Seorak was updated, so the older version still runs. Run `seorak restart`.");
+    input.service = evaluateService(true, false, true);
+    expect(buildStatusReport(input).lines.join("\n")).not.toContain("started before");
   });
   it("stale heartbeat WITHOUT a loaded service stays informational", () => {
     const input = healthy();
@@ -420,6 +643,54 @@ describe("buildStatusReport — durable shipping leg", () => {
     expect(line).not.toContain("worker accepts");
   });
 
+  it("does not call managed sync current while it leaves records out", () => {
+    const input = healthy();
+    input.shipping = {
+      kind: "current",
+      snapshot: {
+        schemaVersion: SHIPPING_STATUS_SCHEMA_VERSION,
+        state: "caught-up",
+        updatedAt: new Date(input.nowMs).toISOString(),
+        consecutiveFailures: 0,
+        route: "managed",
+      },
+    };
+    input.managedCoverage = coverageIn("current");
+    expect(buildStatusReport(input).ok).toBe(true);
+    input.managedCoverage = coverageIn("blocked", { reason: "local-state" });
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(false);
+    expect(report.lines.find((line) => line.includes("shipping:"))).toBe(
+      "✘ shipping: managed sync runs, but some local records do not fit its protocol and are not sent. They stay on this computer; the daemon log says how many.",
+    );
+  });
+
+  it.each(["blocked", "caught-up"] as const)("names a damaged archive key as the cause while shipping is %s", (state) => {
+    const input = healthy();
+    input.shipping = {
+      kind: "current",
+      snapshot: managedSnapshot(state, new Date(input.nowMs).toISOString()),
+    };
+    input.managedCoverage = coverageIn("blocked", { reason: "local-state" });
+    input.damagedArchiveKey = "/state/archive-key-v1";
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(false);
+    expect(report.lines.find((line) => line.includes("shipping:"))).toBe(
+      "✘ shipping: managed sync has stopped, because the archive key /state/archive-key-v1 is damaged or cannot be read. Put it back from a backup. Without one, remove the file and a new key is made, but nothing opens the archives that were sent with the old one. The history on this machine is complete.",
+    );
+  });
+
+  it("says which archives a new archive key does not open, without failing", () => {
+    const input = healthy();
+    const before = buildStatusReport(input).lines;
+    input.archiveKeyReplacedAt = "2026-12-01T08:00:00.000Z";
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(true);
+    expect(report.lines.filter((line) => !before.includes(line))).toEqual([
+      "• archive key: a new one was made at 2026-12-01T08:00:00.000Z, because the file of the old one was empty or gone. The archives sent before then open only with the old key. The history on this machine is complete.",
+    ]);
+  });
+
   it("distinguishes a fresh install from corrupt local delivery state", () => {
     const missing = healthy();
     missing.shipping = { kind: "missing" };
@@ -487,6 +758,26 @@ describe("buildStatusReport — hook capture continuity", () => {
     expect(line).not.toContain("1 hook event");
   });
 
+  it.each([
+    ["hook-lease-failed", "were not recorded because the hook could not register"],
+    // It can also fail with its event already stored, so this claims no loss.
+    ["hook-failed", "may be missing from the history or the event log because a hook failed"],
+  ] as const)("names a cause other than contention for %s", (reason, gap) => {
+    const input = healthy();
+    input.captureFailure = {
+      kind: "current",
+      snapshot: { schemaVersion: 1, reason, recordedAt: "2026-07-29T12:00:00.000Z" },
+    };
+    const report = buildStatusReport(input);
+    expect(report.ok).toBe(false);
+    const line = report.lines.find((value) =>
+      value.startsWith("✘ capture continuity"),
+    )!;
+    expect(line).toContain(`one or more hook events ${gap}`);
+    expect(line).toContain("capture-failure.json");
+    expect(line).not.toContain("contention");
+  });
+
   it("fails closed on an invalid marker", () => {
     const input = healthy();
     input.captureFailure = { kind: "invalid" };
@@ -495,6 +786,29 @@ describe("buildStatusReport — hook capture continuity", () => {
     expect(report.lines.join("\n")).toContain(
       "local capture-failure marker is invalid",
     );
+  });
+});
+
+describe("an events.jsonl that is a folder", () => {
+  it("is not called fresh and fails the run", () => {
+    const directory = mkdtempSync(join(tmpdir(), "seorak-status-log-"));
+    try {
+      const path = join(directory, "events.jsonl");
+      mkdirSync(path);
+      const input = healthy();
+      input.events = readEventsLog(Date.now(), path);
+      const report = buildStatusReport(input);
+      expect(report.lines.join("\n")).toContain(`✘ events: ${path} is not a file, so no event can be written to it`);
+      expect(report.lines.join("\n")).not.toContain("log fresh");
+      expect(report.ok).toBe(false);
+
+      rmSync(path, { recursive: true });
+      expect(readEventsLog(Date.now(), path)).toMatchObject({ present: false });
+      writeFileSync(path, "", "utf8");
+      expect(readEventsLog(Date.now(), path)).toMatchObject({ ok: true, fresh: true });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 
@@ -511,6 +825,16 @@ describe("buildStatusReport — informational legs never flip the verdict", () =
       }
     }
   });
+  it("names the items of a newer Codex that were not captured, and only then", () => {
+    expect(buildStatusReport(healthy()).lines.join("\n")).not.toContain("does not know");
+    const input = { ...healthy(), codexUnknownItems: { TimeTravel: 2, unnamed: 1 } };
+    const { lines, ok } = buildStatusReport(input);
+    expect(lines.join("\n")).toContain(
+      "items this version of Seorak does not know and did not capture: TimeTravel (2), unnamed (1)",
+    );
+    expect(ok).toBe(true);
+  });
+
   it("codex states render their three distinct lines", () => {
     const tail = buildStatusReport(healthy()).lines.join("\n");
     expect(tail).toContain("• codex: tailing");
@@ -520,6 +844,23 @@ describe("buildStatusReport — informational legs never flip the verdict", () =
     const missing = healthy();
     missing.codex = "no-root";
     expect(buildStatusReport(missing).lines.join("\n")).toContain("• codex: nothing at /home/u/.codex/sessions");
+  });
+  it("names each extra Codex root, and none when the setting is absent", () => {
+    const plain = buildStatusReport(healthy()).lines.join("\n");
+    expect(plain).not.toContain("also");
+    const extra = healthy();
+    extra.codexExtras = [
+      { entry: "/home/u/.halcyonic/codex-home/sessions", roots: 1 },
+      { entry: "/home/u/.halcyonic/codex-confined/*/sessions", roots: 3 },
+      { entry: "/home/u/elsewhere/sessions", roots: 0 },
+    ];
+    const text = buildStatusReport(extra).lines.join("\n");
+    expect(text).toContain("• codex: also tailing /home/u/.halcyonic/codex-home/sessions");
+    expect(text).toContain("• codex: also tailing /home/u/.halcyonic/codex-confined/*/sessions (3 homes now)");
+    expect(text).toContain("• codex: also watching /home/u/elsewhere/sessions (nothing there yet)");
+    expect(buildStatusReport(extra).ok).toBe(true);
+    extra.codex = "off";
+    expect(buildStatusReport(extra).lines.join("\n")).not.toContain("also");
   });
 });
 
@@ -532,7 +873,8 @@ describe("evaluateCaptureSwitch", () => {
     // ✓/• lines around it already describe a capturing install.
     for (const captureSwitch of [undefined, "on" as const]) {
       const input = healthy();
-      input.captureSwitch = captureSwitch;
+      if (captureSwitch === undefined) delete input.captureSwitch;
+      else input.captureSwitch = captureSwitch;
       expect(buildStatusReport(input).lines.join("\n")).not.toContain(
         "SEORAK_CAPTURE",
       );
@@ -570,7 +912,7 @@ describe("evaluateCodex", () => {
 });
 
 describe("evaluateHooks", () => {
-  it("still reports the six-event gap set", () => {
+  it("reports every event as missing for empty settings", () => {
     const check = evaluateHooks({});
     expect(check.ok).toBe(false);
     expect(check.missing).toHaveLength(N);
@@ -624,6 +966,20 @@ describe("probeWorker — fetch injected", () => {
       error: "ECONNREFUSED",
     });
   });
+
+  it("reads a managed home that holds summaries as reachable: it knew the key and has no live view", async () => {
+    const answers = (status: number, body: string) =>
+      (async () => new Response(body, { status })) as unknown as typeof fetch;
+    const refusal = JSON.stringify({ error: "surface unavailable on this data plane" });
+    expect(await probeWorker("https://home.example", "k", answers(501, refusal))).toEqual({
+      ok: true,
+      status: 501,
+      authRejected: false,
+    });
+    // Any other server that does not know the route is not a worker that answered.
+    expect((await probeWorker("https://home.example", "k", answers(501, "Not Implemented"))).ok).toBe(false);
+    expect((await probeWorker("https://home.example", "k", answers(500, refusal))).ok).toBe(false);
+  });
 });
 
 describe("probeWorkerIngestAuthority — fetch injected", () => {
@@ -636,7 +992,7 @@ describe("probeWorkerIngestAuthority — fetch injected", () => {
   it("proves a correct or open ingest path with the exact no-write rejection", async () => {
     const seen: Array<{ url: string; init?: RequestInit }> = [];
     const spy: typeof fetch = (async (url: string, init?: RequestInit) => {
-      seen.push({ url, init });
+      seen.push(init === undefined ? { url } : { url, init });
       return response(400, {
         error: "event batch rejected",
         code: "invalid_batch",
@@ -696,5 +1052,53 @@ describe("probeWorkerIngestAuthority — fetch injected", () => {
         )
       ).ok,
     ).toBe(false);
+  });
+});
+
+describe("buildStatusReport actions LaunchAgent", () => {
+  it("reports loaded actions agent with a checkmark and keeps status ok", () => {
+    const report = buildStatusReport({
+      ...healthy(),
+      actionsService: evaluateService(true, true, true),
+      actionsLabel: "app.seorak.actions",
+    });
+    expect(report.ok).toBe(true);
+    expect(report.lines).toContain("✓ actions: launchd loaded (app.seorak.actions)");
+  });
+
+  it("reports an absent actions agent informationally without failing status", () => {
+    const report = buildStatusReport({
+      ...healthy(),
+      actionsService: evaluateService(false, false, true),
+      actionsLabel: "app.seorak.actions",
+    });
+    expect(report.ok).toBe(true);
+    expect(report.lines).toContain(
+      "• actions: not installed. Run `seorak setup` to enable on-demand reclaim.",
+    );
+  });
+
+  it("reports an installed-but-unloaded actions agent informationally with start/setup guidance", () => {
+    const report = buildStatusReport({
+      ...healthy(),
+      actionsService: evaluateService(true, false, true),
+      actionsLabel: "app.seorak.actions",
+    });
+    expect(report.ok).toBe(true);
+    expect(report.lines).toContain(
+      "• actions: installed but not loaded. Run `seorak start` or `seorak setup` to load it.",
+    );
+  });
+
+  it("reports N/A off macOS without failing status", () => {
+    const report = buildStatusReport({
+      ...healthy(),
+      platformName: "linux",
+      service: evaluateService(false, false, false),
+      actionsService: evaluateService(false, false, false),
+      actionsLabel: "app.seorak.actions",
+    });
+    expect(report.ok).toBe(true);
+    expect(report.lines).toContain("• actions: N/A on linux (run `seorak reclaim run`)");
   });
 });

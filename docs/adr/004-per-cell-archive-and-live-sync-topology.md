@@ -65,7 +65,8 @@ the exact isolation `entitlements.ts` relies on when it explains why data rows
 carry no owner id — "its Worker, D1, KV, caches, queues, rate limits, and
 credentials are not shared with another owner."
 
-Object keys stay owner-scoped anyway (`owners/<id>/archives/<id>.bin`). That is
+Object keys stay owner-scoped anyway
+(`owners/<id>/archives/<archive id>.<digest>.bin`). That is
 now redundant with the bucket boundary and is kept deliberately: the D1 archive
 pointer stores the key, so changing the layout later would be a data migration
 rather than a code change, and defense in depth costs nothing here.
@@ -105,7 +106,7 @@ A bucket that already exists **without** this transaction's intent stops
 provisioning rather than being adopted, because adopting it would write a second
 owner's ciphertext into somebody else's storage.
 
-### 5. Deletion removes archives first, and never enumerates objects
+### 5. Deletion removes archives first, and the script never enumerates objects
 
 The deprovision journal gains `r2DeleteIntentAt` / `r2DeletedAt` at schema 3, and
 the ordering invariant refuses a D1 delete intent before the bucket is gone:
@@ -113,9 +114,10 @@ archives before the pointers that name them, matching `runManagedHostedDeletion`
 inside the cell.
 
 The script does not enumerate or force-delete objects. A bucket that still holds
-ciphertext fails with the count in the message and directs the operator to the
-managed hosted deletion. The one sanctioned object-deletion path is the resumable
-in-worker one the managed data-lifecycle contract specifies, and a second model
+ciphertext fails with the count in the message, before the Worker is touched, and directs
+the operator to the managed hosted deletion. The one sanctioned object-deletion path is the resumable
+in-worker one the managed data-lifecycle contract specifies, which goes by the
+pointers and then lists what an unfinished upload left without one, and a second model
 in a shell script would have its own ordering rules and its own bugs.
 
 ### 6. The operator export names the archives it does not contain

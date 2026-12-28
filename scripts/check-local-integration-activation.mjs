@@ -40,7 +40,8 @@ export function checkLocalIntegrationActivationSource({
   const problems = [];
   const handler = handleRequestBody(plane);
   const position = handler.indexOf("admitRequestPosition(binding, req)");
-  const classify = handler.indexOf("classifyLocalPlaneRequestTarget(req.url, req.method)");
+  // The call's prefix: its trailing options (which reads this binding has) vary.
+  const classify = handler.indexOf("classifyLocalPlaneRequestTarget(req.url, req.method");
   const operator = handler.indexOf("admitOperatorRequest(binding, req)");
   if (!(position >= 0 && classify > position && operator > classify)) {
     problems.push("request position must precede closed classification and operator authority");

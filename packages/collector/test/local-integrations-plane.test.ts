@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/client";
 import {
   INTEGRATION_API_VERSION,
+  LOCAL_PRIVATE_MCP_TOOL_NAMES,
   PRIVATE_MCP_TOOL_NAMES,
   type IntegrationCredentialIssueResult,
 } from "@seorak/types";
@@ -146,9 +147,11 @@ describe("mounted loopback private integrations", () => {
     );
     try {
       await client.connect(transport);
-      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(
-        PRIVATE_MCP_TOOL_NAMES,
-      );
+      // The loopback binding also lists the local-only resource reads.
+      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+        ...PRIVATE_MCP_TOOL_NAMES,
+        ...LOCAL_PRIVATE_MCP_TOOL_NAMES,
+      ]);
       expect(structured(await client.callTool({
         name: "period_summary",
         arguments: { rangeDays: 7 },
@@ -467,7 +470,8 @@ describe("mounted loopback private integrations", () => {
       `/api/v1/sessions?limit=1&cursor=${encodeURIComponent(first.nextCursor!)}`,
     );
     expect(rollback.status).toBe(200);
-    expect(Date.parse((await rollback.json()).freshness.generatedAt))
+    const rollbackBody = (await rollback.json()) as { freshness: { generatedAt: string } };
+    expect(Date.parse(rollbackBody.freshness.generatedAt))
       .toBeGreaterThanOrEqual(Date.parse(second.freshness.generatedAt));
 
     const other = await issue(base, "api");

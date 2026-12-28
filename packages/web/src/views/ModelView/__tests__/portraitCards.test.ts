@@ -29,7 +29,7 @@ function everyPortrait(): Rendered[] {
   const out: Rendered[] = structuralMatrix().map(({ label, snapshot }) => ({
     label,
     presentation: compileSnapshotToPresentation(snapshot, {
-      displayName: 'Glendon',
+      displayName: 'Alex',
       offsetMinutes: 0,
       priorOffsetMinutes: 0,
     }),
@@ -38,7 +38,7 @@ function everyPortrait(): Rendered[] {
     out.push({
       label: `value:${c.label}`,
       presentation: compileSnapshotToPresentation(c.snapshot, {
-        displayName: 'Glendon',
+        displayName: 'Alex',
         offsetMinutes: c.offsetMinutes ?? 0,
         priorOffsetMinutes: c.priorOffsetMinutes ?? c.offsetMinutes ?? 0,
       }),

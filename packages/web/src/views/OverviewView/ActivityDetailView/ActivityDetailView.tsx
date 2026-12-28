@@ -1,30 +1,42 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 
 import { DetailView, type DetailTabDef } from '../../../components/DetailView/index.js';
 import RangePills from '../../../components/RangePills/RangePills.jsx';
 import { useAllowedRanges } from '../../../hooks/useOverview.js';
 import { useTabs } from '../../../hooks/useTabs.js';
 import { localizeHourBuckets } from '../../../lib/localTime.js';
+import { formatWallSeconds, hasLoadSamples, pickMachineDevice } from '../../../lib/machineFormat.js';
+import { useQueryParam } from '../../../lib/router.js';
 import { DAY_LABELS } from '../../../widgets/utils.js';
-import type { OverviewSnapshot } from '../../../lib/apiSchemas.js';
+import type { Intervention, OverviewSnapshot } from '../../../lib/apiSchemas.js';
+import type { DataStatus } from '../../../lib/stores/pollingTypes.js';
 
 import { formatScope, type RangeDays } from '../overview-utils.js';
 
 import { hourGlyph } from './format.js';
 import { RhythmPanel } from './panels/RhythmPanel.js';
+import { fmtDecimal } from '../../../lib/performanceFormat.js';
 
-/* ActivityDetailView — WHEN sessions happen, bound to OverviewSnapshot.
- *
- *   rhythm  - the coding-rhythm heatmap (activity.hourlyDistribution),
- *             empty until sessions accrue across hours.
- *
- * Rhythm is the one real Activity cut. The work-mix and effective-hours tabs
- * were dropped: the contract carries no edit/file classification or
- * effectiveness grade, so their permanent locked "--" was a dead control, not
- * an honest empty. The rhythm value is a categorical peak cell, never
- * period-additive. */
+// Its own chunk: the timeline, span picker, and four question tables are only
+// needed once someone opens the Machine tab, not by everyone loading the board.
+const MachinePanel = lazy(() =>
+  import('./panels/MachinePanel.js').then((m) => ({ default: m.MachinePanel })),
+);
+const AutonomyPanel = lazy(() =>
+  import('./panels/AutonomyPanel.js').then((m) => ({ default: m.AutonomyPanel })),
+);
 
-const ACTIVITY_TABS = ['rhythm'] as const;
+/* ActivityDetailView — WHEN sessions happen and HOW the machine carried them.
+ *
+ *   rhythm   - the coding-rhythm heatmap (activity.hourlyDistribution),
+ *              empty until sessions accrue across hours.
+ *   machine  - the machine reading: load against the machine's own cores
+ *              across a day or night, which projects and agents spent it,
+ *              which commands ran while it was full, and the full-machine
+ *              nudge. A reading only; nothing here acts on a process.
+ */
+
+const ACTIVITY_TABS = ['rhythm', 'autonomy', 'machine'] as const;
 type ActivityTab = (typeof ACTIVITY_TABS)[number];
 
 function isActivityTab(value: string | null | undefined): value is ActivityTab {
@@ -33,6 +45,8 @@ function isActivityTab(value: string | null | undefined): value is ActivityTab {
 
 interface Props {
   overview: OverviewSnapshot;
+  fired?: Intervention[];
+  firedStatus?: DataStatus;
   initialTab?: string | null;
   onBack: () => void;
   rangeDays: RangeDays;
@@ -42,6 +56,8 @@ interface Props {
 
 export default function ActivityDetailView({
   overview,
+  fired = [],
+  firedStatus = 'loading',
   initialTab,
   onBack,
   rangeDays,
@@ -67,11 +83,41 @@ export default function ActivityDetailView({
     return best;
   }, [overview.activity.hourlyDistribution]);
 
+  // Time past one full set of cores; "--" until the observer has sampled load,
+  // because a window nobody sampled is not a calm one. When several computers
+  // reported and none is selected yet, count computers rather than claiming one
+  // computer's calm or full window for all of them.
+  const deviceParam = useQueryParam('device');
+  const machineTabValue = useMemo(() => {
+    const machines = overview.machine.machines;
+    if (machines.length > 1 && !deviceParam) {
+      return machines.some((m) => hasLoadSamples(m)) ? `${machines.length} computers` : '--';
+    }
+    const device = pickMachineDevice(overview.machine, deviceParam);
+    if (!hasLoadSamples(device)) return '--';
+    const saturated = device!.saturation.saturatedSeconds;
+    return saturated > 0 ? `${formatWallSeconds(saturated)} full` : 'never full';
+  }, [overview.machine, deviceParam]);
+
+  const autonomyMedian = overview.performance.autonomy.overall.medianCallsPerPrompt;
+  const autonomyTabValue =
+    autonomyMedian != null ? `${fmtDecimal(autonomyMedian, 1)} calls/p` : '--';
+
   const tabs: Array<DetailTabDef<ActivityTab>> = [
     {
       id: 'rhythm',
       label: 'When',
       value: peakCell ? `${DAY_LABELS[peakCell.dow]} ${hourGlyph(peakCell.hour)}` : '--',
+    },
+    {
+      id: 'autonomy',
+      label: 'Autonomy',
+      value: autonomyTabValue,
+    },
+    {
+      id: 'machine',
+      label: 'Machine',
+      value: machineTabValue,
     },
   ];
 
@@ -93,6 +139,16 @@ export default function ActivityDetailView({
       tablistLabel="Activity sections"
     >
       {activeTab === 'rhythm' && <RhythmPanel overview={overview} peakCell={peakCell} />}
+      {activeTab === 'autonomy' && (
+        <Suspense fallback={null}>
+          <AutonomyPanel overview={overview} />
+        </Suspense>
+      )}
+      {activeTab === 'machine' && (
+        <Suspense fallback={null}>
+          <MachinePanel overview={overview} fired={fired} firedStatus={firedStatus} />
+        </Suspense>
+      )}
     </DetailView>
   );
 }

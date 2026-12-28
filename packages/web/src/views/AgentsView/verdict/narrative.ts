@@ -3,6 +3,7 @@
  * the terms in them open. The outcome paragraph and the models sentence are composed
  * in from their own modules, because each carries a gate the prose must not restate.
  */
+import type { IntegrityReadingSnapshot } from '@seorak/types';
 import type {
   AgentHourPoint,
   AgentModelRollup,
@@ -11,7 +12,7 @@ import type {
   ModelRollup,
   ProjectRollup,
 } from '../../../lib/apiSchemas.js';
-import { getToolMeta } from '../../../lib/toolMeta.js';
+import { formatAgentLabel } from '../../../lib/agentLabels.js';
 import { count, fmtCount, naturalList } from '../../../lib/voice/index.js';
 
 import {
@@ -31,6 +32,7 @@ import {
   type AgentsNote,
 } from './notes.js';
 import { buildOutcomeParagraph } from './outcomes.js';
+import { buildRescueParagraph } from './rescues.js';
 
 const CLOSE_SHARE = 0.1; // within 10pp → neither dominated
 
@@ -44,7 +46,7 @@ function editVolumeNote(byAgent: AgentRollup[]): AgentsNote {
       'Line counts are derived on your machine from each tool\'s edit calls. They are the fairest cross-tool compare Seorak has today.',
     cites: ['edit-lines'],
     citations: rankAgents(byAgent).map((a) => {
-      const label = getToolMeta(a.agent).label;
+      const label = formatAgentLabel(a.agent);
       return a.lines != null
         ? `${label} wrote +${fmtCount(a.lines.added)} / −${fmtCount(a.lines.removed)} edit lines`
         : `${label} did not report line counts this window`;
@@ -62,7 +64,7 @@ function sessionsNote(byAgent: AgentRollup[]): AgentsNote {
     cites: ['sessions'],
     citations: [...byAgent]
       .sort((a, b) => b.sessions - a.sessions)
-      .map((a) => `${getToolMeta(a.agent).label} ran ${count(a.sessions, 'session')}`),
+      .map((a) => `${formatAgentLabel(a.agent)} ran ${count(a.sessions, 'session')}`),
   };
 }
 
@@ -81,7 +83,7 @@ function whereNote(projects: ProjectRollup[]): AgentsNote | null {
     )
     .slice(0, WHERE_CAP);
   const citations = shown.map(
-    (p) => `${p.project} saw ${naturalList(p.byAgent.map((a) => getToolMeta(a.agent).label))}`,
+    (p) => `${p.project} saw ${naturalList(p.byAgent.map((a) => formatAgentLabel(a.agent)))}`,
   );
   if (withAgents.length > WHERE_CAP) {
     citations.push(`plus ${count(withAgents.length - WHERE_CAP, 'more project')}`);
@@ -130,7 +132,7 @@ function buildCadenceSentence(
       'Each tool\'s call volume by clock hour, in your browser\'s local time. This is when you reached for each one, not a recommendation.',
     citations: cadences.map((c) => {
       const meta = daypartMeta(c.top);
-      return `${getToolMeta(c.agent).label} put ${fmtCount(c.topCalls)} of its ${count(c.calls, 'call')} in your ${meta.label} (${meta.range})`;
+      return `${formatAgentLabel(c.agent)} put ${fmtCount(c.topCalls)} of its ${count(c.calls, 'call')} in your ${meta.label} (${meta.range})`;
     }),
   };
 
@@ -187,7 +189,7 @@ function buildFitParagraph(
           .filter((a) => a.sessions > 0)
           .map(
             (a) =>
-              `${getToolMeta(a.agent).label} made ${count(a.toolCalls, 'tool call')} across ${count(a.sessions, 'session')}`,
+              `${formatAgentLabel(a.agent)} made ${count(a.toolCalls, 'tool call')} across ${count(a.sessions, 'session')}`,
           ),
       });
       const denseN = fmtCount(Math.round(dense.rate));
@@ -226,7 +228,7 @@ function buildFitParagraph(
           const names = list.map((p) => p.project);
           const shown = naturalList(names.slice(0, REACH_NAMES_CAP));
           const rest = names.length - REACH_NAMES_CAP;
-          return `${getToolMeta(a.agent).label} ran in ${shown}${rest > 0 ? ` and ${count(rest, 'other')}` : ''}`;
+          return `${formatAgentLabel(a.agent)} ran in ${shown}${rest > 0 ? ` and ${count(rest, 'other')}` : ''}`;
         }),
       });
       if (segments.length) segments.push(t(' '));
@@ -290,6 +292,8 @@ export function buildAgentsNarrative(
    *  compiler stays pure; the view passes the browser's real offset. */
   offsetMinutes = 0,
   agentOutcomes: AgentOutcomeRollup[] = [],
+  integrity?: IntegrityReadingSnapshot,
+  scopedRepoIds?: ReadonlySet<string> | null,
 ): AgentsNarrative {
   if (byAgent.length <= 1) {
     return {
@@ -419,6 +423,13 @@ export function buildAgentsNarrative(
   if (outcome) {
     segments.push(...outcome.segments);
     notes.push(outcome.note);
+  }
+
+  const rescue = buildRescueParagraph(integrity, scopedRepoIds);
+  if (rescue) {
+    if (!outcome) segments.push(t('\n\n'));
+    segments.push(...rescue.segments);
+    notes.push(rescue.note);
   }
 
   const models = buildModelsSentence(

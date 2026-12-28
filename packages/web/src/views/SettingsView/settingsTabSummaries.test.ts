@@ -9,20 +9,22 @@ import {
 
 describe('settingsTabSummaries', () => {
   it('counts enabled capture toggles', () => {
-    expect(countCaptureOn(DEFAULT_CAPTURE_SETTINGS)).toBe(3);
+    expect(countCaptureOn(DEFAULT_CAPTURE_SETTINGS)).toBe(4);
     expect(
       countCaptureOn({
         ...DEFAULT_CAPTURE_SETTINGS,
         lineCounts: false,
         gitMomentum: false,
         fileSignals: false,
+        toolchain: false,
         fileLabels: false,
+        repoLabels: false,
       }),
     ).toBe(0);
   });
 
   it('counts enabled alert watches', () => {
-    expect(countAlertsOn(DEFAULT_NOTIFICATION_SETTINGS)).toBe(5);
+    expect(countAlertsOn(DEFAULT_NOTIFICATION_SETTINGS)).toBe(9);
   });
 
   it('formats toggle counts for the tab strip', () => {
@@ -32,6 +34,7 @@ describe('settingsTabSummaries', () => {
   it('defines section eyebrow and title pairs for settings tabs', () => {
     expect(SETTINGS_SECTION_TABS).toEqual([
       { id: 'profile', label: 'Manage', value: 'Profile', variant: 'section' },
+      { id: 'accounts', label: 'Connect', value: 'Accounts', variant: 'section' },
       { id: 'public', label: 'Publish', value: 'Public', variant: 'section' },
       { id: 'capture', label: 'Control', value: 'Capture', variant: 'section' },
       { id: 'alerts', label: 'Watch', value: 'Alerts', variant: 'section' },

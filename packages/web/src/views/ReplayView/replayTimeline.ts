@@ -26,7 +26,16 @@ import {
   zoomWindow as zoomTimeWindow,
   type TimeWindow,
 } from '../../components/viz/time/timeWindow.js';
-import type { SessionLane } from './replayTransforms.js';
+import type { ReplaySession, SessionSummary } from '../../lib/apiSchemas.js';
+
+export type SessionLane = {
+  sessionId: string;
+  replay: ReplaySession | null;
+  session: SessionSummary | null;
+  isLoading?: boolean;
+  error?: string | null;
+  index: number;
+};
 
 export {
   axisLabelKind,

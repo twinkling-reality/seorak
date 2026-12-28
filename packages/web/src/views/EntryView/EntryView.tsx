@@ -9,13 +9,13 @@ import {
 import { LegalFooter } from '../../components/LegalFooter/LegalFooter.js';
 import { authActions } from '../../lib/stores/auth.js';
 import { configuredControlPlaneUrl } from '../../lib/controlPlane.js';
+import { probeDataPlane } from '../../lib/dataPlane.js';
 import { getErrorMessage } from '../../lib/errorHelpers.js';
 import { BrandMark, useBrand } from '../../brand/brand.js';
 import SplitSquircleForward from '../../components/SplitSquircleForward/SplitSquircleForward.js';
 import styles from './EntryView.module.css';
 
 interface Props {
-  error?: string | null;
   notice?: string | null;
 }
 
@@ -109,23 +109,16 @@ function leaveToHome(event?: MouseEvent<HTMLAnchorElement>): void {
   window.location.assign('/');
 }
 
-export default function EntryView({ error: initialError = null, notice = null }: Props) {
-  const { name: brandName } = useBrand();
+export default function EntryView({ notice = null }: Props) {
+  const { name: brandName, tagline } = useBrand();
   const mainRef = useRef<HTMLElement>(null);
   const clusterRef = useRef<HTMLDivElement>(null);
+  const controlPlaneUrl = configuredControlPlaneUrl();
   const [tokenInput, setTokenInput] = useState<string>('');
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<boolean>(false);
-  const [showTokenForm, setShowTokenForm] = useState<boolean>(false);
+  const [showTokenForm, setShowTokenForm] = useState<boolean>(!controlPlaneUrl);
   const [pinnedTop, setPinnedTop] = useState<number | null>(null);
-  const controlPlaneUrl = configuredControlPlaneUrl();
-
-  useEffect(() => {
-    if (initialError) {
-      setTokenError(friendlyError(initialError));
-      openTokenForm();
-    }
-  }, [initialError]);
 
   useEffect(() => {
     if (!showTokenForm) return;
@@ -136,14 +129,14 @@ export default function EntryView({ error: initialError = null, notice = null }:
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       if (e.key !== 'Escape') return;
-      if (showTokenForm) {
+      if (showTokenForm && controlPlaneUrl) {
         e.preventDefault();
         closeTokenForm();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showTokenForm]);
+  }, [showTokenForm, controlPlaneUrl]);
 
   async function handleConnect(): Promise<void> {
     const t = tokenInput.trim();
@@ -157,6 +150,7 @@ export default function EntryView({ error: initialError = null, notice = null }:
 
     try {
       await authActions.signInWithToken(t);
+      await probeDataPlane();
     } catch (err: unknown) {
       setTokenError(friendlyError(getErrorMessage(err)));
     } finally {
@@ -217,7 +211,7 @@ export default function EntryView({ error: initialError = null, notice = null }:
             >
               <BrandMark size={48} />
             </a>
-            <p className={styles.brandTagline}>The performance layer for agentic development.</p>
+            {tagline ? <p className={styles.brandTagline}>{tagline}</p> : null}
           </section>
 
           <section className={styles.authPane}>
@@ -231,68 +225,57 @@ export default function EntryView({ error: initialError = null, notice = null }:
               )}
 
               <div className={styles.authActions}>
-                <a
-                  className={styles.socialButton}
-                  href={
-                    controlPlaneUrl
-                      ? `${controlPlaneUrl}/oauth/start/apple`
-                      : undefined
-                  }
-                  aria-disabled={!controlPlaneUrl}
-                >
-                  <span className={styles.socialIcon}>
-                    <AppleIcon />
-                  </span>
-                  <span className={styles.socialLabel}>Sign in with Apple</span>
-                </a>
+                {controlPlaneUrl ? (
+                  <>
+                    <a
+                      className={styles.socialButton}
+                      href={`${controlPlaneUrl}/oauth/start/apple`}
+                    >
+                      <span className={styles.socialIcon}>
+                        <AppleIcon />
+                      </span>
+                      <span className={styles.socialLabel}>Sign in with Apple</span>
+                    </a>
 
-                <a
-                  className={styles.socialButton}
-                  href={
-                    controlPlaneUrl
-                      ? `${controlPlaneUrl}/oauth/start/github`
-                      : undefined
-                  }
-                  aria-disabled={!controlPlaneUrl}
-                >
-                  <span className={styles.socialIcon}>
-                    <GitHubIcon />
-                  </span>
-                  <span className={styles.socialLabel}>Sign in with GitHub</span>
-                </a>
+                    <a
+                      className={styles.socialButton}
+                      href={`${controlPlaneUrl}/oauth/start/github`}
+                    >
+                      <span className={styles.socialIcon}>
+                        <GitHubIcon />
+                      </span>
+                      <span className={styles.socialLabel}>Sign in with GitHub</span>
+                    </a>
 
-                <a
-                  className={styles.socialButton}
-                  href={
-                    controlPlaneUrl
-                      ? `${controlPlaneUrl}/oauth/start/google`
-                      : undefined
-                  }
-                  aria-disabled={!controlPlaneUrl}
-                >
-                  <span className={styles.socialIcon}>
-                    <GoogleIcon />
-                  </span>
-                  <span className={styles.socialLabel}>Sign in with Google</span>
-                </a>
+                    <a
+                      className={styles.socialButton}
+                      href={`${controlPlaneUrl}/oauth/start/google`}
+                    >
+                      <span className={styles.socialIcon}>
+                        <GoogleIcon />
+                      </span>
+                      <span className={styles.socialLabel}>Sign in with Google</span>
+                    </a>
 
-                <div className={styles.dividerRow}>
-                  <span className={styles.dividerLine} />
-                  <span className={styles.dividerLabel}>or use an operator token</span>
-                  <span className={styles.dividerLine} />
-                </div>
+                    <div className={styles.dividerRow}>
+                      <span className={styles.dividerLine} />
+                      <span className={styles.dividerLabel}>or use an operator token</span>
+                      <span className={styles.dividerLine} />
+                    </div>
 
-                {!showTokenForm ? (
-                  <button
-                    type="button"
-                    className={styles.socialButton}
-                    onClick={openTokenForm}
-                  >
-                    <span className={styles.socialIcon}>
-                      <KeyIcon />
-                    </span>
-                    <span className={styles.socialLabel}>Use a token</span>
-                  </button>
+                    {!showTokenForm ? (
+                      <button
+                        type="button"
+                        className={styles.socialButton}
+                        onClick={openTokenForm}
+                      >
+                        <span className={styles.socialIcon}>
+                          <KeyIcon />
+                        </span>
+                        <span className={styles.socialLabel}>Use a token</span>
+                      </button>
+                    ) : null}
+                  </>
                 ) : null}
 
                 <div
@@ -307,14 +290,16 @@ export default function EntryView({ error: initialError = null, notice = null }:
                         <label className={styles.tokenLabel} htmlFor="entry-api-token">
                           Access token
                         </label>
-                        <button
-                          type="button"
-                          className={styles.inlineBack}
-                          onClick={closeTokenForm}
-                          tabIndex={showTokenForm ? 0 : -1}
-                        >
-                          Back
-                        </button>
+                        {controlPlaneUrl ? (
+                          <button
+                            type="button"
+                            className={styles.inlineBack}
+                            onClick={closeTokenForm}
+                            tabIndex={showTokenForm ? 0 : -1}
+                          >
+                            Back
+                          </button>
+                        ) : null}
                       </div>
                       <input
                         id="entry-api-token"

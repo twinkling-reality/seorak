@@ -1,37 +1,76 @@
-// Lightweight hover/focus tooltip with an optional keyboard-shortcut chip.
-// Replaces native `title=` on icon-only controls so we get consistent
-// styling, faster reveal, and shortcut hints inline.
-//
-// Hover shows the tooltip after `delayMs` (default 280ms). Focus shows
-// it immediately. Both hide synchronously to avoid feeling sluggish. On
-// touch devices (`@media (hover: none)`), the tooltip is suppressed via
-// CSS so it never appears.
-//
-// Placements: `top`/`bottom` render in-flow (absolute inside the wrapper),
-// which is fine anywhere overflow is visible. `right` exists for triggers
-// inside a scroll container (the collapsed sidebar rail is overflow-y: auto,
-// which also clips horizontally) — it portals to <body> at a fixed position
-// measured from the wrapper when the tooltip opens, and hides on any scroll
-// or resize so the pill can never drift from its trigger.
+// Unified portaled collision-aware Tooltip primitive (DESIGN.md).
+// Surface 2 fill, 1px --border-default, 6px radius, z=200.
+// Replaces legacy in-flow / title / frosted tooltip implementations with one
+// consistent overlay that clamps and flips cleanly against viewport edges.
 
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import styles from './Tooltip.module.css';
 
-/** The trigger element a Tooltip can wrap (exported so conditional wrappers
- *  like the sidebar's RailTip can type their children identically). */
 export type TooltipChild = ReactElement;
+export type TooltipPlacement = 'top' | 'bottom' | 'right' | 'left';
+
+const VIEWPORT_PAD = 8;
+const OFFSET = 8;
 
 interface Props {
   label?: string;
   content?: ReactNode;
   shortcut?: string;
-  placement?: 'top' | 'bottom' | 'right';
+  placement?: TooltipPlacement;
   delayMs?: number;
-  /** Definition-length labels: wrap in a readable measure (~240px) instead of
-   *  one enormous single-line pill. Leave off for short name/shortcut labels. */
   wrap?: boolean;
   children: TooltipChild;
+}
+
+function computeTooltipPosition(
+  trigger: DOMRect,
+  tip: DOMRect,
+  preferred: TooltipPlacement,
+): { left: number; top: number; resolved: TooltipPlacement } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let resolved = preferred;
+
+  if (preferred === 'top' && trigger.top - tip.height - OFFSET < VIEWPORT_PAD) {
+    resolved = 'bottom';
+  } else if (preferred === 'bottom' && trigger.bottom + tip.height + OFFSET > vh - VIEWPORT_PAD) {
+    resolved = 'top';
+  } else if (preferred === 'right' && trigger.right + tip.width + OFFSET > vw - VIEWPORT_PAD) {
+    resolved = 'left';
+  } else if (preferred === 'left' && trigger.left - tip.width - OFFSET < VIEWPORT_PAD) {
+    resolved = 'right';
+  }
+
+  let left = 0;
+  let top = 0;
+  if (resolved === 'top') {
+    left = trigger.left + trigger.width / 2 - tip.width / 2;
+    top = trigger.top - tip.height - OFFSET;
+  } else if (resolved === 'bottom') {
+    left = trigger.left + trigger.width / 2 - tip.width / 2;
+    top = trigger.bottom + OFFSET;
+  } else if (resolved === 'right') {
+    left = trigger.right + OFFSET;
+    top = trigger.top + trigger.height / 2 - tip.height / 2;
+  } else {
+    left = trigger.left - tip.width - OFFSET;
+    top = trigger.top + trigger.height / 2 - tip.height / 2;
+  }
+
+  left = Math.max(VIEWPORT_PAD, Math.min(left, vw - tip.width - VIEWPORT_PAD));
+  top = Math.max(VIEWPORT_PAD, Math.min(top, vh - tip.height - VIEWPORT_PAD));
+  return { left, top, resolved };
 }
 
 export default function Tooltip({
@@ -39,69 +78,86 @@ export default function Tooltip({
   content,
   shortcut,
   placement = 'top',
-  delayMs = 280,
+  delayMs = 240,
   wrap = false,
   children,
 }: Props): ReactNode {
   const [open, setOpen] = useState(false);
-  const [fixedPos, setFixedPos] = useState<{ left: number; top: number } | null>(null);
+  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null);
   const timerRef = useRef<number | null>(null);
   const wrapperRef = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
   const id = useId();
 
-  const clearTimer = (): void => {
+  const clearTimer = useCallback((): void => {
     if (timerRef.current != null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  };
+  }, []);
 
-  const show = (): void => {
-    if (placement === 'right') {
-      const rect = wrapperRef.current?.getBoundingClientRect();
-      if (rect) setFixedPos({ left: rect.right + 8, top: rect.top + rect.height / 2 });
-    }
+  const show = useCallback((): void => {
     setOpen(true);
-  };
+  }, []);
 
-  const showAfterDelay = (): void => {
+  const showAfterDelay = useCallback((): void => {
     clearTimer();
+    if (delayMs <= 0) {
+      show();
+      return;
+    }
     timerRef.current = window.setTimeout(show, delayMs);
-  };
+  }, [clearTimer, delayMs, show]);
 
-  const showNow = (): void => {
+  const showNow = useCallback((): void => {
     clearTimer();
     show();
-  };
+  }, [clearTimer, show]);
 
-  const hide = (): void => {
+  const hide = useCallback((): void => {
     clearTimer();
     setOpen(false);
-  };
+    setCoords(null);
+  }, [clearTimer]);
 
-  useEffect(() => clearTimer, []);
+  useEffect(() => clearTimer, [clearTimer]);
 
-  // The fixed-position pill is measured once on open; if the page (or the
-  // trigger's scroll container) moves under it, hide rather than track.
+  useLayoutEffect(() => {
+    if (!open || !wrapperRef.current || !tipRef.current) return;
+    const triggerRect = wrapperRef.current.getBoundingClientRect();
+    const tipRect = tipRef.current.getBoundingClientRect();
+    const next = computeTooltipPosition(triggerRect, tipRect, placement);
+    setCoords({ left: next.left, top: next.top });
+  }, [open, placement, label, content, shortcut]);
+
   useEffect(() => {
-    if (!open || placement !== 'right') return;
-    const onMove = (): void => setOpen(false);
-    window.addEventListener('scroll', onMove, true);
-    window.addEventListener('resize', onMove);
-    return () => {
-      window.removeEventListener('scroll', onMove, true);
-      window.removeEventListener('resize', onMove);
+    if (!open) return;
+    const onDismiss = (): void => hide();
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') hide();
     };
-  }, [open, placement]);
+    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, hide]);
 
-  const pill = (
+  const style: CSSProperties = coords
+    ? { left: coords.left, top: coords.top, visibility: 'visible' }
+    : { left: -9999, top: -9999, visibility: 'hidden' };
+
+  const pill = open ? (
     <span
+      ref={tipRef}
       id={id}
       role="tooltip"
-      className={`${styles.tooltip} ${styles[placement]} ${content ? styles.contentPanel : wrap ? styles.wrap : ''} ${open ? styles.open : ''}`}
-      aria-hidden={!open}
+      className={`${styles.tooltip} ${content ? styles.contentPanel : wrap ? styles.wrap : ''} ${coords ? styles.open : ''}`}
       aria-label={content ? label : undefined}
-      style={placement === 'right' && fixedPos ? fixedPos : undefined}
+      style={style}
     >
       {content ?? (
         <>
@@ -110,7 +166,7 @@ export default function Tooltip({
         </>
       )}
     </span>
-  );
+  ) : null;
 
   return (
     <span
@@ -122,7 +178,7 @@ export default function Tooltip({
       onBlur={hide}
     >
       {children}
-      {placement === 'right' ? open && fixedPos && createPortal(pill, document.body) : pill}
+      {pill && typeof document !== 'undefined' ? createPortal(pill, document.body) : null}
     </span>
   );
 }

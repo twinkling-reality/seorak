@@ -1,6 +1,6 @@
 # Seorak setup
 
-Getting your real Claude Code and Codex work into Seorak.
+Getting your real Claude Code, Codex, Gemini CLI, Antigravity, Cursor, OpenCode, and external orchestrator work into Seorak.
 
 **Start with [Part 1](#part-1-seorak-on-this-computer).** It needs no account, no
 sign-in, no cloud provider, and nothing for you to operate. That is the product,
@@ -23,9 +23,10 @@ and keep the same Node floor.
 
 # Part 1: Seorak on this computer
 
-Seorak watches Claude Code and Codex on this machine, keeps the complete history
-in a database in your home directory, and answers questions about it. No account
-is created, and nothing is uploaded.
+Seorak watches Claude Code, Codex, Google Gemini (Gemini CLI and Antigravity),
+Cursor, OpenCode, and open local ingest (`POST /v1/ingest`) on this machine,
+keeps the complete history in a database in your home directory, and answers
+questions about it. No account is created, and nothing is uploaded.
 
 ## 1. Set up capture
 
@@ -69,13 +70,15 @@ node packages/collector/bin/seorak.mjs <subcommand> # or call the source entry
 Every `seorak ...` command below works from either checkout entry point. Keep
 the same `npx seorak` prefix for later commands. It creates no global install.
 
-This installs the six Claude Code hooks, registers the background collector, and
-starts recording. On macOS it writes and loads a LaunchAgent
+This installs the eight Claude Code hooks (plus Gemini CLI and Cursor hooks when
+those tools are detected), registers the background collector, and starts
+recording. On macOS it writes and loads the collector LaunchAgent
 (`~/Library/LaunchAgents/app.seorak.collector.plist`, logging to
-`~/.seorak/daemon.log`); on other platforms it prints a
-`seorak start --foreground` command to run instead. Codex capture is on by
-default and needs no extra step: the collector tails `~/.codex/sessions` if that
-directory exists.
+`~/.seorak/daemon.log`) plus the setup-only on-demand action runner
+(`~/Library/LaunchAgents/app.seorak.actions.plist`, WatchPaths); on other
+platforms it prints a `seorak start --foreground` command to run instead. Codex,
+Antigravity, and OpenCode capture are on by default and need no extra step: the
+collector tails their local session logs when present.
 
 Restart Claude Code, or start a new session, so the hooks load.
 
@@ -143,8 +146,8 @@ plane's descriptor and would render a sign-in screen over local history.
 
 Open **`/dashboard`**. The root path redirects there.
 
-> **The intervention engine runs locally too.** The daemon sweeps the live board
-> every five minutes (`SEORAK_INTERVENTION_SWEEP_MS`), records what crossed,
+> **The intervention engine runs locally too.** The daemon sweeps the sessions
+> of the last 30 minutes every five minutes (`SEORAK_INTERVENTION_SWEEP_MS`), records what crossed,
 > serves it at `/interventions`, and posts a desktop notification. Recording
 > happens first, so a notifier that is missing or refused permission costs you
 > the banner and never the history. Delivery is macOS-only today, and the banner
@@ -154,7 +157,7 @@ Open **`/dashboard`**. The root path redirects there.
 <details><summary>Manual fallback (no <code>seorak</code> CLI)</summary>
 
 ```bash
-node packages/collector/scripts/install-hooks.mjs   # merges the six hooks into ~/.claude/settings.json (idempotent, backs up)
+node packages/collector/scripts/install-hooks.mjs   # merges the eight hooks into ~/.claude/settings.json (idempotent, backs up)
 npm run dev --workspace seorak
 ```
 </details>
@@ -316,8 +319,15 @@ document.
 | `SEORAK_LAUNCHER` | collector hooks | unset | a short label (letter or digit, then up to 63 of `a-z 0-9 . _ -`, lowercased) set in the environment of an agent a program launches on your behalf; the session is captured as usual and the label is kept beside it, reported as `launcher` by the Integration API. Never sent to a worker |
 | `SEORAK_CODEX` | collector daemon | on | set `0` to disable the Codex session tailer |
 | `SEORAK_CODEX_DIR` | collector daemon | `~/.codex/sessions` | Codex rollout-log root the tailer watches |
+| `SEORAK_CODEX_EXTRA_DIRS` | collector daemon | unset | more Codex sessions roots to tail beside `SEORAK_CODEX_DIR`, never instead of it: colon-separated absolute paths, where a path segment that is exactly `*` matches every directory at that level (a directory of Codex homes). Set it in the environment of `seorak setup`, which bakes it into the LaunchAgent and keeps it on later setups; set it empty there to remove it. See the collector README's Codex capture section |
 | `SEORAK_CODEX_POLL_MS` | collector daemon | `30000` | how often the Codex tailer polls |
 | `SEORAK_CODEX_MAX_ROWS_PER_TICK` | collector daemon | `500` | ceiling on rows the tailer ingests per poll |
+| `SEORAK_ANTIGRAVITY` | collector daemon | on | set `0` to disable the Google Antigravity transcript/SQLite tailer |
+| `SEORAK_OPENCODE` | collector daemon | on | set `0` to disable the OpenCode SQLite tailer |
+| `SEORAK_MACHINE` | collector daemon | on | set `0` to disable the whole-machine load and process-tree observer (15s poll, floor 5s) |
+| `SEORAK_RESOURCES` | collector daemon | off | set `1` to enable the local resource ledger scanner (`~/.seorak/resources.sqlite`, 10m poll, floor 2m) powering `footprint`, `resources`, `leaks`, and local resource readiness on `preflight`/`verify_run` |
+| `SEORAK_ACTIONS` | collector + action runner | on | set `0` to refuse `POST /actions` (`503 actions_disabled`) and all `seorak reclaim` queueing/runner actions |
+| `SEORAK_CLAUDE_MCP_CONFIG` / `SEORAK_CODEX_CONFIG` / `SEORAK_CURSOR_MCP_CONFIG` / `SEORAK_GEMINI_SETTINGS` / `SEORAK_ANTIGRAVITY_MCP_CONFIG` | `seorak mcp` | per-agent defaults | override the target config path written by `seorak mcp setup` / `status` / `remove` |
 | `SEORAK_MOMENTUM` | collector | on | set `0` to disable all git capture |
 | `SEORAK_MOMENTUM_WINDOW_DAYS` | collector | `7` | trailing window for momentum counts |
 | `SEORAK_MOMENTUM_IGNORE` | collector | unset | globs excluded from git capture |
@@ -328,7 +338,7 @@ document.
 | `SEORAK_LOCAL_PLANE` | collector daemon | on | set `0` to stop serving the loopback data plane |
 | `SEORAK_LOCAL_PLANE_PORT` | collector daemon | `4317` | loopback data-plane port |
 | `SEORAK_WEB_DIST` | collector daemon | unset | absolute path to a dashboard bundle, overriding both resolution candidates |
-| `SEORAK_INTERVENTION_SWEEP_MS` | collector daemon | `300000` | how often the local watch engine evaluates the live board |
+| `SEORAK_INTERVENTION_SWEEP_MS` | collector daemon | `300000` | how often the local watch engine evaluates the sessions of the last 30 minutes |
 | `SEORAK_SELF_HOSTED_ORIGIN` | collector daemon | unset | exact `https:` origin of the routable binding; its port is the listen port |
 | `SEORAK_SELF_HOSTED_BIND` | collector daemon | unset | interface address the routable binding listens on |
 | `SEORAK_SELF_HOSTED_TLS_CERT` | collector daemon | unset | absolute path to the PEM certificate chain |

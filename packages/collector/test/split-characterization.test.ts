@@ -11,6 +11,9 @@
  * (~15s). That is the price of pinning 1,232 + 767 lines of split behavior on real
  * measurements rather than on mocks, and it is the reason the pin can be trusted.
  *
+ * The line of `EMIT_ALLOWLIST` also moves with a new field of an event, by that name alone.
+ * The last one is `alsoPassedKinds` of `tool.call`.
+ *
  * If this fails, the split (or a later edit to either layer) changed observable
  * behavior. The diff names the exact scenario.
  */
@@ -33,9 +36,9 @@ const PIN = readFileSync(
 );
 
 describe("git.ts + emit.ts split characterization", () => {
-  it("reproduces the pre-split recording byte for byte", () => {
+  it("reproduces the pre-split recording byte for byte", async () => {
     const fixtures = buildFixtures(join(root, "fixtures"));
-    const actual = canonicalize(characterize(fixtures, join(root, "sandbox")));
+    const actual = canonicalize(await characterize(fixtures, join(root, "sandbox")));
 
     // Compare line by line first: on a failure that names the scenario, which is the
     // whole point of a characterization snapshot. A whole-string compare would print
@@ -67,12 +70,12 @@ describe("git.ts + emit.ts split characterization", () => {
     // have to be re-recorded, and the test below deliberately pins coverage
     // floors so it cannot be quietly shrunk either.
     //
-    // Note that this timeout cannot INTERRUPT anything: characterize() is fully
-    // synchronous, so it blocks the event loop and vitest's timer only fires
-    // after it returns. That is why the 60s this replaces reported failures at
-    // 89s and 131s rather than at 60s. The timeout's only real job here is to
-    // bound a true hang, so a generous value costs nothing and a tight one buys
-    // nothing but red.
+    // Note that this timeout cannot INTERRUPT anything: characterize() is
+    // synchronous but for its line-survival scenarios, so outside those it blocks
+    // the event loop and vitest's timer cannot fire. That is why the 60s this
+    // replaces reported failures at 89s and 131s rather than at 60s. The
+    // timeout's only real job here is to bound a true hang, so a generous value
+    // costs nothing and a tight one buys nothing but red.
   }, 600_000);
 
   it("pins a snapshot that actually covers both layers", () => {

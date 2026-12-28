@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { currentDataPlane, entersWithoutSignIn } from '../lib/dataPlane.js';
 import { isDemoActive } from '../lib/demoMode.js';
 
 /**
@@ -29,6 +30,8 @@ export type SettingsSectionState<T> =
 export interface SettingsSectionConfig<T> {
   /** The family's GET. Must honour the abort signal. */
   load: (options: { signal: AbortSignal }) => Promise<T>;
+  /** Already-fetched data from a parent mount (avoids duplicate GETs on tab switch). */
+  initialData?: T | null;
   /** In-memory defaults demo mode edits locally instead of round-tripping. */
   demoData: T;
   /** Shown when the worker cannot be reached on the initial load. */
@@ -60,7 +63,16 @@ export interface SettingsSectionChange<T> {
   demoNote?: string | null;
 }
 
-const WRITE_FAILED_NOTE = 'Save failed, worker unreachable. Try again.';
+/**
+ * What the panel says when a write did not land. The daemon on the reader's own
+ * machine refuses a save with a sentence for them, such as that the settings file
+ * is damaged. A worker's 503 names a part of the worker and is not for them.
+ */
+function writeFailedNote({ status, reason }: { status?: number; reason?: string | null }): string {
+  return status === 503 && reason != null && entersWithoutSignIn(currentDataPlane())
+    ? `Save failed: ${reason}.`
+    : 'Save failed, worker unreachable. Try again.';
+}
 
 export interface SettingsSection<T> {
   state: SettingsSectionState<T>;
@@ -68,7 +80,11 @@ export interface SettingsSection<T> {
 }
 
 export function useSettingsSection<T>(config: SettingsSectionConfig<T>): SettingsSection<T> {
-  const [state, setState] = useState<SettingsSectionState<T>>({ kind: 'loading' });
+  const [state, setState] = useState<SettingsSectionState<T>>(() =>
+    config.initialData != null
+      ? { kind: 'ready', data: config.initialData, readOnly: false, note: null }
+      : { kind: 'loading' },
+  );
 
   // The committed state, readable synchronously. `applyChange` resumes after an
   // await and needs the current value to guard on and to roll back against;
@@ -95,7 +111,11 @@ export function useSettingsSection<T>(config: SettingsSectionConfig<T>): Setting
   );
 
   useEffect(() => {
-    const { load, demoData, unavailableReason, logLabel } = configRef.current;
+    const { load, initialData, demoData, unavailableReason, logLabel } = configRef.current;
+    if (initialData != null) {
+      commitReady(initialData, false, null);
+      return;
+    }
     if (isDemoActive()) {
       commitReady(demoData, false, null);
       return;
@@ -134,11 +154,12 @@ export function useSettingsSection<T>(config: SettingsSectionConfig<T>): Setting
         commitReady(confirmed, false, savedNote);
       } catch (error) {
         if (stateRef.current.kind !== 'ready') return;
-        const status = (error as { status?: number }).status;
+        const failure = error as { status?: number; reason?: string | null };
+        const isReadOnly = failure.status === 401;
         commitReady(
           rollback(stateRef.current.data),
-          status === 401,
-          status === 401 ? configRef.current.readOnlyNote : WRITE_FAILED_NOTE,
+          isReadOnly,
+          isReadOnly ? configRef.current.readOnlyNote : writeFailedNote(failure),
         );
       }
     },

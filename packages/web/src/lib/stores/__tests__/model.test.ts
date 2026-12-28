@@ -122,6 +122,7 @@ describe('fetchModel — client cache discipline', () => {
       snapshot: null,
       status: 'error',
       error: 'Invalid API response (developer-model)',
+      isUpdating: false,
     });
   });
 
@@ -152,6 +153,7 @@ describe('fetchModel — client cache discipline', () => {
       snapshot: prior,
       status: 'stale',
       error: null,
+      isUpdating: false,
     });
 
     mockFetch.mockRejectedValueOnce(new Error('network down'));

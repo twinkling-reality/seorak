@@ -5,6 +5,7 @@ import type {
 } from '@seorak/types';
 import { DetailSection } from '../../components/DetailView/index.js';
 import { fetchPushDeliveryHealth } from '../../lib/api.js';
+import { currentPlaneServes } from '../../lib/dataPlane.js';
 import { isDemoActive } from '../../lib/demoMode.js';
 import { formatRelativeTime } from '../../lib/relativeTime.js';
 import {
@@ -44,12 +45,13 @@ export function deliveryEnvironmentSummary(
 }
 
 export default function DeliveryHealthSection() {
+  const unavailableByPlane = isDemoActive() || !currentPlaneServes('deliveryHealth');
   const [state, setState] = useState<State>(() =>
-    isDemoActive() ? { kind: 'unavailable' } : { kind: 'loading' },
+    unavailableByPlane ? { kind: 'unavailable' } : { kind: 'loading' },
   );
 
   useEffect(() => {
-    if (isDemoActive()) return;
+    if (unavailableByPlane) return;
     const controller = new AbortController();
     void fetchPushDeliveryHealth({ signal: controller.signal })
       .then((body) => {
@@ -70,7 +72,7 @@ export default function DeliveryHealthSection() {
   }, []);
 
   return (
-    <DetailSection label="Push delivery">
+    <DetailSection label="Push Delivery">
       {state.kind === 'loading' ? (
         <span className={styles.notifyEmpty}>Loading delivery history…</span>
       ) : state.kind === 'unavailable' ? (

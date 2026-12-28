@@ -43,4 +43,6 @@ export type { AgentsHistorySeries } from './verdict/history.js';
 export { majorityModelByAgent } from './verdict/models.js';
 export { agentTraceShare, buildAgentsOutcomes, shownSurvivalRate } from './verdict/outcomes.js';
 export type { AgentsOutcomes } from './verdict/outcomes.js';
+export { buildAgentsVerificationYield, buildRescueParagraph } from './verdict/rescues.js';
+export type { AgentsVerificationYield, RescueHandoffSummary } from './verdict/rescues.js';
 export { buildAgentsNarrative } from './verdict/narrative.js';

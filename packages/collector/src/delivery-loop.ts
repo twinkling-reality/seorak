@@ -24,6 +24,7 @@ export class EventDeliveryLoop {
   #running = false;
   #queued = false;
   #permanentBlocked = false;
+  #stopped = false;
   #idle: Promise<void> | undefined;
 
   constructor(options: EventDeliveryLoopOptions) {
@@ -41,6 +42,7 @@ export class EventDeliveryLoop {
   }
 
   #trigger(slowRecoveryProbe: boolean): Promise<void> {
+    if (this.#stopped) return this.#idle ?? Promise.resolve();
     // A permanent rejection is an open circuit. New file events remain durable
     // in the log but cannot bypass the slow probe and turn an active session
     // into a 4xx request loop.
@@ -85,7 +87,11 @@ export class EventDeliveryLoop {
     }
   }
 
-  stop(): void {
+  /** No drain begins after this, and it is over when the one that is at work is. */
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    this.#queued = false;
     this.#retry.stop();
+    await this.#idle;
   }
 }

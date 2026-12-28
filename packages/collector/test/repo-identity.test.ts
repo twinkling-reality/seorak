@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -35,6 +36,7 @@ import {
   resolveIdentityPure,
   saveRepoIdentityLedger,
 } from "../src/repo-identity.ts";
+import { restoreGit, standInForGit } from "./support/temp-repos.ts";
 
 const SALT = "test-salt-0123456789abcdef";
 /** Injected clock: `resolveIdentityPure` must never read one itself. */
@@ -169,6 +171,15 @@ describe("resolveIdentityPure", () => {
     );
     expect(again.repoId).toBe(first.repoId);
     expect(again.changed).toBe(false);
+  });
+
+  it("a project used in several folders is no change: the label follows the folder, nothing is written", () => {
+    const at = (toplevel: string) => disc({ toplevel, origin: "github.com/me/p", rootKey: "root-p" });
+    let ledger = resolveIdentityPure(at("/dev/p"), "/dev/p", SALT, emptyRepoIdentityLedger(), NOW).ledger;
+    ledger = resolveIdentityPure(at("/dev/p-agent"), "/dev/p-agent", SALT, ledger, NOW).ledger;
+    const back = resolveIdentityPure(at("/dev/p"), "/dev/p", SALT, ledger, NOW);
+    expect(back.changed).toBe(false);
+    expect(back.repoLabel).toBe("p");
   });
 
   it("non-git cwd mints from the cwd and is sticky on repeat", () => {
@@ -518,6 +529,39 @@ describe("repoIdentity end to end (git.ts call site)", () => {
     expect(
       (JSON.parse(readFileSync(path, "utf8")) as { entries: unknown[] }).entries,
     ).toHaveLength(1);
+  });
+
+  it("takes no root from a shallow clone when git does not say that it is one", () => {
+    execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "second"], { cwd: repo });
+    const clones = mkdtempSync(join(tmpdir(), "seorak-repoid-clones-"));
+    try {
+      execFileSync("git", ["clone", "-q", "--depth", "1", `file://${repo}`, "clone"], { cwd: clones });
+      const clone = join(clones, "clone");
+      standInForGit(clones, `case "$*" in *--is-shallow-repository*) kill -9 $$;; esac\nreal_git "$@"`);
+      const shallow = repoIdentity(clone);
+      restoreGit();
+      expect(loadRepoIdentityLedger().ledger.entries).toMatchObject([{ toplevels: [realpathSync(clone)] }]);
+      expect(loadRepoIdentityLedger().ledger.entries[0]!.rootKey).toBeUndefined();
+      execFileSync("git", ["fetch", "-q", "--unshallow"], { cwd: clone });
+      expect(repoIdentity(clone)).toEqual(shallow);
+      expect(loadRepoIdentityLedger().ledger.entries).toMatchObject([{ rootKey: expect.any(String) }]);
+    } finally {
+      restoreGit();
+      rmSync(clones, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the root of a repository from a git that does not know the question", () => {
+    const folder = mkdtempSync(join(tmpdir(), "seorak-repoid-old-git-"));
+    try {
+      // Before 2.15 git says such an option again.
+      standInForGit(folder, `case "$*" in *--is-shallow-repository*) real_git rev-parse --show-toplevel; echo --is-shallow-repository; exit;; esac\nreal_git "$@"`);
+      repoIdentity(repo);
+      expect(loadRepoIdentityLedger().ledger.entries).toMatchObject([{ rootKey: expect.any(String) }]);
+    } finally {
+      restoreGit();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 

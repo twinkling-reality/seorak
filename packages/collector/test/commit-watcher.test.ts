@@ -127,6 +127,28 @@ describe("commitsSince — every commit, newest included, oldest first", () => {
     expect(commits.flatMap((c) => c.files.map((f) => f.path))).toEqual(["src.ts"]);
   });
 
+  it.each(['a"quote.ts', "back\\slash.ts", "tab\there.ts", "new\nline.ts", "gr\u00f6\u00dfe.ts", "@@@1.ts"])(
+    "names a file as it is on the disk: %j",
+    (file) => {
+      commit(file, 3, "odd");
+      expect(commitsSince(repo, null, "HEAD", [], 30)![0]!.files).toEqual([
+        { path: file, added: 3 },
+      ]);
+      expect(Object.keys(seedLastCommitAt(repo, 30, 0, [])!)).toEqual([file]);
+    },
+  );
+
+  it.each([
+    ["old {a => b}.txt", 'new "b".txt'],
+    ['old "b".txt', "new.txt"],
+    ['a" => "b.txt', 'c\\" => "d.txt'],
+  ])("a renamed file's new lines are at its new name: %j => %j", (from, to) => {
+    commit(from, 20, "seed");
+    g(["mv", from, to]);
+    commit(to, 2, "rename and add");
+    expect(commitsSince(repo, null, "HEAD", [], 30)![1]!.files).toEqual([{ path: to, added: 2 }]);
+  });
+
   it("honest-empty: a repo with nothing new since the cursor yields []", () => {
     const head = commit("a.txt", 1, "only");
     expect(commitsSince(repo, head, "HEAD", [], 30)).toEqual([]);

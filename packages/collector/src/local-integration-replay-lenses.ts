@@ -3,7 +3,9 @@ import type {
   PrivateReplayLensName,
   PrivateReplayLensResult,
   ReplaySession,
+  WithUsageCounting,
 } from "@seorak/types";
+import { isCheckWithoutResult } from "./integrity/receipt.ts";
 
 function metric(
   key: string,
@@ -16,15 +18,20 @@ function metric(
 
 /** Content-free reducers matching the hosted private integration surface. */
 export function buildLocalIntegrationReplayLens(
-  replay: ReplaySession,
+  replay: WithUsageCounting<ReplaySession>,
   sessionRef: ExternalSessionRef,
   lens: PrivateReplayLensName,
-): PrivateReplayLensResult {
+): WithUsageCounting<PrivateReplayLensResult> {
   const target = { kind: "session" as const, sessionRef };
+  // On the lenses that show usage. The others hold no figure it would explain.
+  const usageCountedSince =
+    replay.usageCountedSince === undefined
+      ? {}
+      : { usageCountedSince: replay.usageCountedSince };
   if (lens === "tool-mix") {
     const counts = new Map<
       string,
-      { calls: number; errors: number; errorComplete: boolean; cost: number; costComplete: boolean }
+      { calls: number; errors: number; errorSeen: boolean; errorComplete: boolean; cost: number; costComplete: boolean }
     >();
     for (const moment of replay.moments) {
       if (moment.kind !== "tool.call") continue;
@@ -32,13 +39,17 @@ export function buildLocalIntegrationReplayLens(
       const current = counts.get(label) ?? {
         calls: 0,
         errors: 0,
+        errorSeen: false,
         errorComplete: true,
         cost: 0,
         costComplete: true,
       };
       current.calls += 1;
-      current.errors += moment.errored === true ? 1 : 0;
-      current.errorComplete &&= typeof moment.errored === "boolean";
+      if (!isCheckWithoutResult(moment)) {
+        current.errors += moment.errored === true ? 1 : 0;
+        current.errorSeen = true;
+        current.errorComplete &&= typeof moment.errored === "boolean";
+      }
       current.cost += moment.costUsd ?? 0;
       current.costComplete &&= moment.costMeasured === true;
       counts.set(label, current);
@@ -49,7 +60,7 @@ export function buildLocalIntegrationReplayLens(
         label,
         metrics: [
           metric("calls", "Tool calls", value.calls, "count"),
-          metric("errors", "Errored calls", value.errorComplete ? value.errors : null, "count"),
+          metric("errors", "Errored calls", value.errorSeen && value.errorComplete ? value.errors : null, "count"),
           metric("costUsd", "Measured cost", value.costComplete ? value.cost : null, "usd"),
         ],
         share: replay.totals.toolCallCount > 0 ? value.calls / replay.totals.toolCallCount : 0,
@@ -64,6 +75,7 @@ export function buildLocalIntegrationReplayLens(
       loadedSessionCount: 1,
       momentCount: replay.moments.length,
       nextCursor: null,
+      ...usageCountedSince,
     };
   }
 
@@ -171,5 +183,6 @@ export function buildLocalIntegrationReplayLens(
     loadedSessionCount: 1,
     momentCount: replay.moments.length,
     nextCursor: null,
+    ...usageCountedSince,
   };
 }

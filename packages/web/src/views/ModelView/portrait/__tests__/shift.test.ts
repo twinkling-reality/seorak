@@ -95,7 +95,7 @@ describe('rhythm shift', () => {
 
   it('names what you were, next to what you are', () => {
     expect(textOf(rhythmShiftProducer, shifted)).toBe(
-      'The month before, you were a morning developer. ',
+      'The month before, your sessions ran in a morning window. ',
     );
   });
 
@@ -114,7 +114,7 @@ describe('rhythm shift', () => {
     // between two dayparts that only differ because one was localized.
     const text = textOf(rhythmShiftProducer, shifted, PACIFIC);
     expect(text).not.toBe('');
-    expect(text).not.toContain('morning developer. ');
+    expect(text).not.toContain('morning window. ');
   });
 
   it('refuses a move the two windows are too close to support', () => {
@@ -188,7 +188,7 @@ describe('only one change is ever spoken', () => {
         lineSurvival: SURVIVAL,
       },
     };
-    expect(textOf(rhythmShiftProducer, everything)).toContain('morning developer');
+    expect(textOf(rhythmShiftProducer, everything)).toContain('morning window');
     expect(textOf(focusShiftProducer, everything)).toBe('');
     expect(textOf(craftShiftProducer, everything)).toBe('');
   });

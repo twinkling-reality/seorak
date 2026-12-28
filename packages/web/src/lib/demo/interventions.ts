@@ -4,6 +4,8 @@
 //   stuck  → stuck_loop
 //   idle   → went_cold (when silence clears the default threshold)
 //   pricey → cost_spike
+//   heavy command started into a full machine → full_machine, at most once per
+//     project and command per 24 hours, and only with a measured load
 // Catalog copy (signalLabel, interruptionLevel, body) comes from SIGNAL_CATALOG /
 // buildSignalBody so demo never hand-writes push sentences that could drift.
 // The LIVE path NEVER uses this — it reads the real /interventions response.
@@ -22,7 +24,8 @@ function silentMinutes(lastEventAt: string, nowMs: number): number {
 
 export function buildDemoInterventions(overview: OverviewSnapshot): Intervention[] {
   const live = overview.live;
-  if (live.length === 0) return [];
+  const machineFires = fullMachineFires(overview);
+  if (live.length === 0 && machineFires.length === 0) return [];
 
   const nowMs = Date.now();
   const out: Intervention[] = [];
@@ -99,5 +102,52 @@ export function buildDemoInterventions(overview: OverviewSnapshot): Intervention
     });
   }
 
+  out.push(...machineFires);
+
   return out;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/** At most one fire per project and command per rolling 24 hours, from commands
+ *  whose load at start was measured. A command with no sampled load never
+ *  borrows a made-up one. */
+function fullMachineFires(overview: OverviewSnapshot): Intervention[] {
+  const meta = SIGNAL_CATALOG.full_machine;
+  const lastFiredByKey = new Map<string, number>();
+  const out: Intervention[] = [];
+  const starts = [...(overview.machine?.heavyCommands ?? [])]
+    .filter(
+      (c) =>
+        c.startedIntoFullMachine &&
+        c.load1mAtStart !== null &&
+        c.peakCores >= DEFAULT_THRESHOLDS.heavyCommandMinCores,
+    )
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  for (const cmd of starts) {
+    const atMs = Date.parse(cmd.startedAt);
+    if (!Number.isFinite(atMs)) continue;
+    const dedupeKey = `${cmd.repoId ?? ''}:${cmd.command}`;
+    const prevMs = lastFiredByKey.get(dedupeKey);
+    if (prevMs !== undefined && atMs - prevMs < DAY_MS) continue;
+    lastFiredByKey.set(dedupeKey, atMs);
+    out.push({
+      kind: 'full_machine',
+      sessionId: cmd.sessionId ?? '',
+      project: cmd.project ?? 'This machine',
+      repoId: cmd.repoId ?? '',
+      triggeredAt: cmd.startedAt,
+      signalLabel: meta.label,
+      body: buildSignalBody({
+        signalId: 'full_machine',
+        command: cmd.command,
+        commandCores: Math.round(cmd.peakCores * 10) / 10,
+        load1m: Math.round(cmd.load1mAtStart! * 10) / 10,
+        cpuCores: cmd.cpuCores,
+      }),
+      deepLink: cmd.sessionId ? `seorak://session/${cmd.sessionId}` : 'seorak://home',
+      interruptionLevel: meta.interruptionLevel,
+    });
+  }
+  return out.reverse();
 }

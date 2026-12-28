@@ -104,8 +104,8 @@ describe("dashboardDeepLink — points at /dashboard, carries #token (AUTH-OWNER
   it("targets /dashboard on a deployed worker (not marketing root)", () => {
     expect(dashboardDeepLink("https://cell.example")).toBe("https://cell.example/dashboard");
   });
-  it("uses the vite dev server for a local worker", () => {
-    expect(dashboardDeepLink("http://localhost:8787")).toBe("http://localhost:5173/dashboard");
+  it("uses the loopback collector dashboard for local URLs", () => {
+    expect(dashboardDeepLink("http://localhost:8787")).toBe("http://127.0.0.1:4317/dashboard");
   });
   it("appends an encoded #token for one-click sign-in when a key is set", () => {
     expect(dashboardDeepLink("https://cell.example", "a b")).toBe(

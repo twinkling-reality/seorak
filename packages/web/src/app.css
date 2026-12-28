@@ -1,21 +1,14 @@
-/* ═══════════════════════════════════════════
+/* ===========================================
    Seorak dashboard: global styles
-   Clean, minimal, Apple-inspired.
-   ═══════════════════════════════════════════ */
+   Unified spec: packages/web/DESIGN_LANGUAGE.md
+   =========================================== */
 
 @import './styles/tokens.css';
 @import './motion/tokens.css';
 
-/* Figtree (OFL-1.1, self-hosted): product sans + display across marketing and
+/* Figtree (OFL-1.1, self-hosted): product sans and display across marketing and
    dashboard. Weights shipped: 300 Light, 400 Regular, 500 Medium, 600 SemiBold.
-   Files in public/fonts/, byte-identical to the pinned `@fontsource/figtree`
-   cuts so the package build can prove what it redistributes. IBM Plex Mono
-   400/500 is bundled from its OFL-licensed Fontsource package for commands,
-   values, and chrome labels.
-
-   These files are served, not just built: the control plane's `[assets]` root is
-   this package's `public/`, so its own stylesheet names these same four URLs and
-   moves with them. */
+   IBM Plex Mono 400/500 is bundled from @fontsource/ibm-plex-mono. */
 @font-face {
   font-family: 'Figtree';
   font-style: normal;
@@ -52,147 +45,181 @@
   --display: 'Figtree', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
   --mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace;
 
-  --text-3xs: 0.5625rem;
-  --text-2xs: 0.625rem;
-  --text-xs: 0.6875rem;
-  --text-sm: 0.75rem;
-  --text-base: 0.8125rem;
-  --text-md: 0.875rem;
-  --text-lg: 1rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.5rem;
+  --text-3xs: 0.6875rem;
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
 
+  /* Figtree 300 display hierarchy with face-tuned leading and optical tracking */
   --display-hero: 3.6rem;
-  --display-page: 2.8rem;
-  --display-section: 2.2rem;
+  --display-page: clamp(2.125rem, 3.2vw, 2.8rem);
+  --display-section: clamp(1.5rem, 2vw, 1.875rem);
   --display-inline: 2.4rem;
-  /* Tight (sub-1) leading for display type is intentional. The ratio is against
-   * FONT-SIZE, and Figtree matches the previous face's cap height (700) and
-   * x-height (500) exactly, so the same 0.96 puts successive display baselines
-   * in the same place. Re-verified rather than assumed; it is the one tuned
-   * value the substitution left alone on purpose. */
+  --kpi-figure: clamp(1.85rem, 2.35vw, 2.4rem);
   --display-line: 0.96;
-  /* Sub-1 leading clips a single-line numeric VALUE inside overflow:hidden (the
-   * horizontal-ellipsis guard), so numeric value classes take this
-   * glyph-containing leading instead and headings keep --display-line.
-   *
-   * RE-DERIVED FOR FIGTREE, NOT CARRIED OVER. The previous face's number was
-   * 1.15. Measured by rasterising each value string into a line box of the
-   * candidate height and bisecting for the smallest box no lit pixel escapes:
-   * Figtree needs 0.9809 at --display-hero (worst string "1,284,000") and 0.9970
-   * at the small stat size (worst "1,632"). 1.02 is the larger bound plus
-   * headroom. Two cheaper instruments disagreed and both were wrong —
-   * scrollHeight counts descender space digits never use, and canvas ink metrics
-   * under-report the currency glyph — so this is measured off pixels.
-   *
-   * The old 1.15 was under-tuned for its OWN face: TT Commons Pro needed 1.2413
-   * once a value could contain a parenthesis. */
   --display-line-value: 1.02;
-  /* Figtree's display tracking, derived from the previous face's -0.075em by the
-   * ratio of the two faces' mean lowercase advance (507.04 / 476.35 = 1.0644),
-   * so the optical tightness is held constant rather than the number. */
   --display-spacing: -0.08em;
 
   --opacity-primary: 0.92;
   --opacity-secondary: 0.45;
   --opacity-tertiary: 0.28;
 
-  --ink: #121317;
-  --muted: rgba(18, 19, 23, 0.58);
-  /* Secondary text still has to be text: this opacity clears WCAG AA for
-   * normal-sized copy against --page-bg. Keep decorative low-contrast marks on
-   * --faint/--ghost instead. */
-  --soft: rgba(18, 19, 23, 0.58);
-  --faint: rgba(18, 19, 23, 0.1);
-  --ghost: rgba(18, 19, 23, 0.035);
-  --hairline: rgba(18, 19, 23, 0.08);
-  /* Table header rule + row separators (DetailTable / EntityTable /
-   * FocusedDetailView). Same weight as the control hairline so every line in the
-   * product reads as one family. Was previously referenced but never defined, so
-   * every table silently rendered with no dividers. */
-  --divider: rgba(18, 19, 23, 0.08);
-  --page-bg: #ffffff;
+  /* Bright cool alabaster-mist light field + pure crisp porcelain elevated surfaces */
+  --page-bg: #f1f4f8;
+  --ink: #10141c;
+  --muted: #465063;
+  --soft: #5b667a;
+  --faint: rgba(16, 20, 28, 0.11);
+  --ghost: rgba(16, 20, 28, 0.048);
+  --hairline: rgba(16, 20, 28, 0.09);
+  --divider: rgba(16, 20, 28, 0.09);
 
-  /* Accent sourced from the logo's middle slab (lavender). Ties the
-   * brand mark to the UI accent so the UI reads as one object
-   * instead of a blue product stamped with a pastel logo. Lavender
-   * carries the horizontal/primary axis (stat tabs, top nav). */
-  --accent: #a896d4;
-  --accent-bg: rgba(168, 150, 212, 0.12);
+  /* Tactile layered surfaces that lift crisply off #f1f4f8 canvas */
+  --canvas: var(--page-bg);
+  --surface-1: #ffffff;
+  --surface-2: #e6ebf2;
+  --surface-island: rgba(255, 255, 255, 0.84);
+  --surface-inset: rgba(16, 20, 28, 0.055);
+  --border-subtle: var(--hairline);
+  --border-default: rgba(16, 20, 28, 0.15);
+  --border-strong: rgba(16, 20, 28, 0.26);
 
-  /* Live = real-time data only.
-   *
-   * Aliased to --accent so the brand color stays identical, but the
-   * SEMANTICS split: anything that pulses, streams, or represents an
-   * agent currently active uses --live; anything that's just an active
-   * chrome state (selected tab, pressed button, focused row) uses --ink.
-   *
-   * This rule is the whole point of the design language: lavender means
-   * "something is happening right now," not "this is the active control."
-   * If you find yourself reaching for --accent on a static count, a
-   * selected pill, or a focus ring: it's --ink, not --live. */
-  --live: var(--accent);
-  --live-bg: var(--accent-bg);
+  --ink-primary: var(--ink);
+  --ink-secondary: var(--muted);
+  --ink-tertiary: var(--soft);
+  --ink-disabled: rgba(16, 20, 28, 0.42);
 
-  /* Retrospective chart / strip fills. Ink-based — NOT --accent.
-   * Lavender (--live) is reserved for in-flight surfaces only (live sessions,
-   * streaming state). Widgets that summarize a past window use these tokens. */
+  /* Vivid luminous Noveuis coded spectrum: Sky, Orchid, Mint, Coral, Gold */
+  --lum-sky: #7ad9ff;
+  --lum-sky-core: #c4f1ff;
+  --lum-sky-ink: #071928;
+  --lum-sky-text: #0369a1;
+  --lum-sky-wash: rgba(56, 189, 248, 0.18);
+  --lum-sky-stroke: rgba(14, 148, 212, 0.56);
+
+  --lum-orchid: #c9a2ff;
+  --lum-orchid-core: #eadbff;
+  --lum-orchid-ink: #1e0f36;
+  --lum-orchid-text: #6d28d9;
+  --lum-orchid-wash: rgba(167, 139, 250, 0.18);
+  --lum-orchid-stroke: rgba(124, 58, 237, 0.52);
+
+  --lum-mint: #5ceba0;
+  --lum-mint-core: #c4fce0;
+  --lum-mint-ink: #062112;
+  --lum-mint-text: #057a44;
+  --lum-mint-wash: rgba(16, 185, 129, 0.16);
+  --lum-mint-stroke: rgba(16, 185, 129, 0.54);
+
+  --lum-coral: #ff9c75;
+  --lum-coral-core: #ffd6c4;
+  --lum-coral-ink: #2b1006;
+  --lum-coral-text: #c2410c;
+  --lum-coral-wash: rgba(249, 115, 22, 0.16);
+  --lum-coral-stroke: rgba(234, 88, 12, 0.56);
+
+  --lum-gold: #ffca47;
+  --lum-gold-core: #ffedb3;
+  --lum-gold-ink: #291a03;
+
+  /* Primary brand anchor: luminous Glacial Sky optical glass with midnight ink */
+  --brand: var(--lum-sky);
+  --brand-hover: #a6e9ff;
+  --brand-ink: var(--lum-sky-ink);
+  --brand-edge: var(--lum-orchid);
+  --brand-text: var(--lum-sky-text);
+  --brand-wash: var(--lum-sky-wash);
+  --brand-wash-strong: rgba(102, 212, 252, 0.28);
+  --brand-border: rgba(24, 154, 212, 0.42);
+
+  --btn-primary-bg: var(--brand);
+  --btn-primary-fg: var(--brand-ink);
+
+  /* Interactive accent and live state aligned to luminous spectrum */
+  --accent: var(--lum-sky-text);
+  --accent-bg: var(--lum-sky-wash);
+  --live: var(--lum-mint-text);
+  --live-bg: var(--lum-mint-wash);
+
+  /* Retrospective chart fills stay ink-based */
   --viz-fill: var(--ink);
   --viz-ramp-base: var(--page-bg);
   --viz-floor: color-mix(in srgb, var(--viz-fill) 5%, transparent);
 
-  /* Focus ring color. Defaults to --ink so keyboard focus reads as a
-   * neutral chrome state, NOT as live data. Components can override
-   * locally when an entity color (work-type, tool color) is contextually
-   * meaningful, but the default is ink. */
-  --focus-ring: var(--ink);
+  /* Crisp keyboard focus ring */
+  --focus-ring: var(--lum-sky-text);
 
-  /* Alt accent: logo's top slab (dusty pink). Carries the vertical/
-   * secondary axis (the sidebar question list). Splitting the axes
-   * onto two logo colors makes the two navigations visually distinct
-   * at a glance, mirrors how the logo stacks three different pastels,
-   * and avoids the "every pill is the same lavender" sameness. Pink
-   * is distinguishable from --warn (#ff9b3f amber-orange) and --danger
-   * (#ff6b57 red-orange) because it's dusty/rose, not saturated warm. */
-  --accent-alt: #d49aae;
-  --accent-alt-bg: rgba(212, 154, 174, 0.14);
-  --success: #18b46f;
-  --success-bg: rgba(24, 180, 111, 0.08);
-  --warn: #ff9b3f;
-  --warn-bg: rgba(255, 155, 63, 0.08);
-  --danger: #ff6b57;
-  --danger-bg: rgba(255, 107, 87, 0.08);
-  --info: #5d58de;
-  --info-bg: rgba(93, 88, 222, 0.08);
-  --purple: #8a63ff;
-  --purple-bg: rgba(138, 99, 255, 0.08);
+  /* Secondary electric orchid highlight */
+  --accent-alt: var(--lum-orchid-text);
+  --accent-alt-bg: var(--lum-orchid-wash);
 
-  --shimmer-peak: rgba(18, 19, 23, 0.07);
-  /* Near-opaque frost for chart tooltips/chips and the mobile sidebar drawer.
-   * NOT part of the translucent --surface-glass-* chrome family
-   * (styles/tokens.css); this one prioritizes legibility over refraction. */
-  --surface-frost: rgba(255, 255, 255, 0.96);
-  --shadow-xs: 0 2px 8px rgba(18, 19, 23, 0.06);
-  --shadow-lg: 0 20px 60px rgba(18, 19, 23, 0.08);
+  /* Vivid harmonized semantic status tokens (AA+ on mist and porcelain) */
+  --success: #058a4b;
+  --success-bg: rgba(16, 185, 129, 0.16);
+  --warn: #b45309;
+  --warn-bg: rgba(245, 158, 11, 0.18);
+  --danger: #dc2626;
+  --danger-bg: rgba(239, 68, 68, 0.15);
+  --info: var(--lum-sky-text);
+  --info-bg: var(--lum-sky-wash);
+  --purple: var(--lum-orchid-text);
+  --purple-bg: var(--lum-orchid-wash);
 
-  /* Text color on filled accent / colored buttons. Constant across themes
-     because accent/success/danger fills stay saturated enough in dark mode that a
-     page-bg-relative "on-color" would fail contrast. */
-  --on-accent: #ffffff;
+  --status-clean: var(--success);
+  --status-clean-bg: var(--success-bg);
+  --status-caution: var(--warn);
+  --status-caution-bg: var(--warn-bg);
+  --status-blocked: var(--danger);
+  --status-blocked-bg: var(--danger-bg);
 
+  /* Vivid 6-agent hues calibrated for crisp legibility on #f1f4f8 / #ffffff */
+  --agent-claude: #ea580c;
+  --agent-codex: #059669;
+  --agent-antigravity: #0284c7;
+  --agent-cursor: #7c3aed;
+  --agent-gemini: #0891b2;
+  --agent-opencode: #db2777;
+  --agent-unknown: var(--soft);
+
+  /* 45-degree diagonal hatching for unused headroom (Free disk) and idle wait */
+  --hatch-free: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(18, 21, 28, 0.06) 5px,
+    rgba(18, 21, 28, 0.06) 7px
+  );
+
+  --shimmer-peak: rgba(18, 21, 28, 0.11);
+  --surface-frost: rgba(236, 239, 244, 0.82);
+  --shadow-xs: 0 2px 8px rgba(18, 21, 28, 0.05);
+  --shadow-lg: 0 20px 60px rgba(18, 21, 28, 0.08);
+  --overlay-shadow: 0 20px 60px rgba(18, 21, 28, 0.11), 0 2px 8px rgba(18, 21, 28, 0.05);
+  --on-accent: var(--brand-ink);
+
+  /* Squircle radius scale */
   --radius: 12px;
+  --radius-md: 10px;
   --radius-sm: 8px;
   --radius-xs: 6px;
+  --radius-lg: 14px;
   --control-radius: 14px;
   --control-radius-lg: 18px;
 
-  --motion: cubic-bezier(0.25, 0.1, 0.25, 1);
+  /* Calm motion scale (0ms preserved for Cmd+K and high-frequency toggles) */
+  --motion: var(--motion-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  --motion-move: var(--motion-ease-move, cubic-bezier(0.77, 0, 0.175, 1));
+  --motion-instant: 0ms;
   --motion-fast: 140ms;
   --motion-base: 220ms;
   --motion-slow: 320ms;
 
-  /* Expanded hugs label measure (icon + gap + ~124px name + padding).
-     Collapsed rail stays the deep-work default. */
+  /* Floating hairline sidebar rail proportions */
   --sidebar-width-expanded: 188px;
   --sidebar-width-collapsed: 56px;
   --sidebar-width: var(--sidebar-width-expanded);
@@ -203,43 +230,126 @@
 [data-theme='dark'] {
   color-scheme: dark;
 
-  --ink: #f0f0f2;
-  --muted: rgba(240, 240, 242, 0.5);
-  --soft: rgba(240, 240, 242, 0.48);
-  --faint: rgba(240, 240, 242, 0.1);
-  --ghost: rgba(240, 240, 242, 0.035);
-  --hairline: rgba(240, 240, 242, 0.08);
-  --divider: rgba(240, 240, 242, 0.08);
-  --page-bg: #0e0f11;
+  /* Tactical obsidian dark field with crisp ink ramp (WCAG AA/AAA) */
+  --page-bg: #0a0c10;
+  --ink: #f1f4f8;
+  --muted: #9ba5b5;
+  --soft: #838e9f;
+  --faint: rgba(241, 244, 248, 0.11);
+  --ghost: rgba(241, 244, 248, 0.045);
+  --hairline: rgba(241, 244, 248, 0.09);
+  --divider: rgba(241, 244, 248, 0.09);
 
-  /* Dark-mode accents lift slightly brighter for contrast on the dark
-   * page bg. Matches the bump pattern used for --muted and --soft. */
-  --accent: #b9a8e0;
-  --accent-bg: rgba(185, 168, 224, 0.14);
-  --live: var(--accent);
-  --live-bg: var(--accent-bg);
+  --canvas: var(--page-bg);
+  --surface-1: #12161f;
+  --surface-2: #191f2b;
+  --surface-island: rgba(18, 22, 31, 0.84);
+  --surface-inset: rgba(241, 244, 248, 0.072);
+  --border-subtle: var(--hairline);
+  --border-default: rgba(241, 244, 248, 0.15);
+  --border-strong: rgba(241, 244, 248, 0.26);
+
+  --ink-primary: var(--ink);
+  --ink-secondary: var(--muted);
+  --ink-tertiary: var(--soft);
+  --ink-disabled: rgba(241, 244, 248, 0.44);
+
+  --lum-sky: #7edbff;
+  --lum-sky-core: #d2f3ff;
+  --lum-sky-ink: #081420;
+  --lum-sky-text: #8ce0ff;
+  --lum-sky-wash: rgba(126, 219, 255, 0.14);
+  --lum-sky-stroke: rgba(126, 219, 255, 0.62);
+
+  --lum-orchid: #cfb0ff;
+  --lum-orchid-core: #ecdcff;
+  --lum-orchid-ink: #190e2b;
+  --lum-orchid-text: #d8bcff;
+  --lum-orchid-wash: rgba(207, 176, 255, 0.15);
+  --lum-orchid-stroke: rgba(207, 176, 255, 0.6);
+
+  --lum-mint: #7ef0a6;
+  --lum-mint-core: #c8fcdb;
+  --lum-mint-ink: #081e10;
+  --lum-mint-text: #8df5b0;
+  --lum-mint-wash: rgba(126, 240, 166, 0.14);
+  --lum-mint-stroke: rgba(126, 240, 166, 0.6);
+
+  --lum-coral: #ffa680;
+  --lum-coral-core: #ffd6c4;
+  --lum-coral-ink: #240f08;
+  --lum-coral-text: #ffb594;
+  --lum-coral-wash: rgba(255, 166, 128, 0.15);
+  --lum-coral-stroke: rgba(255, 166, 128, 0.62);
+
+  --lum-gold: #ffd466;
+  --lum-gold-core: #ffefba;
+  --lum-gold-ink: #241804;
+
+  --brand: var(--lum-sky);
+  --brand-hover: #9be6ff;
+  --brand-ink: var(--lum-sky-ink);
+  --brand-edge: var(--lum-orchid);
+  --brand-text: var(--lum-sky-text);
+  --brand-wash: var(--lum-sky-wash);
+  --brand-wash-strong: rgba(126, 219, 255, 0.22);
+  --brand-border: rgba(126, 219, 255, 0.38);
+
+  --btn-primary-bg: var(--brand);
+  --btn-primary-fg: var(--brand-ink);
+
+  --accent: var(--lum-sky-text);
+  --accent-bg: var(--lum-sky-wash);
+  --live: var(--lum-mint-text);
+  --live-bg: var(--lum-mint-wash);
+
   --viz-fill: var(--ink);
   --viz-ramp-base: var(--page-bg);
   --viz-floor: color-mix(in srgb, var(--viz-fill) 6%, transparent);
   --viz-series: var(--viz-seq-1);
-  --focus-ring: var(--ink);
-  --accent-alt: #e0b4c4;
-  --accent-alt-bg: rgba(224, 180, 196, 0.16);
-  --success: #34d68a;
-  --success-bg: rgba(52, 214, 138, 0.1);
-  --warn: #ffb366;
-  --warn-bg: rgba(255, 179, 102, 0.1);
-  --danger: #ff8a7a;
-  --danger-bg: rgba(255, 138, 122, 0.1);
-  --info: #7e7af0;
-  --info-bg: rgba(126, 122, 240, 0.1);
-  --purple: #a585ff;
-  --purple-bg: rgba(165, 133, 255, 0.1);
+  --focus-ring: var(--lum-sky);
 
-  --shimmer-peak: rgba(240, 240, 242, 0.07);
-  --surface-frost: rgba(14, 15, 17, 0.96);
-  --shadow-xs: 0 2px 8px rgba(0, 0, 0, 0.25);
-  --shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.35);
+  --accent-alt: var(--lum-orchid-text);
+  --accent-alt-bg: var(--lum-orchid-wash);
+  --success: #4ade80;
+  --success-bg: rgba(74, 222, 128, 0.16);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.16);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.17);
+  --info: var(--lum-sky-text);
+  --info-bg: var(--lum-sky-wash);
+  --purple: var(--lum-orchid-text);
+  --purple-bg: var(--lum-orchid-wash);
+
+  --status-clean: var(--success);
+  --status-clean-bg: var(--success-bg);
+  --status-caution: var(--warn);
+  --status-caution-bg: var(--warn-bg);
+  --status-blocked: var(--danger);
+  --status-blocked-bg: var(--danger-bg);
+
+  --agent-claude: #ff9e74;
+  --agent-codex: #6ee8a8;
+  --agent-antigravity: #7edbff;
+  --agent-cursor: #cfb0ff;
+  --agent-gemini: #64e0f2;
+  --agent-opencode: #f796cb;
+  --agent-unknown: var(--soft);
+
+  --hatch-free: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(241, 244, 248, 0.06) 5px,
+    rgba(241, 244, 248, 0.06) 7px
+  );
+
+  --shimmer-peak: rgba(241, 244, 248, 0.12);
+  --surface-frost: rgba(10, 12, 16, 0.84);
+  --shadow-xs: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.46);
+  --overlay-shadow: 0 20px 60px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.32);
 }
 
 *,
@@ -250,10 +360,6 @@
   padding: 0;
 }
 
-/* Thin scrollbars everywhere nested panels scroll. Matches the widget catalog
- * picker list: 4px ghost thumb, transparent track. Firefox via scrollbar-*;
- * WebKit via pseudo-elements. Components that hide scrollbars (e.g. mobile
- * chip strips) override locally with scrollbar-width: none. */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--ghost) transparent;
@@ -273,19 +379,12 @@
   border-radius: 2px;
 }
 
-/* On client navigation, routeEffects.ts moves focus to the new page's heading
-   (with tabindex="-1") so keyboard and screen-reader users don't silently
-   restart at the top. That heading is non-interactive, so suppress the UA focus
-   ring it would otherwise draw around the headline. Interactive controls are
-   never targeted here and keep their own :focus-visible rings. */
 :is(h1, h2, main, [role='main'])[tabindex='-1']:focus {
   outline: none;
 }
 
 html,
 body {
-  /* Body-level scroll. The sidebar is sticky within .layout; the page
-     header is always at scrollTop=0. Avoid nested scroll on .main. */
   min-height: 100%;
 }
 
@@ -293,12 +392,23 @@ body {
   background: var(--page-bg);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: var(--text-md);
+  font-size: var(--text-base);
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.55;
   letter-spacing: -0.01em;
+  caret-color: var(--brand-text);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: rgba(142, 226, 255, 0.36);
+  color: var(--ink);
+}
+
+[data-theme='dark'] ::selection {
+  background: rgba(126, 219, 255, 0.28);
+  color: var(--ink);
 }
 
 #app,
@@ -306,10 +416,6 @@ body {
   min-height: 100%;
 }
 
-/* Shared portal target for the minimized ChatBar FAB and contextual banners.
- * Rendered statically in index.html so the lookup is synchronous,
- * styled globally here so the children only need to be sized correctly
- * to line up at the same baseline. */
 #bottom-floaters {
   position: fixed;
   bottom: 20px;
@@ -321,7 +427,7 @@ body {
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  max-width: calc(100vw - 48px);
+  max-width: calc(100vw - var(--sidebar-width) - var(--sidebar-margin) - 48px);
 }
 
 #bottom-floaters > * {
@@ -345,9 +451,22 @@ code {
   border-radius: var(--radius-2xs);
 }
 
-/* Kill all gradient blobs */
 .page-gradients {
   display: none;
+}
+
+/* Unified calm range-switch surface attenuation (header controls remain crisp at 1.0) */
+.range-surface {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+  transition: opacity var(--motion-base) var(--motion);
+}
+
+[data-range-updating='true'] {
+  opacity: 0.62;
+  transition: opacity var(--motion-base) var(--motion);
 }
 
 @keyframes fadeSlideIn {
@@ -372,10 +491,6 @@ code {
   }
 }
 
-/* Canonical list-row reveal (Y variant). Used with per-row --row-index
-   delays so rows stagger in. Prefer this global over redefining locally.
-   X-variant (translateX) used in drill / detail views remains local,
-   since it serves a different intent (slide-in vs fade-up). */
 @keyframes rowReveal {
   from {
     opacity: 0;
@@ -411,6 +526,8 @@ code {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

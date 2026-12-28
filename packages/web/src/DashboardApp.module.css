@@ -1,23 +1,33 @@
-/* ── Layout ── */
+/* Shell layout: floating hairline rail + open unboxed field (DESIGN_LANGUAGE.md). */
+
 .layout {
-  /* Min-height (not fixed height) so the layout fills the viewport when
-     content is short but grows with content when it's long. Document-level
-     scroll replaces the nested .main scroller. */
   min-height: 100vh;
   display: grid;
   position: relative;
-  grid-template-columns: calc(var(--sidebar-width-expanded) + var(--sidebar-margin)) 1fr;
+  grid-template-columns: calc(var(--sidebar-width-expanded) + var(--sidebar-margin)) minmax(0, 1fr);
   transition: grid-template-columns var(--motion-slow) var(--motion);
 }
 
 .layoutCollapsed {
-  grid-template-columns: calc(var(--sidebar-width-collapsed) + var(--sidebar-margin)) 1fr;
+  grid-template-columns: calc(var(--sidebar-width-collapsed) + var(--sidebar-margin)) minmax(0, 1fr);
 }
 
-/* ── Main ── */
 .main {
   min-width: 0;
   background: var(--page-bg);
+  transition: padding-right 280ms var(--motion);
+}
+
+@media (min-width: 1280px) {
+  .layoutChatOpen .main {
+    padding-right: 360px;
+  }
+
+  .layoutChatOpen .content,
+  .layoutChatOpen .bannerSlot {
+    padding-left: 36px;
+    padding-right: 36px;
+  }
 }
 
 .content {
@@ -26,10 +36,17 @@
   padding: var(--content-pad-y-top) var(--content-pad-x) var(--content-pad-y-bottom);
 }
 
-/* A view that pins itself to the viewport claims the end-of-read padding back
-   by pulling its own bottom edge into it — see `--content-pad-y-bottom-pinned`
-   and ReplayView's `.page`. The shell stays unaware of which view that is:
-   branching here would cost the DashboardApp chunk bytes it does not have. */
+@media (max-width: 1199px) {
+  .content {
+    padding: 28px 32px 72px;
+  }
+}
+
+@media (max-width: 900px) {
+  .content {
+    padding: 24px 24px 64px;
+  }
+}
 
 .sharedEmpty {
   display: grid;
@@ -38,12 +55,11 @@
   padding: 15px 18px;
   border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--hairline));
   border-radius: var(--radius-md);
-  background:
-    linear-gradient(
-      118deg,
-      color-mix(in srgb, var(--accent) 7%, transparent),
-      color-mix(in srgb, var(--surface-frost) 72%, transparent)
-    );
+  background: linear-gradient(
+    118deg,
+    color-mix(in srgb, var(--accent) 7%, transparent),
+    color-mix(in srgb, var(--surface-frost) 72%, transparent)
+  );
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -61,14 +77,24 @@
   text-transform: uppercase;
 }
 
-/* Banner slot: centers the Banner component at the top of .main */
 .bannerSlot {
   max-width: var(--content-max-width);
   margin: 0 auto;
-  padding: 14px var(--content-pad-x) 0;
+  padding: 16px var(--content-pad-x) 0;
 }
 
-/* ── Sidebar fallback ── */
+@media (max-width: 1199px) {
+  .bannerSlot {
+    padding: 12px 32px 0;
+  }
+}
+
+@media (max-width: 900px) {
+  .bannerSlot {
+    padding: 12px 24px 0;
+  }
+}
+
 .sidebarFallback {
   width: 100%;
   min-width: 0;
@@ -95,15 +121,16 @@
   padding: 4px 8px;
 }
 
-/* Mobile */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .layout,
   .layoutCollapsed {
     grid-template-columns: 1fr;
   }
+
   .content {
     padding: 56px var(--content-pad-x-mobile) 64px;
   }
+
   .bannerSlot {
     padding: 12px var(--content-pad-x-mobile) 0;
   }

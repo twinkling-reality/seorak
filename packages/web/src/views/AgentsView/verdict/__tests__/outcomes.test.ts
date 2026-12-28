@@ -22,7 +22,7 @@ describe('buildAgentsOutcomes — the panel', () => {
       [outcome('claude-code', { linesAuthored: 1000, linesSurviving: 700 })],
       TWO_AGENTS,
     );
-    expect(cellFor(o, 'lines-lasted', 'claude-code').text).toBe('700 of 1,000');
+    expect(cellFor(o, 'lines-lasted', 'claude-code').text).toBe(`700 of ${(1000).toLocaleString()}`);
     expect(cellFor(o, 'survival', 'claude-code').text).toBe('70%');
   });
 

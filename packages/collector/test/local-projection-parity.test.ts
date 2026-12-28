@@ -19,8 +19,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ABANDONED_THRESHOLD_MS,
   OVERVIEW_RANGE_DAYS,
   WIDEST_OVERVIEW_RANGE_DAYS,
+  emptyPerformanceSnapshot,
   type SessionEvent,
 } from "@seorak/types";
 import { appendLocalEvent, localHistoryCounts } from "../src/local-store.ts";
@@ -46,6 +48,9 @@ import {
   carrierOnlyFixture,
   liveFixture,
   localHistoryFixture,
+  landingFixture,
+  performanceFixture,
+  recoveryFixture,
   REPO_A,
   REPO_B,
   REPO_C,
@@ -59,9 +64,19 @@ afterEach(() => {
   }
 });
 
-function seeded(withLive = true): string {
+/** Older than both windows of 7 days, so the period before has something to compare with. */
+const EARLIER: SessionEvent = {
+  ...localHistoryFixture().find((event) => event.kind === "session.start")!,
+  eventId: "earlier-start",
+  sessionId: "earlier-session",
+  agent: "cursor",
+  at: new Date(FIXTURE_NOW - 20 * 86_400_000).toISOString(),
+};
+
+function seeded(withLive = true, earlier: SessionEvent[] = []): string {
   const dir = mkdtempSync(join(tmpdir(), "seorak-projection-"));
   temporary.push(dir);
+  for (const event of earlier) appendLocalEvent(event, dir);
   for (const event of localHistoryFixture()) appendLocalEvent(event, dir);
   if (withLive) for (const event of liveFixture()) appendLocalEvent(event, dir);
   return dir;
@@ -96,6 +111,9 @@ const CONTRACT_FIELDS = [
   "outcomes",
   "activity",
   "tools",
+  "machine",
+  "integrity",
+  "performance",
 ] as const;
 
 describe("the manifest is the promise, and it is executable", () => {
@@ -142,13 +160,9 @@ describe("the manifest is the promise, and it is executable", () => {
   });
 
   it("holds each nested honest-empty field at its documented empty value", () => {
-    expect(LOCAL_OVERVIEW_HONEST_EMPTY_FIELDS).toContain("outcomes.oneShotRate");
-    expect(snapshot.outcomes.oneShotRate).toBeNull();
-    expect(LOCAL_OVERVIEW_HONEST_EMPTY_FIELDS).toContain("tools.agentOutcomes");
-    expect(snapshot.tools.agentOutcomes).toEqual([]);
-    expect(LOCAL_OVERVIEW_HONEST_EMPTY_FIELDS).toContain(
+    expect(LOCAL_OVERVIEW_HONEST_EMPTY_FIELDS).toEqual([
       "usage.portfolio.repos[].baseline",
-    );
+    ]);
     for (const repo of snapshot.usage.portfolio.repos) {
       expect(repo.baseline).toBeNull();
     }
@@ -194,15 +208,15 @@ describe("local session outcome — measured legs and honest nulls", () => {
       linesRemoved: 5,
       generatedLinesExcluded: 900,
     });
-    // session.linesurvival at the 3d rung: 100 of 120 authored lines survive
-    // over 4 landed commits, which clears the >=3-commit floor.
+    // session.linesurvival at the 3d rung: latest-wins picks the regrown union
+    // (140 of 180 authored lines survive over 6 landed commits).
     expect(built!.lineSurvival).toEqual({
       rung: "3d",
       fate: "retained",
-      rate: 100 / 120,
-      linesAuthored: 120,
-      linesSurviving: 100,
-      commitsChecked: 4,
+      rate: 140 / 180,
+      linesAuthored: 180,
+      linesSurviving: 140,
+      commitsChecked: 6,
     });
     // Two tool.call rows carried `errored: true`; the first is the failed edit.
     expect(built!.errorCount).toBe(2);
@@ -232,7 +246,7 @@ describe("local session outcome — measured legs and honest nulls", () => {
 describe("local developer model — the portrait from local rows", () => {
   function portrait(rangeDays = 7, repoId: string | null = null) {
     return buildLocalDeveloperModel({
-      directory: seeded(),
+      directory: seeded(true, [EARLIER]),
       rangeDays,
       repoId,
       nowMs: FIXTURE_NOW,
@@ -287,9 +301,13 @@ describe("local developer model — the portrait from local rows", () => {
       (sum, entry) => sum + (entry.share ?? 0),
       0,
     );
-    expect(model.focus.projectFocus.map((entry) => entry.repoId).sort()).toEqual(
-      [REPO_A, REPO_B].sort(),
+    // The straddling session started before the window and worked in it, so its project is
+    // here with the same count as on its card.
+    const cards = overview(seeded()).usage.projects.filter((row) => row.sessions > 0);
+    expect(model.focus.projectFocus.map((entry) => [entry.repoId, entry.sessions]).sort()).toEqual(
+      cards.map((row) => [row.repoId, row.sessions]).sort(),
     );
+    expect(model.focus.projectFocus).toHaveLength(3);
     expect(total).toBeCloseTo(1);
   });
 
@@ -370,7 +388,7 @@ describe("local developer model — the portrait from local rows", () => {
 });
 
 describe("local overview — what it MEASURES", () => {
-  const dir = seeded();
+  const dir = seeded(true, [EARLIER]);
   const snapshot = overview(dir);
 
   it("answers the window it was asked for and advertises no plan ceiling", () => {
@@ -400,14 +418,12 @@ describe("local overview — what it MEASURES", () => {
   });
 
   it("counts every tool call and reports the error rate from BOTH legs", () => {
-    // The RESIDENT sum: "the sum of `toolCallCount` over resident sessions", so
-    // the straddling session brings BOTH its calls, including the one it made a
-    // week before the window opened, and `live-session` now does the same.
-    // 2 (straddle) + 1 (unpriced) + 4 (claude) + 1 (codex) + 2 (live).
-    expect(snapshot.usage.totals.toolCalls).toBe(10);
-    expect(snapshot.tools.callStats.totalCalls).toBe(10);
-    // `byTool` beside it is an in-window ROW count and stays one — the contract
-    // splits the two deliberately, so they are not the same number.
+    // The calls of the window. The straddling session and `live-session` each made one
+    // more before it opened.
+    // 1 (straddle) + 1 (unpriced) + 4 (claude) + 1 (codex) + 1 (live).
+    expect(snapshot.usage.totals.toolCalls).toBe(8);
+    expect(snapshot.tools.callStats.totalCalls).toBe(8);
+    // `byTool` beside it is their split.
     expect(
       snapshot.tools.byTool.reduce((sum, row) => sum + row.calls, 0),
     ).toBe(8);
@@ -653,17 +669,47 @@ describe("local overview — what it deliberately leaves HONEST-EMPTY", () => {
     expect(snapshot.usageAllowances).toEqual([]);
   });
 
-  it("leaves one-shot rate NULL, never a fabricated 0", () => {
-    // The retry-shape classifier is a worker derivation. 0 would read as
-    // "nothing ran clean", which this plane cannot claim.
-    expect(snapshot.outcomes.oneShotRate).toBeNull();
+  it("computes one-shot rate over ended in-window sessions with named tool runs", () => {
+    // `unpriced-session` (Read) and `claude-session` (Edit, Edit, Bash, Bash)
+    // both started in-window, ended explicitly, and never revisited an earlier
+    // tool after switching; `straddle-session` started pre-window, `measureless-session`
+    // ran 0 tools, and `codex-session` has no explicit `session.end`.
+    expect(snapshot.outcomes.oneShotRate).toBe(1);
+    const repoA = snapshot.usage.projects.find((p) => p.repoId === REPO_A);
+    expect(repoA?.oneShotRate).toBe(1);
+    expect(repoA?.oneShots).toBe(2);
+    expect(repoA?.oneShotDeterminable).toBe(2);
+    const repoB = snapshot.usage.projects.find((p) => p.repoId === REPO_B);
+    expect(repoB?.oneShotRate).toBeNull();
+    expect(repoB?.oneShots).toBe(0);
+    expect(repoB?.oneShotDeterminable).toBe(0);
   });
 
-  it("leaves the per-agent git split empty and DISCLOSES the rows it could not use", () => {
-    expect(snapshot.tools.agentOutcomes).toEqual([]);
-    // One rated survival row exists and is in nobody's legs, so the count says
-    // so instead of a silent 0 that would imply complete coverage.
-    expect(snapshot.tools.agentOutcomesUnusable).toBe(1);
+  it("attributes per-agent git survival outcomes and coverage on local history", () => {
+    expect(snapshot.tools.agentOutcomesUnusable).toBe(0);
+    expect(snapshot.tools.agentOutcomes).toHaveLength(1);
+    expect(snapshot.tools.agentOutcomes[0]).toMatchObject({
+      agent: "claude-code",
+      linesAuthored: 180,
+      linesSurviving: 140,
+      // Below the 500-line AGENT_SURVIVAL_FLOOR, so survivalRate stays null.
+      survivalRate: null,
+      commits: 2,
+      sessionsRated: 1,
+      unreachableSessions: 0,
+      unknownSessions: 0,
+      filesGoneFromTip: 1,
+      coverage: {
+        linesInCommits: 290,
+        linesAuthored: 180,
+        linesOtherAgents: 0,
+        linesContested: 10,
+        linesUnattributed: 100,
+      },
+    });
+    expect(snapshot.tools.agentOutcomes[0]!.ratedCostUsd).toBeGreaterThan(0);
+    // The rated session also used a model without a price: its cost is a floor, not a rate.
+    expect(snapshot.tools.agentOutcomes[0]!.costPerSurvivingLine).toBeNull();
   });
 
   it("judges no temperature it has no baseline for", () => {
@@ -733,7 +779,7 @@ describe("local live board", () => {
     expect(
       buildLocalLive({ directory: dir, nowMs: FIXTURE_NOW, rowBudget: 10 }).live,
     ).toHaveLength(1);
-    // Internal callers (the overview fold, the intervention sweep) pass no
+    // A reader that is not on a request path (the terminal's chat) passes no
     // budget and must keep getting the true set.
     expect(buildLocalLive({ directory: dir, nowMs: FIXTURE_NOW }).live).toHaveLength(1);
   });
@@ -761,6 +807,16 @@ describe("local live board", () => {
       nowMs: FIXTURE_NOW + 60 * 60 * 1000,
     });
     expect(later.live).toEqual([]);
+  });
+
+  it("lists a session until its silence reads ended, 30 minutes to the millisecond", () => {
+    const dir = seeded();
+    const [live] = buildLocalLive({ directory: dir, nowMs: FIXTURE_NOW }).live;
+    const last = Date.parse(live!.lastEventAt);
+    const statuses = (silentMs: number) =>
+      buildLocalLive({ directory: dir, nowMs: last + silentMs }).live.map((row) => row.status);
+    expect(statuses(ABANDONED_THRESHOLD_MS - 1)).toEqual(["stuck"]);
+    expect(statuses(ABANDONED_THRESHOLD_MS)).toEqual([]);
   });
 
   it("puts the live session's files in play and nothing else", () => {
@@ -925,6 +981,39 @@ describe("local replay", () => {
     }
   });
 
+  it("goes on past an end the session was resumed after, and stops at one it was not", () => {
+    const zero = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const at = (minute: number) => new Date(FIXTURE_NOW - (120 - minute) * 60_000).toISOString();
+    const start = (minute: number): SessionEvent => ({
+      kind: "session.start", eventId: `again-start-${minute}`, sessionId: "again", at: at(minute),
+      repoId: REPO_A, repoLabel: "again", agent: "claude-code", agentVersion: "1",
+    });
+    const call = (minute: number): SessionEvent => ({
+      kind: "tool.call", eventId: `again-call-${minute}`, sessionId: "again", at: at(minute),
+      toolName: "Read", errored: false, ...zero,
+    });
+    const end: SessionEvent = {
+      kind: "session.end", eventId: "again-end", sessionId: "again", at: at(5), reason: "other",
+    };
+    const turn: SessionEvent = {
+      kind: "session.turn", eventId: "again-turn", sessionId: "again", at: at(7), outcome: "completed",
+    };
+    const replayOf = (events: SessionEvent[]) => {
+      const dir = mkdtempSync(join(tmpdir(), "seorak-projection-"));
+      temporary.push(dir);
+      for (const event of events) appendLocalEvent(event, dir);
+      return buildLocalReplay("again", { directory: dir })!;
+    };
+
+    const resumed = replayOf([start(0), call(1), end, start(60), call(61), call(63)]);
+    expect(resumed.endedAt).toBeNull();
+    expect(resumed.activity.reduce((sum, bucket) => sum + bucket.toolCallCount, 0)).toBe(3);
+
+    // Arrives after a newer report, so it opens nothing: the session stays ended.
+    const late = replayOf([start(0), call(1), end, turn, call(6)]);
+    expect(late.endedAt).toBe(at(5));
+  });
+
   it("is honestly absent for a session local history has never seen", () => {
     const dir = seeded();
     expect(buildLocalReplay("no-such-session", { directory: dir })).toBeNull();
@@ -1018,10 +1107,51 @@ describe("a re-emitted survival check supersedes, never adds", () => {
     expect(survival.retained).toBe(1);
   });
 
-  it("counts the deduped rows as the ones a per-agent split could not use", () => {
-    // `agentOutcomes` is honest-empty locally, so every RATED check is disclosed
-    // as one the absent split could not use — one check, not one per re-emission.
-    expect(overview(seeded()).tools.agentOutcomesUnusable).toBe(1);
+  it("attributes the deduped check once and counts orphan re-emissions once when unusable", () => {
+    const snap = overview(seeded());
+    expect(snap.tools.agentOutcomesUnusable).toBe(0);
+
+    // An orphan survival check (no `session.start`) cannot be attributed to an
+    // agent; re-emitting it on the same rung still counts as one unusable check,
+    // never one per re-emission.
+    const orphanDir = mkdtempSync(join(tmpdir(), "seorak-orphan-unusable-"));
+    try {
+      appendLocalEvent(
+        {
+          kind: "session.linesurvival",
+          eventId: "orphan-surv-1",
+          sessionId: "orphan-sess",
+          at: new Date(FIXTURE_NOW - 3_600_000).toISOString(),
+          repoId: REPO_A,
+          gitContext: "clean",
+          rung: "3d",
+          fate: "retained",
+          commitsChecked: 3,
+          linesAuthored: 600,
+          linesSurviving: 500,
+        },
+        orphanDir,
+      );
+      appendLocalEvent(
+        {
+          kind: "session.linesurvival",
+          eventId: "orphan-surv-2",
+          sessionId: "orphan-sess",
+          at: new Date(FIXTURE_NOW - 1_800_000).toISOString(),
+          repoId: REPO_A,
+          gitContext: "clean",
+          rung: "3d",
+          fate: "retained",
+          commitsChecked: 4,
+          linesAuthored: 700,
+          linesSurviving: 580,
+        },
+        orphanDir,
+      );
+      expect(overview(orphanDir).tools.agentOutcomesUnusable).toBe(1);
+    } finally {
+      rmSync(orphanDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1103,12 +1233,9 @@ describe("rules the shared fixture cannot hold both sides of", () => {
     expect(snapshot.usage.cost.costPartial).toBeUndefined();
   });
 
-  it("sums cache reuse over the sessions the window HOLDS, not its events", () => {
+  it("sums cache reuse over the calls of the window", () => {
     // The straddling session made one call before the window and one inside it.
-    // `usage.cacheReuseRatio` is "summed across the sessions currently held in
-    // KV", so BOTH calls' tokens are in the ratio: 200 + 1,200 cache read over
-    // 300 + 800 input. Summing in-window rows instead silently dropped the
-    // earlier call from both legs.
+    // Only the second is in the ratio: 1,200 cache read beside 800 input.
     const snapshot = overview(
       seededWith(
         localHistoryFixture().filter((event) =>
@@ -1116,34 +1243,28 @@ describe("rules the shared fixture cannot hold both sides of", () => {
         ),
       ),
     );
-    expect(snapshot.usage.cacheReuseRatio).toBeCloseTo(1_400 / 2_500, 12);
-    // Same source, same reason: the resident sum, not the in-window row count.
-    expect(snapshot.usage.totals.toolCalls).toBe(2);
+    expect(snapshot.usage.cacheReuseRatio).toBeCloseTo(1_200 / 2_000, 12);
+    expect(snapshot.usage.totals.toolCalls).toBe(1);
     expect(snapshot.usage.totals.sessions).toBe(1);
     // And the START count beside it stays a start count, so it reads zero here.
-    expect(snapshot.usage.totals.sessionsDelta.current).toBe(0);
+    expect(snapshot.usage.totals.sessionsDelta?.current).toBe(0);
   });
-  it("scopes the cost HEADLINE to the sessions the window holds, and the TREND to its rows", () => {
+  it("counts in the cost HEADLINE and in the TREND the same growth of a running total", () => {
     // A cumulative `session.tokens` carrier is the one row kind that can land
-    // inside the window for a session whose own work fell outside it — Codex
-    // re-ships its running totals and writes no `session.end` at all. The two
-    // facts are deliberately different: `usage.cost.totalUsd` is "Σ of the SAME
-    // per-session cost that `projects[].costUsd` and `byAgent[].costUsd` sum, so
-    // the headline EQUALS the per-repo / per-agent tiles beside it" over the
-    // WINDOWED sessions (overview.ts), while both legs of `usage.cost.delta`
-    // come from the event log "so the % movement compares like with like". One
-    // accumulator served both here, and the headline carried money belonging to
-    // no session `usage.totals.sessions` counted — which `CostPanel.tsx` then
-    // divides one by the other.
+    // inside the window for a session whose own work fell outside it: a Codex
+    // thread that is only asked goes on without a call. What its total grew by is
+    // usage of the window, so its session is one of the window, and the headline,
+    // the tiles beside it, the days and the change are one sum. A total that is
+    // sent again unchanged grew by nothing and brings nobody back.
     const snapshot = overview(seededWith(carrierOnlyFixture()));
-    expect(snapshot.usage.totals.sessions).toBe(0);
-    expect(snapshot.usage.cost.totalUsd).toBeNull();
-    expect(snapshot.usage.cost.sessionsWithCost).toBe(0);
-    // The window's ROWS still measured that money, so the trend legs are real.
-    expect(snapshot.usage.cost.delta?.current).toBeGreaterThan(0);
+    const { totalUsd, sessionsWithCost, delta } = snapshot.usage.cost;
+    expect(snapshot.usage.totals.sessions).toBe(1);
+    expect(sessionsWithCost).toBe(1);
+    expect(totalUsd).toBeGreaterThan(0);
+    expect(delta?.current).toBe(totalUsd);
     expect(
       snapshot.usage.dailyTrends.reduce((sum, day) => sum + (day.costUsd ?? 0), 0),
-    ).toBeGreaterThan(0);
+    ).toBe(totalUsd);
   });
 
   it("does not let a non-lifecycle event keep a session alive", () => {
@@ -1157,7 +1278,9 @@ describe("rules the shared fixture cannot hold both sides of", () => {
     // reaper exists to close.
     const dir = seededWith(carrierOnlyFixture());
     expect(buildLocalLive({ directory: dir, nowMs: FIXTURE_NOW }).live).toEqual([]);
-    expect(overview(dir).usage.totals.sessions).toBe(0);
+    // Its running total grew in the window, so the period counts it, as ended.
+    const { outcomes } = overview(dir);
+    expect([outcomes.activeCount, outcomes.endedCount, outcomes.bySession]).toEqual([0, 1, []]);
   });
 
   it("caps every codebase list where the worker caps it", () => {
@@ -1182,15 +1305,431 @@ describe("rules the shared fixture cannot hold both sides of", () => {
   });
 
   it("shows only the files a live session has touched IN THE WINDOW", () => {
-    // Every other member of `CodebaseSnapshot` is window-scoped — the type says
-    // so once for all of them ("honest-empty until IN-WINDOW rows carry the
-    // signal") — and the worker reads this one off the same windowed file grain.
-    // An unbounded scan of the session listed a file it last touched eight days
-    // ago under a widget whose empty state reads "No files in play right now".
     const snapshot = overview(seededWith(liveFixture()));
     expect(snapshot.codebase.filesInPlay!.files.map((f) => f.fileId)).toEqual([
       FIXTURE_FILE_ONE,
     ]);
     expect(snapshot.codebase.filesInPlay!.distinctFiles).toBe(1);
+  });
+
+  it("closes oneShotRate, agentOutcomes, Cursor cost:none gating, and multi-rung 30d > 7d > 3d deduplication", () => {
+    const c1 = "1".repeat(64);
+    const c2 = "2".repeat(64);
+    const c3 = "3".repeat(64);
+    const atIso = (daysBack: number, minOffset = 0) =>
+      new Date(FIXTURE_NOW - daysBack * 86_400_000 + minOffset * 60_000).toISOString();
+
+    const customEvents: SessionEvent[] = [
+      // 1) Retry ended session (Edit -> Bash -> Edit => NOT one-shot; namedRuns=3, distinctTools=2)
+      {
+        kind: "session.start",
+        eventId: "retry-start",
+        sessionId: "retry-sess",
+        at: atIso(2, 0),
+        repoId: REPO_A,
+        repoLabel: "seorak",
+        agent: "claude-code",
+        agentVersion: "1.0.0",
+      },
+      {
+        kind: "tool.call",
+        eventId: "retry-c1",
+        sessionId: "retry-sess",
+        at: atIso(2, 1),
+        toolName: "Edit",
+        inputTokens: 1_000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        models: [
+          {
+            model: "claude-opus-4-5",
+            inputTokens: 1_000,
+            outputTokens: 200,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0,
+          },
+        ],
+      },
+      {
+        kind: "tool.call",
+        eventId: "retry-c2",
+        sessionId: "retry-sess",
+        at: atIso(2, 2),
+        toolName: "Bash",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      {
+        kind: "tool.call",
+        eventId: "retry-c3",
+        sessionId: "retry-sess",
+        at: atIso(2, 3),
+        toolName: "Edit",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      {
+        kind: "session.end",
+        eventId: "retry-end",
+        sessionId: "retry-sess",
+        at: atIso(2, 4),
+        reason: "clear",
+      },
+      // Multi-rung survival for retry-sess: 3d, 7d, and 30d all in-window! Must collapse to 30d ONLY.
+      {
+        kind: "session.linesurvival",
+        eventId: "retry-surv-3d",
+        sessionId: "retry-sess",
+        at: atIso(1, 10),
+        repoId: REPO_A,
+        gitContext: "clean",
+        rung: "3d",
+        fate: "retained",
+        commitsChecked: 3,
+        linesAuthored: 600,
+        linesSurviving: 590,
+        commits: [
+          { id: c1, added: 300, contested: 0, authored: 200 },
+          { id: c2, added: 300, contested: 0, authored: 200 },
+          { id: c3, added: 300, contested: 0, authored: 200 },
+        ],
+      },
+      {
+        kind: "session.linesurvival",
+        eventId: "retry-surv-7d",
+        sessionId: "retry-sess",
+        at: atIso(1, 20),
+        repoId: REPO_A,
+        gitContext: "clean",
+        rung: "7d",
+        fate: "retained",
+        commitsChecked: 3,
+        linesAuthored: 600,
+        linesSurviving: 540,
+        commits: [
+          { id: c1, added: 300, contested: 0, authored: 200 },
+          { id: c2, added: 300, contested: 0, authored: 200 },
+          { id: c3, added: 300, contested: 0, authored: 200 },
+        ],
+      },
+      {
+        kind: "session.linesurvival",
+        eventId: "retry-surv-30d",
+        sessionId: "retry-sess",
+        at: atIso(1, 30),
+        repoId: REPO_A,
+        gitContext: "clean",
+        rung: "30d",
+        fate: "overwritten",
+        commitsChecked: 3,
+        linesAuthored: 600,
+        linesSurviving: 450,
+        commits: [
+          { id: c1, added: 300, contested: 0, authored: 200 },
+          { id: c2, added: 300, contested: 0, authored: 200 },
+          { id: c3, added: 300, contested: 0, authored: 200 },
+        ],
+        filesGoneFromTip: 2,
+      },
+      // 2) Cursor session (cost: "none") that ran clean one-shot (Read -> Read -> Edit -> Edit)
+      {
+        kind: "session.start",
+        eventId: "cursor-start",
+        sessionId: "cursor-sess",
+        at: atIso(2, 10),
+        repoId: REPO_A,
+        repoLabel: "seorak",
+        agent: "cursor",
+        agentVersion: "1.7.0",
+      },
+      {
+        kind: "tool.call",
+        eventId: "cursor-c1",
+        sessionId: "cursor-sess",
+        at: atIso(2, 11),
+        toolName: "Read",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      {
+        kind: "tool.call",
+        eventId: "cursor-c2",
+        sessionId: "cursor-sess",
+        at: atIso(2, 12),
+        toolName: "Read",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      {
+        kind: "tool.call",
+        eventId: "cursor-c3",
+        sessionId: "cursor-sess",
+        at: atIso(2, 13),
+        toolName: "Edit",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      {
+        kind: "session.end",
+        eventId: "cursor-end",
+        sessionId: "cursor-sess",
+        at: atIso(2, 14),
+        reason: "other",
+      },
+      {
+        kind: "session.linesurvival",
+        eventId: "cursor-surv-3d",
+        sessionId: "cursor-sess",
+        at: atIso(1, 40),
+        repoId: REPO_A,
+        gitContext: "clean",
+        rung: "3d",
+        fate: "retained",
+        commitsChecked: 3,
+        linesAuthored: 540,
+        linesSurviving: 500,
+        commits: [
+          { id: c1, added: 300, contested: 0, authored: 100 },
+          { id: c2, added: 300, contested: 0, authored: 220 },
+          { id: c3, added: 300, contested: 0, authored: 220 },
+        ],
+      },
+      // 3) Idle-closed session (NO session.end) — MUST NOT enter oneShotRate determinable!
+      {
+        kind: "session.start",
+        eventId: "idle-start",
+        sessionId: "idle-sess",
+        at: atIso(2, 20),
+        repoId: REPO_A,
+        repoLabel: "seorak",
+        agent: "codex",
+        agentVersion: "0.144.3",
+      },
+      {
+        kind: "tool.call",
+        eventId: "idle-c1",
+        sessionId: "idle-sess",
+        at: atIso(2, 21),
+        toolName: "Shell",
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      },
+      // 4) Orphan rated survival row with no session.start -> agentOutcomesUnusable: 1
+      {
+        kind: "session.linesurvival",
+        eventId: "orphan-surv",
+        sessionId: "orphan-no-start",
+        at: atIso(1, 50),
+        repoId: REPO_A,
+        gitContext: "clean",
+        rung: "3d",
+        fate: "retained",
+        commitsChecked: 1,
+        linesAuthored: 25,
+        linesSurviving: 20,
+        commits: [{ id: c1, added: 300, contested: 0, authored: 25 }],
+      },
+    ];
+
+    const dir = seededWith(customEvents);
+    const snap = overview(dir, 7);
+
+    // 1 of 2 determinable ended sessions is one-shot (cursor-sess=true, retry-sess=false; idle-sess excluded).
+    expect(snap.outcomes.oneShotRate).toBe(0.5);
+
+    // Multi-rung collapse: retry-sess contributes ONLY its 30d check (450/600 overwritten),
+    // cursor-sess contributes 500/540 retained, orphan contributes 20/25 retained.
+    expect(snap.outcomes.lineSurvival).toEqual({
+      rate: (450 + 500 + 20) / (600 + 540 + 25),
+      linesAuthored: 1165,
+      linesSurviving: 970,
+      commitsChecked: 7,
+      sessionsRated: 3,
+      retained: 2,
+      overwritten: 1,
+      unreachable: 0,
+      unknown: 0,
+    });
+
+    // Session outcome for retry-sess selects 30d (450/600 overwritten).
+    const retryOutcome = buildLocalSessionOutcome("retry-sess", {
+      directory: dir,
+      nowMs: FIXTURE_NOW,
+    });
+    expect(retryOutcome?.lineSurvival).toEqual({
+      rung: "30d",
+      fate: "overwritten",
+      rate: 450 / 600,
+      linesAuthored: 600,
+      linesSurviving: 450,
+      commitsChecked: 3,
+    });
+
+    // Agent outcomes: sorted by linesSurviving desc (cursor 500 > claude-code 450).
+    // Cursor has cost:"none" -> ratedCostUsd: null & costPerSurvivingLine: null!
+    expect(snap.tools.agentOutcomesUnusable).toBe(1);
+    expect(snap.tools.agentOutcomes.map((a) => a.agent)).toEqual(["cursor", "claude-code"]);
+    const cursorOut = snap.tools.agentOutcomes[0]!;
+    expect(cursorOut.survivalRate).toBeCloseTo(500 / 540, 10);
+    expect(cursorOut.ratedCostUsd).toBeNull();
+    expect(cursorOut.costPerSurvivingLine).toBeNull();
+
+    const claudeOut = snap.tools.agentOutcomes[1]!;
+    expect(claudeOut.survivalRate).toBeCloseTo(450 / 600, 10);
+    expect(claudeOut.ratedCostUsd).toBeGreaterThan(0);
+    expect(claudeOut.costPerSurvivingLine).toBeCloseTo(claudeOut.ratedCostUsd! / 450, 10);
+    expect(claudeOut.filesGoneFromTip).toBe(2);
+  });
+});
+
+describe("local performance projection and Replay upgrades", () => {
+  function seedEvents(events: readonly SessionEvent[]): string {
+    const dir = mkdtempSync(join(tmpdir(), "seorak-perf-projection-"));
+    temporary.push(dir);
+    for (const event of events) appendLocalEvent(event, dir);
+    return dir;
+  }
+
+  it("returns honest-empty performance snapshot on empty local history", () => {
+    const dir = seedEvents([]);
+    const snap = overview(dir, 7);
+    expect(snap.performance).toEqual(emptyPerformanceSnapshot());
+  });
+
+  it("states what runs cost by whether a commit landed while they ran", () => {
+    const { landing } = overview(seedEvents(landingFixture()), 7).performance;
+    // $5 for a million input tokens and $25 for a million output tokens.
+    expect(landing!.landed.runs).toBe(5);
+    expect(landing!.landed.pricedRuns).toBe(5);
+    expect(landing!.landed.costUsd).toBeCloseTo(0.63, 10);
+    expect(landing!.landed.medianCostUsd).toBeCloseTo(0.105, 10);
+    expect(landing!.notLanded.runs).toBe(5);
+    expect(landing!.notLanded.costUsd).toBeCloseTo(0.2875, 10);
+    expect(landing!.notLanded.medianCostUsd).toBeCloseTo(0.0575, 10);
+    expect(landing!.undetermined).toMatchObject({ runs: 4, pricedRuns: 2, medianCostUsd: null });
+    expect(landing!.costPerLandedRun).toBeCloseTo((0.63 + 0.2875) / 5, 10);
+  });
+
+  it("measures the way back to a passing check, without agents that report no result", () => {
+    const ofAgent = (sessionId: string, start: object) =>
+      recoveryFixture()
+        .filter((event) => event.sessionId === "recovery-0")
+        .map((event) => ({
+          ...event,
+          eventId: `${sessionId}-${event.eventId}`,
+          sessionId,
+          ...(event.kind === "session.start" ? start : {}),
+        })) as SessionEvent[];
+    const recoveryOf = (...more: SessionEvent[]) =>
+      overview(seedEvents([...recoveryFixture(), ...more]), 7).performance.verificationLoops.recovery;
+
+    // Codex reports no result of a check, so one in its events is not counted.
+    const recovery = recoveryOf(...ofAgent("codex", { agent: "codex", capabilities: undefined }));
+    // Loops of 1, 2, 4, 4 and 5 calls for tests and of 3 for typecheck, 20 seconds a call.
+    expect(recovery).toMatchObject({
+      sessionsObserved: 5,
+      loops: 6,
+      passedWithoutEdit: 1,
+      unresolved: 1,
+      medianActiveMsToGreen: 70_000,
+      medianCallsToGreen: 3.5,
+      pricedLoops: 6,
+      droppedCount: 0,
+    });
+    expect(recovery!.byKind.map(({ kind, loops, unresolved }) => [kind, loops, unresolved])).toEqual([
+      ["test", 5, 0],
+      ["build", 0, 1],
+      ["typecheck", 1, 0],
+    ]);
+    // An agent that prices whole sessions has loops, and no price for them.
+    const { capabilities } = recoveryFixture()[0] as { capabilities: object };
+    expect(
+      recoveryOf(...ofAgent("whole", { capabilities: { ...capabilities, costScope: "session" } })),
+    ).toMatchObject({ sessionsObserved: 6, loops: 7, pricedLoops: 6 });
+  });
+
+  it("counts an edit of a notebook as an edit", () => {
+    const [start, ...rest] = recoveryFixture().filter((event) => event.sessionId === "recovery-0");
+    const calls = ["Read", "Read", "NotebookEdit"].map((toolName, i) => ({
+      ...rest[0]!,
+      eventId: `notebook-${i}`,
+      at: new Date(Date.parse(start!.at) + (i + 1) * 5_000).toISOString(),
+      toolName,
+    })) as SessionEvent[];
+    expect(overview(seedEvents([start!, ...calls]), 7).performance.exploration).toMatchObject({
+      editCalls: 1,
+      readsPerEdit: 2,
+      sessionsWithEdit: 1,
+      medianCallsToFirstEdit: 2,
+    });
+  });
+
+  it("populates all five performance sections and Replay durationMs + session.compact", () => {
+    const dir = seedEvents([EARLIER, ...localHistoryFixture(), ...performanceFixture()]);
+    const snap = overview(dir, 7);
+    const p = snap.performance;
+
+    // 1. Context-Depth bands + cache expiry + compaction
+    const band150 = p.contextDepth.bands.find((b) => b.band === "150k_plus")!;
+    expect(band150.turns).toBeGreaterThanOrEqual(5);
+    expect(band150.errorRate).not.toBeNull();
+    expect(band150.verificationPassRate).not.toBeNull();
+    expect(band150.costPerEdit).not.toBeNull();
+    expect(p.contextDepth.cacheExpiry!.expiryCount).toBeGreaterThan(0);
+    expect(p.contextDepth.cacheExpiry!.estimatedCostUsd).toBeGreaterThan(0);
+    expect(p.contextDepth.compactionCount).toBeGreaterThan(0);
+
+    // 2. Autonomy span & time split
+    expect(p.autonomy.overall.sessionsObserved).toBeGreaterThan(0);
+    expect(p.autonomy.overall.medianCallsPerPrompt).not.toBeNull();
+    expect(p.autonomy.timeSplit!.waitTransitions).toBeGreaterThan(0);
+    expect(p.autonomy.timeSplit!.waitingOnHumanMs).toBeGreaterThan(0);
+
+    // 3. Exploration ratio & orientation cost
+    expect(p.exploration.readsPerEdit).not.toBeNull();
+    expect(p.exploration.readsPerEditDelta!.previous).not.toBeNull();
+    expect(p.exploration.medianCallsToFirstEdit).not.toBeNull();
+    expect(p.exploration.medianTokensToFirstEdit).not.toBeNull();
+
+    // 4. Verification loops & outcome-conditioned undo
+    expect(p.verificationLoops.resolvedCycles).toBeGreaterThan(0);
+    expect(p.verificationLoops.medianCyclesToGreen).not.toBeNull();
+    expect(p.verificationLoops.undo.sessionsWithUndo).toBeGreaterThan(0);
+    expect(p.verificationLoops.undo.undoSessionsShipRate).not.toBeNull();
+
+    // 5. Replay surfaces durationMs and session.compact boundaries
+    const replay = buildLocalReplay("perf-deep-session", {
+      directory: dir,
+      nowMs: FIXTURE_NOW,
+    });
+    expect(replay).not.toBeNull();
+    expect(
+      replay!.moments.some(
+        (m) => m.kind === "tool.call" && typeof m.durationMs === "number" && m.durationMs > 0,
+      ),
+    ).toBe(true);
+    expect(replay!.moments.some((m) => m.kind === "session.compact")).toBe(true);
+    expect(replay!.keyframes.some((k) => k.kind === "session-compact")).toBe(true);
   });
 });

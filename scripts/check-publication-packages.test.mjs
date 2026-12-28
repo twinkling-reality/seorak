@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 import {
   declaredArtifactTargets,
   dependencyMetadataProblems,
   hasLicenseFile,
+  howItEnded,
   importableExportSubpaths,
   missingArtifactTargets,
 } from "./check-publication-packages.mjs";
@@ -252,11 +254,11 @@ test("the real manifests declare only targets the gate can resolve", async () =>
   assert.equal(collector.dependencies["@seorak/dashboard"], dashboard.version);
   assert.equal(
     collector.dependencies["@modelcontextprotocol/server"],
-    "2.0.0",
+    "2.4.0",
   );
   assert.equal(
     collector.devDependencies["@modelcontextprotocol/client"],
-    "2.0.0",
+    "2.4.0",
   );
   assert.equal(collector.dependencies["@modelcontextprotocol/client"], undefined);
 });
@@ -309,4 +311,17 @@ test("the official MCP production closure has exact compatible metadata", () => 
   assert.equal(hasLicenseFile(["package.json", "LICENSE"]), true);
   assert.equal(hasLicenseFile(["package.json", "License.md"]), true);
   assert.equal(hasLicenseFile(["package.json", "README.md"]), false);
+});
+
+test("a child killed at its time limit is told from one that failed", () => {
+  const node = (script, timeout) =>
+    howItEnded(spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout }));
+  assert.equal(
+    node("setInterval(() => {}, 1000)", 300),
+    "status null, signal SIGTERM, killed at its time limit, nothing on stderr",
+  );
+  assert.equal(
+    node('console.error("x".repeat(700) + "the reason"); process.exitCode = 3', 60_000),
+    `status 3, signal null, stderr ends: ${"x".repeat(590)}the reason`,
+  );
 });

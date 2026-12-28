@@ -4,8 +4,8 @@ One record, three delivery surfaces. Equal weight in copy, never phone-first.
 
 | Surface | Job | Not its job |
 |---------|-----|-------------|
-| **Terminal** (`seorak`) | A short honest paragraph on what is true now and how the window landed, then a door to the dashboard | Retrospective depth; a widget board to curate; intervention config |
-| **Web** | Retrospective depth, period and repo comparison, global notification settings | Real-time glance |
+| **Terminal** (`seorak`) | Fast direct-SQLite one-shot summary, fleet watch, preflight/verify gates, and a door to the dashboard | Interactive TUI shell; retrospective depth; widget board curation; intervention config |
+| **Web** | Unified operational cockpit, run trace waterfall, agent scorecard, disk footprint, and global settings | Real-time glance |
 | **Mobile** | Whether your agent needs you, and what is allowed to interrupt you: Live Activity, push, per-project watches | Shrunken web dashboard; a board of stats to curate |
 
 All three read the same worker routes over the same contracts, and all three
@@ -24,54 +24,23 @@ Public routes: **Features · Surfaces · Privacy · Pricing**.
 
 ## Terminal
 
-A first-class interactive session, not a one-shot print, and deliberately NOT a
-dashboard rendered in ANSI. It says one sentence about right now and up to three
-about the window, then points at the web for everything deeper. Identity rides
-real state, never a splash.
+A fast, composable, direct-SQLite CLI (`packages/collector/src/cli.ts`, `cli-agent-tools.ts`, `status.ts`, `capacity-cli.ts`, `reclaim-cli.ts`), deliberately NOT an interactive TUI or ANSI dashboard. It answers operational checks in milliseconds, supports `--json` and `--strict` flags for scripts and CI, and hands off to the primary web dashboard for visual inspection.
 
-Attention leads: a blocked session always owns the first sentence, with the
-measured wait, borrowing mobile Home's precedence. Nothing blocked reads as
-"Two sessions are running in seorak and orchescope, and nothing needs you."
+- `seorak setup` sets up hooks and the background daemon once across Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, and open local ingest. Re-running it preserves any configured worker URL and keys and heals hooks orphaned by a moved checkout. `seorak init` remains a compatibility alias.
+- `seorak` (and `seorak --once`) prints a crisp direct-SQLite one-shot summary of live/waiting sessions, preflight/capacity verdict, local totals, and the working `http://127.0.0.1:4317/dashboard` link.
+- `seorak fleet [--watch]` lists the live board: active multi-agent runs, subagent trees, file collisions, and apart from them every run that waits for you, with how long ("waiting on you for 2h"), with an optional passive read-only `--watch` loop (observe only per ADR 008).
+- `seorak preflight [--strict]` and `seorak verify [--strict]` run deterministic readiness and verification checks over local SQLite with optional nonzero exit codes for scripts and CI. In a checkout or folder without a recorded session, `verify --strict` fails and says so; without `--strict`, `verify` says that its answer is about the newest run recorded elsewhere, and where. Worktrees and clones of one repository are told apart by their folder names. A run recorded under a name the folder may have had before a rename is judged when it has none under its own, with a line that names it. Without `--session`, `verify` judges every active session in the checkout: the verdict is about a blocked one whenever there is one, so `--strict` fails, and each active session is listed under it with its own status. A session counts as active until it ends or has been silent for 30 minutes since its last work or typed prompt, or for 24 hours while a permission prompt waits for an answer. In that list, a session that recorded no edits and no check results, or whose agent's passing checks are not observable (Codex CLI 0.144.3 to 0.147.x or below 0.116.0 and sessions recorded before Seorak read its results), is named as that and not as clean. An answer about one such session carries the same words in a `not verified` line. The answer also names each check that failed with no pass recorded since, and the check whose last pass is older than the last edits.
+- `seorak status [--json]` prints a check-per-line install health checklist (or machine-readable JSON) with a remedy on every failure.
+- `seorak open` / `seorak dashboard` prints and opens the primary web dashboard URL (`http://127.0.0.1:4317/dashboard` on loopback installs).
+- `seorak --version` / `-v` prints the running collector version.
 
-The window paragraph is volume and the per-agent token split, then cost, then
-whether the work held up. **Every caveat rides the sentence it qualifies**, which
-is the thing a grid of stat cells could not do: a partial cost names the model it
-cannot price so the total reads as a floor, an outcome rate names the agent it
-does not cover, and an agent whose record starts inside the window says so beside
-its own share. An unmeasured leg is not spoken at all, so the paragraph shrinks on
-thin data rather than filling with `--`.
-
-- `seorak setup` sets up hooks and the daemon once. Re-running it preserves the configured worker URL and key and heals hooks orphaned by a moved checkout. `seorak init` remains a compatibility alias.
-- `seorak status` prints a check-per-line list with a remedy on every failure, resolving the worker URL and token exactly as the session does.
-- `seorak` opens the live session plus an input line (`/range`, `/view`, `/help`, `/quit`, free text to chat).
-- **left/right change the window, up/down focus one project.** A focused board narrows both halves to that repo's rollup, which the worker computes with the same definitions as the global aggregates. Hints spell the keys: `←↑↓→` are not cell-exact in monospace and font-fall-back at the wrong size.
-- **`/view`** cycles the paragraph, a list of the same facts, and a table of every project. One fact layer feeds the first two, so form never changes the claim. The table is the only place `--` returns (a cell exists whether or not a number does), and it never caps silently.
-- The session opens on an entry card ONLY when it has something true to say (nothing captured yet, or notes for a version you just crossed). Notes ship in the package as `NEWS.md`; there is no central service to broadcast from and no phone-home.
-- `seorak --once` renders once and exits.
-
-User-facing copy says **stat**, never "signal". Polls `/live` and `/overview`, the
-latter as a conditional GET. The window persists to
-`~/.seorak/terminal-layout.json`; there is no widget layout to persist any more.
-When the worker serves its last complete aggregate while rebuilding, the board
-keeps those real facts under an explicit refresh notice. Successful JSON is
-guarded at the transport boundary for every field the terminal dereferences;
-malformed bodies follow the same unavailable/stale path as a failed read and
-never become an empty measurement. Any unexpected asynchronous failure restores
-raw mode, cursor visibility, listeners, timers, and the alternate screen before
-the session exits. Local delivery health is independent from those read paths:
-a blocked event backlog adds a warning above an otherwise healthy board and
-points to `seorak status`, while the last real worker snapshot remains visible.
-Code: `packages/collector/src/terminal/`, composition in `narrative.ts`, phrase
-primitives in `voice.ts` (a port of the same vocabulary mobile and web carry,
-since the collector cannot import from either).
+User-facing copy says **stat**, never "signal".
 
 ---
 
 ## Web
 
-Default cockpit: Overview (merged repos), Project (`/dashboard/project/:id`), Compare (`/dashboard/compare`), Agents (`/dashboard/agents`), Replay, Model, Settings. Compare defaults to the same scope over adjacent equal windows, with explicit repo A/B as a secondary mode. Agents compares tools. Both stay in the sidebar; thin windows use honest-empty pages without changing the product tabs. Widget catalog in `packages/web/src/widgets/catalog/`. Visual system: `packages/web/DESIGN_LANGUAGE.md`.
-
-**Overview:** customizable widget board first. Opt-in **Summary** glass chip opens a bottom page-fade. Annotation language matches Model / Agents: ink prose, facet terms, hover peek + pin in a side lane with connector (below only if the lane is too narrow). Smooth close. Board stays; Customize unchanged.
+Primary product surface: unified Operational Cockpit (`Overview` and `/dashboard/project/:id`), `Runs` branching swarm waterfall and verification handoff investigator (`/dashboard/replay`), `Agents` multi-agent capability-honest scorecard (`/dashboard/agents`), `Compare` period delta table and Repo A/B (`/dashboard/compare`), `Model` working pattern cadence (`/dashboard/model`), `Footprint` local disk/capacity treemap and safe reclaim queue (`/dashboard/footprint`), and `Settings` (`/dashboard/settings`), plus a `Cmd+K` Command and Jump Palette. Visual system: unified Ambient Instrument language in `packages/web/DESIGN_LANGUAGE.md` across both Marketing and Product Dashboard (with dashboard token and layout reference in root `DESIGN.md`).
 
 Overview, Project, Compare, and Agents consume the same aggregate freshness
 contract and the same reconnecting banner. A retained snapshot is never rendered
@@ -106,7 +75,9 @@ against equal surfaces.
 
 Web's job is retrospective depth, so the **Live** drill is the deliberate present-tense exception and stays scoped about what "right now" means.
 
-**Files in play** lists files edited by sessions still on the live board: not ended, and having emitted an event inside the 30-minute silence horizon (`ABANDONED_THRESHOLD_MS`, `packages/types/src/session.ts`). Membership is by **session liveness, not file-edit recency**. A file stays in play while the session that edited it is still running, so "Last edit" can read a few minutes old without the stat overclaiming a this-second edit. Honest-empty: the tab shows nothing when no live session has touched a tracked file. Aggregation is `filesInPlayFromRows` in `packages/worker/src/eventlog/codebase.ts`, narrowed to the live board in `packages/worker/src/overview.ts`.
+**The live board** lists every session that has not ended and has emitted an event inside the 30-minute silence horizon (`ABANDONED_THRESHOLD_MS`, `packages/types/src/session.ts`). A session that waits for you stays on it for up to 24 hours (`WAITING_ABANDONED_THRESHOLD_MS`): after five minutes it reads `stuck` with `awaitingInput`, `lastEventAt` says since when, and once you answer it is an ordinary live session again; it leaves when it ends or when that time is over. It does no work meanwhile: past the 30 minutes no active or stuck count, no collision, and no watch on either plane includes it. The app and the chat name a waiting one as waiting and never as running. The Live drill of the dashboard still counts it among the running ones, and says apart how many wait.
+
+**Files in play** lists files edited by sessions inside that 30-minute horizon. Membership is by **session liveness, not file-edit recency**. A file stays in play while the session that edited it is still running, so "Last edit" can read a few minutes old without the stat overclaiming a this-second edit. Honest-empty: the tab shows nothing when no live session has touched a tracked file. Aggregation is `filesInPlayFromRows` in `packages/worker/src/eventlog/codebase.ts`, narrowed to those sessions in `packages/worker/src/overview.ts`.
 
 ---
 
@@ -115,6 +86,15 @@ Web's job is retrospective depth, so the **Live** drill is the deliberate presen
 **Two jobs: tell you when your agent needs you, and let you decide what is worth being told.** Both belong on a phone and nowhere else, the first because you are away from the machine and the second because you tune notifications on the device that buzzes. Retrospective depth is web's; the phone answers it in one sentence and stops.
 
 Live Activity and Dynamic Island for ambient session state. Push for intervention. Settings mirror the worker (`GET/PUT /settings`). Per-project threshold overrides ship here; web is global plus mute for now (see Web above).
+
+The Live Activity follows one live session and ends when none is left, which takes 30
+minutes of silence at most. If the session it shows waits for you, it stays instead,
+without another push, until you answer, the session ends, or another one starts. iOS
+ends every Live Activity after eight hours. A session that has already waited for more
+than 30 minutes never gets a new one, because a start rings. Nor does one that was
+closed and is only opened again, until it works. Only the first start of a session
+starts an activity at once. One that comes back gets it when the next sweep finds it at
+work, or at its first work after half a minute if it is too busy for a sweep.
 
 Live Activity settings also render the app-level token owner's content-free
 registration state. Missing signed environment, missing local delivery

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { sessionToSummary, DEFAULT_THRESHOLDS } from '@seorak/types';
 import type { SessionState, OverviewSnapshot } from '@seorak/types';
 import { overviewSnapshotSchema, sessionSummarySchema, createEmptyOverview } from '../common.js';
+import { buildBaselinePerformance } from '../../demo/baseline/performance.js';
 // Not on the barrel: the nullable-leaf guard at the bottom needs the element
 // schema itself, because that is the level the null lives at.
 import { agentDailyPointSchema } from '../overview/agents.js';
+import { heavyCommandRunSchema, machineReadingSnapshotSchema } from '../overview/machine.js';
 
 type DeepRequired<T> = T extends readonly (infer Item)[]
   ? DeepRequired<Item>[]
@@ -17,6 +19,8 @@ const deepRequiredWitness: DeepRequired<{ nested: { optional?: string } }> = {
   nested: {},
 };
 void deepRequiredWitness;
+
+const PARTIAL = { unpricedTokens: 1, unreadCalls: 1, leftOutSince: '2026-06-06T09:00:00.000Z' };
 
 // Exhaustive contract-parity guard — CONTRACT-SEAM-AUDIT.md F2 / WS2-P1.
 //
@@ -123,13 +127,19 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
     const full = {
       ...base,
       notificationAvailability: base.notificationAvailability!,
+      performance: buildBaselinePerformance(0, 7),
       live: [
         {
+          partial: PARTIAL,
           sessionId: 's1',
           project: 'seorak',
           repoId: 'r1',
           agent: 'claude-code',
+          accountRef: 'acct_11111111111111111111111111111111',
           member: { memberId: 'member_123', displayName: 'Alex' },
+          parentSessionId: 's0',
+          rootSessionId: 's0',
+          depth: 1,
           status: 'ended',
           startedAt: '2026-06-14T12:00:00.000Z',
           lastEventAt: '2026-06-14T12:30:00.000Z',
@@ -163,6 +173,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         // COUNT leg: a real numerator, no ceiling anyone publishes, so no % can render.
         {
           tool: 'claude-code',
+          accountRef: 'acct_11111111111111111111111111111111',
           period: 'rolling-5h',
           consumed: 42000,
           unit: 'tokens',
@@ -175,6 +186,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         },
         {
           tool: 'claude-code',
+          accountRef: 'acct_11111111111111111111111111111111',
           period: 'weekly',
           consumed: 310000,
           unit: 'tokens',
@@ -189,6 +201,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         // render. Complete (it counts ChatGPT too) but observed in the past.
         {
           tool: 'codex',
+          accountRef: 'acct_22222222222222222222222222222222',
           period: 'weekly',
           consumed: null,
           unit: null,
@@ -202,6 +215,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
       ],
       usage: {
         ...base.usage,
+        partial: PARTIAL,
         cost: {
           totalUsd: 12.5,
           sessionsWithCost: 3,
@@ -209,12 +223,13 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
           unpricedModels: [
             { model: 'claude-fable-5', tokensTotal: 3500 },
           ],
-          delta: { current: 12.5, previous: 8.0 },
+          delta: { current: 12.5, previous: 8.0, previousPartial: PARTIAL },
         },
         lines: { added: 540, removed: 120, delta: { current: 540, previous: 300 } },
-        dailyTrends: [{ day: '2026-06-14', sessions: 3, costUsd: 12.5, tokensTotal: 42_000 }],
+        dailyTrends: [{ partial: PARTIAL, day: '2026-06-14', sessions: 3, costUsd: 12.5, tokensTotal: 42_000 }],
         projects: [
           {
+            partial: PARTIAL,
             project: 'seorak',
             repoId: 'r1',
             // Populated so a schema that forgets to declare `archived` strips it
@@ -232,7 +247,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
             cacheReuseRatio: 0.8,
             shipRate: 0.75,
             oneShotRate: 0.5,
-            costDelta: { current: 2.1, previous: 1.4 },
+            costDelta: { current: 2.1, previous: 1.4, previousPartial: PARTIAL },
             endReasons: [{ reason: 'clear', count: 5 }],
             stuckness: { rate: 0.25, stuckCount: 1, inFlight: 4, stuckSessionIds: ['s1'] },
             byTool: [{ tool: 'Bash', calls: 40, sessions: 3 }],
@@ -265,6 +280,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
             // serves and what the schema used to reject.
             agentDaily: [
               {
+                partial: PARTIAL,
                 agent: 'claude-code',
                 day: '2026-06-14',
                 sessions: 2,
@@ -272,6 +288,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
                 tokensTotal: 61_000,
               },
               {
+                partial: PARTIAL,
                 agent: 'claude-code',
                 day: '2026-06-15',
                 sessions: 1,
@@ -311,6 +328,14 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
               sessionDurationMedianSeconds: 3600,
             },
             interventionFires: 2,
+            integrity: {
+              sessionsEvaluated: 4,
+              cleanCount: 3,
+              staleVerificationCount: 1,
+              hygieneWarningCount: 0,
+              unverifiedCount: 0,
+              rescueCount: 1,
+            },
           },
         ],
         momentum: [
@@ -450,6 +475,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         byModel: [{ model: 'claude-opus-4', calls: 3, tokensTotal: 1000, costUsd: 0.5 }],
         byAgent: [
           {
+            partial: PARTIAL,
             agent: 'claude-code',
             sessions: 4,
             activeSessions: 1,
@@ -481,6 +507,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         ],
         agentDaily: [
           {
+            partial: PARTIAL,
             agent: 'claude-code',
             day: '2026-06-14',
             sessions: 4,
@@ -492,6 +519,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
           // goal — can never reach a nullable's null branch, so this second row
           // is what covers it. See the nullable-leaf describe at the bottom.
           {
+            partial: PARTIAL,
             agent: 'claude-code',
             day: '2026-06-15',
             sessions: 1,
@@ -501,6 +529,7 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         ],
         agentModels: [
           {
+            partial: PARTIAL,
             agent: 'claude-code',
             model: 'claude-opus-4',
             calls: 3,
@@ -534,6 +563,206 @@ describe('contract parity — OverviewSnapshot survives the web schema', () => {
         ],
         agentOutcomesUnusable: 2,
         verification: [{ kind: 'test', passRate: null, runs: 5, passed: 0 }],
+      },
+      machine: {
+        machines: [
+          {
+            deviceKey: 'dev_1',
+            hardware: {
+              chip: 'Apple M5 Max',
+              physicalCores: 14,
+              cpuCores: 18,
+              memoryBytes: 68_719_476_736,
+            },
+            live: {
+              observedAt: '2026-06-14T12:30:00.000Z',
+              load1m: 24.6,
+              swapUsedBytes: 8_589_934_592,
+              saturated: true,
+            },
+            saturation: {
+              observedSeconds: 86_400,
+              saturatedSeconds: 9_300,
+              peakLoad1m: 68.4,
+              peakAt: '2026-06-14T03:12:00.000Z',
+              peakSwapBytes: 31_997_493_248,
+            },
+            windows: [
+              {
+                startedAt: '2026-06-14T01:40:00.000Z',
+                endedAt: '2026-06-14T04:15:00.000Z',
+                durationSeconds: 9_300,
+                peakLoad1m: 68.4,
+                avgLoad1m: 34.2,
+                peakSwapBytes: 31_997_493_248,
+                repoIds: ['r1'],
+                agents: ['claude-code'],
+                cpuCores: 18,
+              },
+            ],
+            hours: [
+              {
+                hour: '2026-06-14T02:00:00.000Z',
+                cpuCores: 18,
+                observedSeconds: 3_600,
+                saturatedSeconds: 3_600,
+                peakLoad1m: 68.4,
+                peakSwapBytes: 31_997_493_248,
+              },
+            ],
+          },
+        ],
+        byProject: [
+          {
+            repoId: 'r1',
+            project: 'seorak',
+            loggedCoreSeconds: 38_400,
+            unloggedCoreSeconds: 9_600,
+            peakCores: 12.4,
+            peakMemoryBytes: 17_179_869_184,
+            saturatedSeconds: 7_200,
+            heavyCommandCount: 3,
+          },
+        ],
+        byAgent: [
+          {
+            agent: 'claude-code',
+            coreSeconds: 38_400,
+            peakCores: 12.4,
+            heavyCommandCount: 2,
+            startedIntoFullMachineCount: 1,
+          },
+        ],
+        unattributedCoreSeconds: 4_800,
+        heavyCommands: [
+          {
+            commandRunId: 'cmd_1',
+            deviceKey: 'dev_1',
+            command: 'python3:pytest',
+            startedAt: '2026-06-14T02:10:00.000Z',
+            endedAt: '2026-06-14T02:32:00.000Z',
+            durationSeconds: 1_320,
+            avgCores: 6.4,
+            peakCores: 8.2,
+            peakMemoryBytes: 6_442_450_944,
+            cpuCores: 18,
+            load1mAtStart: 31.5,
+            startedIntoFullMachine: true,
+            ranDuringSaturation: true,
+            repoId: 'r1',
+            project: 'seorak',
+            sessionId: 's1',
+            agent: 'claude-code',
+          },
+        ],
+      },
+      integrity: {
+        sessionsEvaluated: 4,
+        cleanCount: 2,
+        staleVerificationCount: 1,
+        hygieneWarningCount: 1,
+        unverifiedCount: 0,
+        totalUnverifiedEditsAfterCheck: 3,
+        hygieneTotals: {
+          diffInspectedSessions: 3,
+          testFilesDeleted: 0,
+          testCasesDeleted: 0,
+          skipsAdded: 1,
+          suppressionsAdded: 0,
+          editThrashFiles: 1,
+          assertionsWeakened: 1,
+          gateFilesModified: 1,
+          emptyCatchesAdded: 1,
+        },
+        recentReceipts: [
+          {
+            sessionId: 's1',
+            repoId: 'r1',
+            project: 'seorak',
+            agent: 'claude-code',
+            at: '2026-06-14T12:30:00.000Z',
+            receipt: {
+              status: 'clean',
+              editCalls: 6,
+              verifiedKinds: ['test', 'typecheck'],
+              verificationRunsTotal: 2,
+              verificationRunsPassed: 2,
+              lastVerificationPassed: true,
+              unverifiedEditsAfterCheck: 0,
+              hygiene: {
+                diffInspected: true,
+                testFilesDeleted: 0,
+                testCasesDeleted: 0,
+                skipsAdded: 0,
+                suppressionsAdded: 0,
+                editThrashFiles: 0,
+                assertionsWeakened: 0,
+                gateFilesModified: 0,
+                emptyCatchesAdded: 0,
+              },
+            },
+            rescuedFromAgent: 'codex',
+            rescuedFilesCount: 2,
+          },
+        ],
+        rescues: {
+          totalCount: 1,
+          byAgent: [
+            {
+              agent: 'claude-code',
+              rescuesPerformed: 1,
+              rescuesNeeded: 0,
+              rescuedFiles: 2,
+            },
+          ],
+        },
+        contention: {
+          activeFileCollisions: [
+            {
+              fileId: 'f'.repeat(64),
+              label: 'overview.ts',
+              category: 'source',
+              repoId: 'r1',
+              project: 'seorak',
+              sessionIds: ['s1', 's2'],
+              agents: ['claude-code', 'antigravity'],
+              sameRootTree: false,
+            },
+          ],
+          concurrentRepos: [
+            {
+              repoId: 'r1',
+              project: 'seorak',
+              activeSessions: 2,
+              agents: ['claude-code', 'antigravity'],
+              overlappingFiles: 1,
+            },
+          ],
+          subagentTrees: [
+            {
+              rootSessionId: 's0',
+              repoId: 'r1',
+              project: 'seorak',
+              rootAgent: 'antigravity',
+              totalNodes: 3,
+              activeNodes: 2,
+              maxDepth: 1,
+              fanOut: 2,
+              siblingCollisionRate: 0.5,
+              totalCostUsd: 2.5,
+              evaluatedNodes: 2,
+              cleanNodes: 1,
+              cleanRate: 0.5,
+              verifiedNodes: 2,
+              verifiedRate: 1,
+              shipDeterminableNodes: 2,
+              shippedNodes: 1,
+              shipRate: 0.5,
+              agents: ['antigravity'],
+              sessionIds: ['s0', 's1', 's2'],
+            },
+          ],
+        },
       },
     } satisfies DeepRequired<OverviewSnapshot>;
 
@@ -634,6 +863,74 @@ describe('honest-empty nullable leaves are admitted, not rejected', () => {
     // The real regression: the rest of the snapshot survives rather than the
     // dashboard falling back to "no data".
     expect((result as { data: any }).data.usage.totals.sessions).toBe(9);
+  });
+
+  it('honest-empty and unmeasured machine nullable leaves parse and stay null', () => {
+    const emptyParsed = machineReadingSnapshotSchema.parse(createEmptyOverview(7).machine);
+    expect(emptyParsed.machines).toEqual([]);
+    expect(emptyParsed.unattributedCoreSeconds).toBeNull();
+
+    const nullableDevice = machineReadingSnapshotSchema.parse({
+      machines: [
+        {
+          deviceKey: 'dev_unmeasured',
+          hardware: { chip: null, physicalCores: null, cpuCores: 16, memoryBytes: 34_359_738_368 },
+          live: null,
+          saturation: {
+            observedSeconds: 0,
+            saturatedSeconds: 0,
+            peakLoad1m: null,
+            peakAt: null,
+            peakSwapBytes: null,
+          },
+          windows: [],
+          hours: [
+            {
+              hour: '2026-06-14T03:00:00.000Z',
+              cpuCores: 16,
+              observedSeconds: 0,
+              saturatedSeconds: 0,
+              peakLoad1m: null,
+              peakSwapBytes: null,
+            },
+          ],
+        },
+      ],
+      byProject: [],
+      byAgent: [],
+      unattributedCoreSeconds: null,
+      heavyCommands: [],
+    });
+    expect(nullableDevice.machines[0]!.hardware.chip).toBeNull();
+    expect(nullableDevice.machines[0]!.live).toBeNull();
+    expect(nullableDevice.machines[0]!.saturation.peakLoad1m).toBeNull();
+    expect(nullableDevice.machines[0]!.hours[0]!.peakLoad1m).toBeNull();
+
+    const unloggedInFlightCommand = heavyCommandRunSchema.parse({
+      commandRunId: 'cmd_unlogged',
+      deviceKey: 'dev_unmeasured',
+      command: 'chrome-headless',
+      startedAt: '2026-06-14T03:00:00.000Z',
+      endedAt: null,
+      durationSeconds: 420,
+      avgCores: 3.1,
+      peakCores: 4.5,
+      peakMemoryBytes: null,
+      cpuCores: 18,
+      load1mAtStart: null,
+      startedIntoFullMachine: false,
+      ranDuringSaturation: true,
+      repoId: null,
+      project: null,
+      sessionId: null,
+      agent: null,
+    });
+    expect(unloggedInFlightCommand.endedAt).toBeNull();
+    expect(unloggedInFlightCommand.peakMemoryBytes).toBeNull();
+    expect(unloggedInFlightCommand.load1mAtStart).toBeNull();
+    expect(unloggedInFlightCommand.repoId).toBeNull();
+    expect(unloggedInFlightCommand.sessionId).toBeNull();
+    expect(unloggedInFlightCommand.agent).toBeNull();
   });
 });
 

@@ -177,6 +177,38 @@ test("session pages carry only typed bounded keyset inputs", () => {
   );
 });
 
+test("footprint routes are first-party loopback paths with typed, encoded queries", () => {
+  assert.equal(seorakRoutes.footprint(), "/footprint");
+  assert.equal(seorakRoutes.footprint(null), "/footprint");
+  assert.equal(seorakRoutes.footprint("prj_a/b"), "/footprint?projectRef=prj_a%2Fb");
+  assert.equal(seorakRoutes.resources(), "/resources");
+  assert.equal(seorakRoutes.resources({ kinds: [], states: [] }), "/resources");
+  assert.equal(seorakRoutes.resources({ cursor: null }), "/resources");
+  assert.equal(
+    seorakRoutes.resources({
+      projectRef: "prj_1",
+      kinds: ["worktree", "temp_dir"],
+      states: ["safe"],
+      sessionRef: "ses_1",
+      cursor: "c+/=",
+      limit: 100,
+    }),
+    "/resources?projectRef=prj_1&kinds=worktree%2Ctemp_dir&states=safe&sessionRef=ses_1&cursor=c%2B%2F%3D&limit=100",
+  );
+  assert.equal(seorakRoutes.leaks(7), "/leaks?rangeDays=7");
+  assert.equal(seorakRoutes.leaks(30), "/leaks?rangeDays=30");
+  assert.equal(seorakRoutes.actions(), "/actions");
+  // First-party plane routes, never the versioned integration API.
+  for (const path of [
+    seorakRoutes.footprint(),
+    seorakRoutes.resources(),
+    seorakRoutes.leaks(7),
+    seorakRoutes.actions(),
+  ]) {
+    assert.equal(path.startsWith("/api/"), false, path);
+  }
+});
+
 test("windowed routes carry their range, and repoId only when scoped", () => {
   assert.equal(seorakRoutes.overview(30), "/overview?days=30");
   assert.equal(seorakRoutes.developerModel(7), "/developer-model?days=7");
@@ -211,6 +243,7 @@ test("the shared range and family lists are the ones surfaces branch on", () => 
       "projectThemes",
       "projectMerges",
       "projectArchive",
+      "calendar",
     ],
   );
 });

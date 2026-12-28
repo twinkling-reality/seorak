@@ -1,27 +1,29 @@
 /**
  * Memo for the local plane's projections.
  *
- * Why. `/overview` rebuilt the whole projection on every request. Measured on a
- * real 344,363-row history (2026-09-09): 680ms at 7 days, 2.4s at 30, 2.9s at 90,
- * with no reuse between identical back-to-back calls. The CPU profile puts 35.8%
- * of that in `streamEvents` and roughly 13% more in re-validating each stored
- * payload with zod, so the cost is per-event and scales with the window rather
- * than sitting in one slow statement. The dashboard polls this endpoint every
- * 30s (`POLL_MS`), so an idle reader paid seconds of work every 30 seconds to be
- * handed a projection identical to the one it already had.
+ * Why. `/overview` rebuilt the whole projection on every request, with no reuse
+ * between identical back-to-back calls. One build takes 0.7s at 7 days, 3.2s at
+ * 30 and 7.5s at 90 on a synthetic 576,314-event history, measured as
+ * `local-projection-worker.ts` says. The cost is per event and scales with the window
+ * rather than sitting in one slow statement. The dashboard polls this endpoint
+ * every 30s (`POLL_MS`), so an idle reader paid seconds of work every 30 seconds
+ * to be handed a projection identical to the one it already had.
  *
  * The key is the event high-water mark. `local_seq` is `INTEGER PRIMARY KEY
- * AUTOINCREMENT`, so `MAX(local_seq)` is an index lookup measured at 0ms against
- * that same history, and opening the database to ask costs 0-3ms. Any appended
- * event moves it, so capture invalidates the memo immediately and active work
- * never reads a stale total.
+ * AUTOINCREMENT`, so `MAX(local_seq)` is an index lookup, measured at 0ms on a
+ * real 344,363-row history (2026-09-09), and opening the database to ask costs
+ * 0-3ms. Any appended event moves it, so capture invalidates the memo immediately
+ * and active work never reads a stale total.
  *
- * Why a max age on top of the high-water key. Two pieces of the snapshot move
- * without an event being appended. `liveSessionsOn` ages sessions out against
- * `ABANDONED_THRESHOLD_MS`, which is 30 minutes, and a session's own elapsed
- * time advances with the clock. Both are answered by re-deriving within a minute,
- * and a 30-minute threshold cannot notice a 60-second memo. The bound exists so
- * that any future time-dependent leg inherits a ceiling rather than a promise.
+ * Why a max age on top of the high-water key. Five pieces of the snapshot move
+ * without an event being appended. The live board ages sessions out against
+ * `ABANDONED_THRESHOLD_MS`, which is 30 minutes, or a day for one that waits for
+ * the developer, and a session's own elapsed time advances with the clock. The
+ * running machine hour grows with every sample and is stored only when it ends. The
+ * account of a session, and the ledger of folders that never were a repository, are
+ * stored beside the events. All are answered by re-deriving within a minute, and
+ * neither threshold can notice a 60-second memo. The bound exists so that any future
+ * time-dependent leg inherits a ceiling rather than a promise.
  *
  * Why this is honest rather than a stale read. `OverviewSnapshot.generatedAt` is
  * defined as when the snapshot was COMPUTED, so a memo hit reports the real
@@ -32,9 +34,9 @@
  */
 
 /** How long a memo entry may serve after the instant it was computed. Chosen
- *  against `ABANDONED_THRESHOLD_MS` (30 minutes), the coarsest clock-dependent
- *  leg in the snapshot, and above the dashboard's 30s poll so an idle reader
- *  actually hits it. */
+ *  against `ABANDONED_THRESHOLD_MS` (30 minutes), the shorter of the two times a
+ *  silent session leaves the board by, and above the dashboard's 30s poll so an
+ *  idle reader actually hits it. */
 export const PROJECTION_MEMO_MAX_AGE_MS = 60_000;
 
 /** Entries retained. Three windows times a couple of projections and filter states is the

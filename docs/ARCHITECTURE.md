@@ -12,8 +12,8 @@ re-measured, so read a section's own dates before trusting it.
 
 | Path | Role |
 |------|------|
-| `packages/collector/` | Local daemon, permanent SQLite history, loopback data plane, compact-sync adapter, hooks, Codex tailer, and terminal |
-| `packages/types/` | Shared event, entitlement, compact-sync, and API contracts |
+| `packages/collector/` | Local daemon, permanent SQLite history, loopback data plane, compact-sync adapter, hooks, Codex tailer, local machine/process-tree observer, and terminal |
+| `packages/types/` | Shared event, machine-load, entitlement, compact-sync, and API contracts |
 | `packages/web/` dashboard tree | The one primary UI: views, widgets, layouts |
 | `packages/dashboard/` | That tree, built, as `@seorak/dashboard`. No source of its own; the collector resolves it by name and serves it |
 | `packages/web/` marketing tree | Seorak's own website: home, pricing, blog, legal, `/developers`, `/docs`, and the public-projection renderer those routes mount |
@@ -65,10 +65,14 @@ contract.
 ## Local-first data flow
 
 ```
-Claude Code hooks / Codex rollout tailer
+Claude Code / Gemini CLI / Cursor hooks
+Codex / Antigravity / OpenCode tailers
+Open local ingest (POST /v1/ingest + seorak emit)
+Local machine + process-tree observer (+ opt-in SEORAK_RESOURCES=1 resource scanner)
                  ↓
-       permanent local SQLite
-         ├─ local report, dashboard, replay, export
+       permanent local SQLite (history.sqlite + opt-in resources.sqlite)
+         ├─ local report, dashboard, replay, export, private HTTP (/api/v1/*), private MCP (/mcp/private)
+         ├─ on-demand action runner (app.seorak.actions, separate from collector daemon)
          ├─ compact sessions and hours → D1
          ├─ encrypted coarse archives → R2
          └─ meaningful live transitions → Durable Object
@@ -82,8 +86,10 @@ entitlement revision → owner-cell D1 → GET /entitlements and sync authorizat
 
 `history.sqlite` is the complete raw authority. `events.jsonl` is a bounded
 compatibility mirror, not the product database. A capture is committed to
-SQLite before its JSONL append, and event ids make retries idempotent. Free
-stops at the local branches and requires no account.
+SQLite before its JSONL append, and event ids make retries idempotent. A writer
+that dies in between leaves an event without its line, and the next writer adds
+it before its own, unless a newer event already has a line or the log holds no
+older one. Free stops at the local branches and requires no account.
 
 Compact sync v1 carries no owner, member, workspace, or plan selector. The
 worker derives scope from authenticated cell authority and writes owner-scoped
@@ -160,7 +166,8 @@ rejected.
 
 Notification and Live Activity code writes desired/fire facts first, then
 reconciles immutable per-device outbox rows. Delivery attempts have leases,
-deadlines, bounded retry, semantic expiry, and stable APNs IDs. A device's
+deadlines, spaced retries, semantic expiry, and stable APNs IDs. A start is tried
+six times; an alert, an update, or an end is tried until it expires. A device's
 accepted Live Activity projection advances only in the same D1 transaction as a
 correlated dispatcher acceptance; a failed update or end preserves the last
 accepted state. Token invalidation names an exact revision and generation,
@@ -194,9 +201,11 @@ are strict, so an unknown field is rejected rather than silently stored.
 
 One request carries at most **128 events** and **524,288 UTF-8 bytes**, whichever
 comes first. The collector reads complete JSONL prefixes under both limits and
-advances each prefix offset only after a 2xx. A locally malformed or individually
-oversized complete record is fsynced to a content-free rejection checkpoint
-before the cursor passes it, so one poison record cannot pin later valid work.
+advances each prefix offset only after a 2xx. Its cursor, and that of commit
+attribution, starts over when the log it points into was replaced. A locally
+malformed or individually oversized complete record is fsynced to a
+content-free rejection checkpoint before the cursor passes it,
+so one poison record cannot pin later valid work.
 The checkpoint keeps exact identities only for the current unacknowledged chunk,
 capped at 128 classifications, and aggregates counts and rejected bytes by
 closed reason. Generation rollover folds those counters into constant-size
@@ -209,21 +218,56 @@ making a repaired capture chain fail forever.
 Hook appends and acknowledged rollover share a cross-process owner-token lock.
 Each operation resolves one immutable collector path context before it waits, so
 a process-global directory change cannot move the eventual write outside the
-lock it acquired. Dead owners are recoverable, but age alone never displaces a
-live PID, and token-specific release cannot remove a successor lock. A Claude
-hook that exhausts its five-second lock budget exits successfully only after
-atomically creating bounded, content-free `capture-failure.json` evidence;
-`seorak status` fails on that known gap. The marker is separate from
-`events.rejections.json` because no byte offset or log generation exists for an
-event that never entered the queue.
+lock it acquired. Dead owners are recoverable, and so is a lock that has named no
+process for a second, which is what a hook killed between making the lock and
+signing it leaves behind. Age alone never displaces a live PID, a process works
+only after it has seen that its own owner file is the only one in the lock, and
+token-specific release cannot remove a successor lock.
+Before it reads its payload, a hook reads the lifecycle record and ends there if
+a purge has revoked capture. Otherwise it publishes a lease, a file outside
+`SEORAK_DIR` that names its PID, and then reads the record again. A purge writes
+that record first and reads the leases second. Either the purge sees the lease
+and waits for the hook, or the hook sees the purge and withdraws before it
+touches the state directory. Hooks never take the lock that `setup`, `login`,
+and `uninstall` share, so a login that waits for a person costs no event. The
+contents of a lease are synced and its directory is not, because a lease means
+nothing once its process is gone. Lifecycle records, that lock, and the daemon
+lease keep both syncs. A process that started after a lease was last written and
+does not run Node has only been given the dead owner's PID, so a command or a
+starting daemon passes over that lease. It asks `ps` for that, which a hook never
+does for a lease. While its PID is in use, a daemon that gave a heartbeat in the
+last minute counts as alive, and so does every owner when `ps` gives no answer.
+A hook that runs to its end drops the event its payload names quietly in two
+cases only: the program that spawned the agent opted out with
+`SEORAK_CAPTURE=0`, or a purge revoked capture. A hook that does not run to its
+end leaves no trace of its own: the agent ended it at a time limit, or its Node
+or script is gone. `setup` binds a time limit, and a Node path that outlives an
+upgrade where there is one, and `seorak status` fails on a binding without a limit
+or whose Node or script is gone.
+Input that names no event the hook captures is not a lost event, so
+that is quiet too. When a hook cannot publish its lease, read its payload, build
+the event the payload names, or append that event, it atomically creates
+bounded, content-free `capture-failure.json` evidence with a closed reason, and
+`seorak status` fails until the gap is acknowledged. A hook that failed may
+still have stored its event, because SQLite commits before the event log is
+written. The next append then usually writes its line. After five seconds of
+waiting for the event-log lock a hook stores its events in SQLite alone, where it
+waits two seconds at most, and leaves the marker only when that fails. Either way it
+exits successfully, so the host session goes on. Every other failure also fails the
+process, and that is the only report when the marker cannot be written either.
+No hook creates the state directory for the marker, because that could undo a
+purge. The marker is separate from `events.rejections.json` because no byte
+offset or log generation exists for an event that never entered the queue.
 Claude transcript and session-start git cursors share one versioned SQLite
 checkpoint under `SEORAK_DIR`. Transcript rows intentionally survive
 `SessionEnd`: Claude can resume the same session id and transcript, and deleting
-the last consumed UUID would count the old transcript again. Session git rows
-are consumed at end; never-ended sessions remain durable rows rather than
-unbounded per-session files. The database transaction serializes concurrent
-hook processes, fails closed on unknown schema versions, and losslessly imports
-the retired `cursor-*` / `gitcursor-*` layout before removing those files.
+the last consumed UUID would count the old transcript again. A session git row
+is consumed at an end that counted from it and stored what it measured, but for
+the commit where the diff begins, which stays while a receipt left the diff
+open. Those of other sessions remain durable rows rather than unbounded
+per-session files. The database transaction serializes concurrent hook
+processes, fails closed on unknown schema versions, and losslessly imports the
+retired `cursor-*` / `gitcursor-*` layout before removing those files.
 Permanent worker rejections remain visibly blocked and retain their offsets, but
 the durable scheduler probes them at its 15-minute ceiling so a compatible worker
 redeploy self-heals without waiting for another captured event. New file events
@@ -341,10 +385,12 @@ the control plane rather than the owner cell, because a cell cannot authorize
 its own deletion and a recovery grant must outlive the entitlement that just
 expired.
 
-The loopback plane is `packages/collector/src/local-plane.ts`. It serves ten of
-the twelve declared surfaces; `deliveryHealth` and `publication` answer 501,
-which is why they are absent from `LOCAL_PLANE_SURFACES` rather than returning
-empty.
+The loopback plane is `packages/collector/src/local-plane.ts`. It serves 15
+of the 17 declared surfaces (and the self-hosted binding serves ten of the
+17, leaving out the loopback-only `footprint`, `capacity`, `preflight`,
+`sessionVerify`, and `accounts`); `deliveryHealth` and
+`publication` answer 501, which is why they are absent from
+`LOCAL_PLANE_SURFACES` rather than returning empty.
 
 Neither absence is a derivation still owed, and that is the point. `deliveryHealth`
 reports on a delivery path — no push, no delivery ledger — so there are no
@@ -366,9 +412,9 @@ measured nothing to put in them.
 
 "Mirrors the hosted build's rules" is a claim, and it is now measured rather
 than asserted. `npm run projection-parity:check` drives both implementations
-from one event fixture and compares seven `OverviewSnapshot` fields exactly,
-declaring the rest with the reason each cannot be compared, so a field that
-belongs in neither list fails. It lives in `scripts/` rather than in either
+from one event fixture and compares, value by value, the `OverviewSnapshot` fields
+that both can fill, declaring the rest with the reason each cannot be compared, so a
+field that belongs in neither list fails. It lives in `scripts/` rather than in either
 package's suite because it has to import both, and `boundaries:check` rejects a
 relative import that leaves the package root in development mode too; `scripts/`
 is private in the ownership map, and private may read both halves. Its first run
@@ -376,23 +422,27 @@ found the local plane counting a `session.tokens` carrier snapshot as a model
 call, which ADR 003 section 2 records.
 
 The third is `interventions`, and it is not a projection but an engine:
-`local-intervention.ts` evaluates the live board against the user's configured
-watches on a daemon tick and records what crossed into a rolling one-day ledger,
-which is what `GET /interventions` reads. It holds the hosted engine's honesty
+`local-intervention.ts` evaluates the sessions inside the 30-minute silence
+horizon against the user's configured watches on a daemon tick and records what
+crossed into a rolling one-day ledger, which is what `GET /interventions` reads.
+The live board also keeps a session that waits for the developer, for up to 24
+hours, and no watch reads that one. The engine holds the hosted engine's honesty
 rules — a null cost is unknown rather than under budget, a signal an agent
 cannot supply evidence for never fires, the cadence fallback for `stuck_loop`
 stays gated to claude-code, and a fire held by quiet hours is still recorded.
 
 Delivery is `local-notify.ts`, and it is deliberately a separate module called
 strictly after recording: a notifier that is missing or refused permission costs
-the user the banner and never the history. It posts through `osascript` with the
-AppleScript as a CONSTANT that reads its three strings from `argv`, because the
+the user the banner and never the history. The tick does not wait for it: banners
+are shown one after another beside the daemon. One that hangs ends after 5 s, and
+those still waiting get one second when the daemon stops. It posts through
+`osascript` with the AppleScript as a CONSTANT that reads its three strings from `argv`, because the
 notification carries a repo basename the user chose and building that script by
 concatenation would make a directory name an execution vector. macOS is the only
 platform with a delivery path today; everywhere else reports
 `unsupported-platform` and the fires stay recorded and readable.
 
-The fourth is `integrations`: owner credential management, the four private
+The fourth is `integrations`: owner credential management, the private
 HTTP reads, and static-bearer MCP are mounted as one atomic surface on loopback
 and the collector's self-hosted binding. The two bindings share the canonical
 SQLite query service while keeping their owner-admission rules distinct.
@@ -497,11 +547,15 @@ no product data to preserve, so it returns retryable `503` unavailability and no
 aggregate body rather than a partial or zero-filled snapshot.
 
 The aggregate version is a correctness boundary, not a best-effort cache hint.
-Event appends, project merges, scheduled session-projection chunks, and
+Event appends, the performance stats after them, project merges, member names and
+revocations, scheduled session-projection chunks, and
 intervention-history insertions and removals commit their product mutation and
 version invalidation in the same D1 transaction. A deadline, error, or isolate
 teardown therefore commits both facts or neither; it cannot leave obsolete
-bytes valid under an unchanged ETag.
+bytes valid under an unchanged ETag. The ETag also names the UTC day, because the
+windows of the body move while nothing is uploaded. For an `/overview` that was asked for
+in a time zone it names the zone and the start of its running day too, and whether whole dates
+were asked for. The zone and that choice are part of the cache key.
 
 ### Where validation differs, on purpose
 
@@ -647,7 +701,13 @@ horizon of **400 days**. Every event and rollup delete is limited to 5,000 rows,
 with at most 24 chunks shared across an attempt. The horizon sits above the
 deepest `/overview` read, which reaches `now - 180d` for a 90-day adjacent-window
 comparison. Rows are pruned only when invisible under both `at` and the deferred
-`received_at` cutover. Retention runs from real activity rather than a timer, and
+`received_at` cutover. One kind of expired row stays: the newest `session.tokens`
+snapshot of each model of a session that is still projected. The totals are
+cumulative, so it is what the next snapshot is measured from, and it goes once a
+newer one expires or the session's projection does. Where a log lost such a row to
+an older release, or a window starts before the horizon, the hosted scoreboard counts
+a session from its first remaining snapshot instead of counting old tokens as new.
+Retention runs from real activity rather than a timer, and
 its execution state on any deployed instance is a property of that deployment
 rather than of this contract.
 
@@ -663,12 +723,16 @@ success could authorize a newly bound, unverified database. Any missing marker
 or read failure therefore fails closed. Session-set reads never enumerate KV:
 live sessions keyset-page a partial `(projection_id) WHERE ended = 0` index,
 while ended rows are retained and pruned through their separate retention index.
+The live board also reads from that second index the sessions of the last 24 hours
+that the sweep closed while they waited for the developer.
 
 ---
 
 ## Overview rollups
 
 `/overview` and `/developer-model` read three per-hour rollup tables (migration 0007), keyed `(bucket, session_id, ...)`, in place of the `tool.call` rows behind them. Two bounded reads still touch raw events; one-shot outcomes moved to a dedicated per-session projection in migration 0025.
+
+The hosted period therefore begins at the full UTC hour that holds its first moment, so it can count up to an hour more than the local overview, which begins at the exact time.
 
 | Table | Grain | Rows over 60 days |
 |---|---|---|
@@ -687,8 +751,12 @@ The rollups are a derived cache. `events` stays authoritative,
 and replays. Accepted ingest now folds new events off the durable rowid
 high-water before acknowledging the collector. A failure after append returns
 503; the collector retries, duplicate inserts are ignored, and the same tail is
-folded exactly once. The read path still merges a bounded un-folded tail during
-concurrent requests.
+folded exactly once. Rowids are used again once retention or a member purge has
+deleted the newest rows, so every append first brings the high-water down to the
+highest row that is left. When two uploads fold the same rows at once, only the
+first to write lands and the other reads on from there. A fold that read its rows
+before a member was purged does not land either, so the purged calls stay gone. The
+read path still merges a bounded un-folded tail during concurrent requests.
 
 The scheduled handler retains its 20-second cooperative deadline and bounded
 units for tests and recovery execution, but `wrangler.toml` sets `crons = []`.
@@ -704,16 +772,23 @@ D1 is the scheduler source of truth. Migration 0028 adds an expression index
 for the earliest live status transition, a partial expiry-ordered outbox index,
 and a singleton content-free health row. The Durable Object stores no owner
 payload and no competing queue state: it retains only the first dirty time,
-next alarm, and consecutive failure count. Hosted mutations that can create or
+next alarm, consecutive failure count, and the last overdue deadline with two
+counts of the checks that left it in place. Hosted mutations that can create or
 move maintenance work commit D1 first, then await a `/rearm` call before
 acknowledgement. A rearm failure returns 503 so the idempotent caller retries.
 
 The first mutation in a burst guarantees evaluation within ten minutes. Between
 bursts, six indexed scalar seeks choose the exact next idle, stuck, abandoned,
-pending retry, lease expiry, or semantic expiry deadline. With no candidate and
+pending retry, lease expiry, or semantic expiry deadline. When a retry is due already,
+one more read over the waiting deliveries finds the first that can be claimed: one
+behind an older delivery of its phone and stream cannot. With no candidate and
 no dirty timestamp the object deletes its alarm, eliminating an idle request
 floor. Six rapid exponential retries preserve transient recovery; later failure
 persists `dead_letter` and wakes at a six-hour ceiling or on new activity.
+A plan that cannot be read counts as such a failure; only a plan that was read
+and has no managed work disarms the alarm. When more deliveries are due than one
+check may claim, the next check follows at once, up to 100 in a row on one
+deadline. A check that moved no delivery and left the deadline in place backs off.
 Delivery leases and idempotency remain in D1, so duplicate alarms cannot create
 duplicate external effects. `crons = []` remains a hard configuration invariant.
 
@@ -736,8 +811,13 @@ transaction once that session has ended, including out-of-order calls. Overview
 reads 62 / 271 / 817 indexed projection rows at dogfood 7 / 30 / 90 days and
 never joins the event log.
 
+An answer in a time zone whose midnight is inside a UTC hour adds a third raw read, the
+calls between that hour's start and midnight: 399 / 1,710 / 5,001 rows, where the last is
+`READ_TAIL_CAP` and the one more that shows it was passed, and the oldest days are left as
+whole hours. No other request pays it.
+
 The two raw reads total 25 rows at every range. The three bucket reads over the
-same ranges are 4,434 / 19,068 / 57,440. Exact raw and bucket totals are pinned by
+same ranges are 3,479 / 14,970 / 45,038. Exact raw and bucket totals are pinned by
 `packages/worker/test/overview-scale-budget.test.ts`; the one-shot migration and
 equality suites prove the projection preserves the prior rule.
 
@@ -749,13 +829,17 @@ At ten times dogfood volume the 90-day build returned 431,156 rows as 168 MB, of
 
 The two halves are ordered, not independent. Collapsing over the prior window is *unsound*: a session straddling the window boundary folds its pre-window edits into the window total, and the damage cannot be repaired downstream because the collapsed row carries one `MIN(bucket)`, so a later filter drops the row whole rather than trimming it. `assertFileWindowInside` rejects the reversed bound before any read is issued, and `test/rollup-file-window.test.ts` pins the straddling case directly.
 
-What is NOT closed: 99.04 MB is JSON bytes of returned rows, not retained heap. Applying the same per-row object overhead the original measurement used puts the retained set plausibly near 174 MB, so the isolate question is improved but not settled. The honest gain is the object count, 431,156 → 283,748, which is the quantity that produced `exceededMemory`. `rollup_call` at 158,820 rows / 51.5 MB is now the largest single term and must stay at the deeper bound because the cost delta reads that prior leg. That is the next target.
+What is NOT closed: 99.04 MB is JSON bytes of returned rows, not retained heap. Applying the same per-row object overhead the original measurement used puts the retained set plausibly near 174 MB, so the isolate question is improved but not settled. The honest gain is the object count, 431,156 → 283,748, which is the quantity that produced `exceededMemory`. `rollup_call` at 158,820 rows / 51.5 MB was then the largest single term.
+
+Since 2026-12-24 the period before the current one comes back with its hours added up, for `rollup_call` and `rollup_model`. Its bound cannot move, because five readers use that half, not the cost delta alone: the measured-session set, the previous added lines, and the previous per-call cost in `overviewEventLog.ts`; the per-project cost and line deltas in `overviewProjects.ts`; and reads per edit in `performanceSnapshot.ts`. All five only sum it or collect its session ids. A sixth, `overviewPriorCarrier.ts`, asks whether a session ran before an hour, and `bucket` is the first hour of what a row adds up. At ten times volume that is 2.9x fewer rows for the half and takes the 90-day build from 287,348 rows to 226,405. D1 bills each stored row of that half twice, because it sorts them into groups. `WINDOW_ROW_BUDGET` now holds against the rows that the read returns, so a large 30-day window opens that the stored rows would have refused. At ten times volume 90 days stays refused: 195,175 rows against 150,000.
 
 ---
 
 ## Multi-repo data model
 
 Overview merges all repos in the window. `ProjectRollup` per repo powers Project view and compare. See [specs/multi-repo.md](./specs/multi-repo.md).
+
+A project that the owner merged into another counts in it, on both planes. The stored rows keep their own repository id, so an unmerge gives the old projects back. On the local plane `packages/collector/src/project-fold.ts` is the one fold, for the overview, developer model, live board, session list, session page, preflight and chat. On the hosted plane `packages/worker/src/projectFold.ts` is it for the live board, session list, session page and chat, with the resolver that `/overview` and the developer model use. Merges that lead in a circle name no project, so each id in it stays its own. The private API does not take it: a credential for one repository reads that one only.
 
 Key types: `packages/types/src/overview.ts` → `ProjectRollup`. Worker projection: `packages/worker/src/overview.ts`.
 

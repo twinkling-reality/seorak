@@ -12,6 +12,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import { syncDirectorySync } from "./fs-utils.ts";
 import { daemonLogArchivePath, daemonLogPath } from "./paths.ts";
 
 /** One bounded current generation plus one bounded archive. */
@@ -22,19 +23,6 @@ export interface DaemonLogRotationResult {
   rotated: boolean;
   bytesArchived: number;
   bytesDiscarded: number;
-}
-
-function syncDirectory(path: string): void {
-  let descriptor: number | undefined;
-  try {
-    descriptor = openSync(path, "r");
-    fsyncSync(descriptor);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "EBADF") throw error;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
 }
 
 function sameFile(
@@ -131,7 +119,7 @@ export function rotateDaemonLogIfNeeded(options: {
 
     renameSync(temporary, archivePath);
     temporary = undefined;
-    syncDirectory(dirname(archivePath));
+    syncDirectorySync(dirname(archivePath));
 
     // Archive publication is durable before this destructive step. ftruncate
     // keeps launchd's already-open stdout/stderr descriptors on the same inode.

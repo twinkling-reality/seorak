@@ -5,8 +5,8 @@
  * dollar path, spend only when every leg is priced.
  */
 import type { AgentModelRollup, ModelRollup } from '../../../lib/apiSchemas.js';
+import { formatAgentLabel } from '../../../lib/agentLabels.js';
 import { formatModel } from '../../../lib/modelMeta.js';
-import { getToolMeta } from '../../../lib/toolMeta.js';
 import { count, formatCost, formatTokens } from '../../../lib/voice/index.js';
 
 import { mark, note, t, type AgentsNarrativeSegment, type AgentsNote } from './notes.js';
@@ -66,7 +66,7 @@ export function buildModelsSentence(
           'Each tool\'s majority model by measured tokens this window. Spend stays per-model below; an unpriced model is never a stand-in $0.',
         citations: paired.map((agent) => {
           const top = majority.get(agent)!;
-          return `${getToolMeta(agent).label} ran ${Math.round(top.share * 100)}% of its tokens through ${formatModel(top.model)}`;
+          return `${formatAgentLabel(agent)} ran ${Math.round(top.share * 100)}% of its tokens through ${formatModel(top.model)}`;
         }),
       };
       return {

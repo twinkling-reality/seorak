@@ -16,7 +16,9 @@
  * **A partial bundle is a failed bundle.** The runbook is explicit that a
  * manifest naming an object the bundle lacks is a failure, not a partial
  * success, so the completion receipt is written last and only when every named
- * object has arrived and matched its digest. A directory without
+ * object has arrived and matched its digest. An object that the cell no longer
+ * has does not keep the others from arriving: the download goes on, and names it
+ * at the end. A directory without
  * `bundle.json` is an incomplete download, and nothing here rewrites the
  * manifest to agree with what happened to arrive.
  *
@@ -39,6 +41,12 @@ const MAX_PAGE_BYTES = 8 * 1024 * 1024;
 /** Refuses a runaway cursor loop rather than paging forever on a cell that
  *  keeps handing back a continuation. */
 const MAX_PAGES = 10_000;
+/** The cell takes about 60 requests a minute from one address and says how long to wait. */
+const MAX_WAITS_FOR_ONE_REQUEST = 3;
+const MAX_WAIT_MS = 10 * 60_000;
+const DEFAULT_WAIT_MS = 60_000;
+/** The waits before a request that met a server error or a broken connection is sent again. */
+const FAILURE_WAITS_MS = [500, 2_000];
 
 export interface RecoveryDownloadInput {
   /** Origin of the owner cell, from the mint response's `cellUrl`. */
@@ -49,12 +57,18 @@ export interface RecoveryDownloadInput {
   outputDir: string;
   fetchImpl?: typeof fetch;
   nowIso?: () => string;
+  wait?: (ms: number) => Promise<void>;
 }
 
 export interface RecoveryBundleCounts {
   sessions: number;
   hours: number;
   archives: number;
+}
+
+export interface MissingArchive {
+  archiveId: string;
+  why: string;
 }
 
 export type RecoveryDownloadResult =
@@ -79,10 +93,13 @@ export type RecoveryDownloadResult =
         | "cell-unreachable"
         | "archive-unavailable"
         | "incomplete"
-        | "output-not-empty";
+        | "output-not-empty"
+        | "output-unusable";
       detail: string;
       /** Where the incomplete attempt was left, when one was started. */
       partialPath: string | null;
+      /** The objects found gone or altered, up to where the download stopped. */
+      missingArchives?: MissingArchive[];
     };
 
 function normalizedCellUrl(value: string): string {
@@ -93,15 +110,60 @@ function normalizedCellUrl(value: string): string {
   return url.toString().replace(/\/$/, "");
 }
 
-async function timedFetch(
-  fetchImpl: typeof fetch,
-  url: string,
-  token: string,
-): Promise<Response> {
-  return fetchImpl(url, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+interface Cell {
+  base: string;
+  token: string;
+  fetchImpl: typeof fetch;
+  wait: (ms: number) => Promise<void>;
+}
+
+type Answer<Body> = { status: number; body: Body | null };
+
+/** How long a 429 asks to wait. Null when that is too long to sit through. */
+function waitAsked(response: Response): number | null {
+  const seconds = Number(response.headers.get("retry-after") ?? Number.NaN);
+  const ms = Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : DEFAULT_WAIT_MS;
+  return ms <= MAX_WAIT_MS ? ms : null;
+}
+
+/**
+ * Ask the cell for one thing. Waits when it says it was asked too often, and asks again a
+ * few times after a server error or a connection that broke, in the middle of a body too.
+ * Null when the last try got no whole answer.
+ */
+async function ask<Body>(
+  cell: Cell,
+  path: string,
+  read: (response: Response) => Promise<Body>,
+): Promise<Answer<Body> | null> {
+  let waits = 0;
+  let failures = 0;
+  while (true) {
+    let answer: Answer<Body> | null = null;
+    let asked: number | null = null;
+    try {
+      const response = await cell.fetchImpl(`${cell.base}${path}`, {
+        headers: { authorization: `Bearer ${cell.token}`, accept: "application/json" },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.status === 429) asked = waitAsked(response);
+      answer = { status: response.status, body: response.ok ? await read(response) : null };
+    } catch {
+      // Tried again below.
+    }
+    if (answer?.status === 429) {
+      if (asked === null || waits === MAX_WAITS_FOR_ONE_REQUEST) return answer;
+      waits += 1;
+      await cell.wait(asked);
+    } else if (answer === null || answer.status >= 500) {
+      const pause = FAILURE_WAITS_MS[failures];
+      if (pause === undefined) return answer;
+      failures += 1;
+      await cell.wait(pause);
+    } else {
+      return answer;
+    }
+  }
 }
 
 type StopReason = Exclude<
@@ -146,42 +208,25 @@ function stopForStatus(status: number, path: string): RecoveryStop {
   );
 }
 
-async function getJson(
-  fetchImpl: typeof fetch,
-  base: string,
-  path: string,
-  token: string,
-): Promise<Record<string, unknown>> {
-  let response: Response;
-  try {
-    response = await timedFetch(fetchImpl, `${base}${path}`, token);
-  } catch {
-    throw new RecoveryStop("cell-unreachable", `${path} could not be reached`);
-  }
-  if (!response.ok) throw stopForStatus(response.status, path);
-  const body = await readBoundedJsonResponse(response, MAX_PAGE_BYTES);
-  if (body === null || typeof body !== "object") {
+async function getJson(cell: Cell, path: string): Promise<Record<string, unknown>> {
+  const answer = await ask(cell, path, (response) => readBoundedJsonResponse(response, MAX_PAGE_BYTES));
+  if (answer === null) throw new RecoveryStop("cell-unreachable", `${path} could not be reached`);
+  if (answer.status < 200 || answer.status > 299) throw stopForStatus(answer.status, path);
+  if (answer.body === null || typeof answer.body !== "object") {
     throw new RecoveryStop("cell-unreachable", `${path} returned unreadable JSON`);
   }
-  return body as Record<string, unknown>;
+  return answer.body as Record<string, unknown>;
 }
 
 async function collectListing(
-  fetchImpl: typeof fetch,
-  base: string,
+  cell: Cell,
   resource: "sessions" | "hours" | "archives",
-  token: string,
 ): Promise<unknown[]> {
   const items: unknown[] = [];
   let cursor = "";
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const query = `?limit=${PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-    const body = await getJson(
-      fetchImpl,
-      base,
-      `/recovery/v1/${resource}${query}`,
-      token,
-    );
+    const body = await getJson(cell, `/recovery/v1/${resource}${query}`);
     if (!Array.isArray(body.items)) {
       throw new RecoveryStop(
         "cell-unreachable",
@@ -221,6 +266,8 @@ function archivePointer(value: unknown): ArchivePointer {
     typeof archiveId !== "string" ||
     typeof objectPath !== "string" ||
     typeof digest !== "string" ||
+    // The id becomes a file name, and the pattern below lets no slash through.
+    objectPath !== `/recovery/v1/archives/${archiveId}` ||
     !/^\/recovery\/v1\/archives\/[A-Za-z0-9._-]+$/.test(objectPath)
   ) {
     throw new RecoveryStop(
@@ -238,24 +285,27 @@ function archivePointer(value: unknown): ArchivePointer {
  * response header, so a cell that served the wrong bytes and a matching header
  * still fails. The customer spends their own key on this later; they should not
  * spend it on bytes nobody verified.
+ *
+ * An object that is gone or altered will not arrive on another try either, so it is
+ * returned as missing. Everything else that goes wrong stops the download.
  */
 async function downloadArchive(
-  fetchImpl: typeof fetch,
-  base: string,
+  cell: Cell,
   pointer: ArchivePointer,
-  token: string,
   directory: string,
-): Promise<number> {
-  let response: Response;
-  try {
-    response = await timedFetch(fetchImpl, `${base}${pointer.objectPath}`, token);
-  } catch {
+): Promise<number | MissingArchive> {
+  const answer = await ask(
+    cell,
+    pointer.objectPath,
+    async (response) => new Uint8Array(await response.arrayBuffer()),
+  );
+  if (answer === null) {
     throw new RecoveryStop(
       "archive-unavailable",
       `archive ${pointer.archiveId} could not be reached`,
     );
   }
-  if (response.status === 503) {
+  if (answer.status === 503) {
     // The pointer exists and the object store does not. That is unreachable,
     // never "your archive is gone".
     throw new RecoveryStop(
@@ -263,14 +313,14 @@ async function downloadArchive(
       `archive ${pointer.archiveId} is temporarily unavailable at the cell`,
     );
   }
-  if (!response.ok) throw stopForStatus(response.status, pointer.objectPath);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (answer.status === 404) {
+    return { archiveId: pointer.archiveId, why: "the cell no longer holds it" };
+  }
+  const bytes = answer.body;
+  if (bytes === null) throw stopForStatus(answer.status, pointer.objectPath);
   const digest = createHash("sha256").update(bytes).digest("hex");
   if (digest !== pointer.ciphertextDigest) {
-    throw new RecoveryStop(
-      "incomplete",
-      `archive ${pointer.archiveId} did not match the digest the manifest named`,
-    );
+    return { archiveId: pointer.archiveId, why: "it did not match the digest the listing named" };
   }
   writeFileSync(join(directory, `${pointer.archiveId}.bin`), bytes, {
     mode: 0o600,
@@ -313,7 +363,20 @@ export async function downloadRecoveryBundle(
       partialPath: null,
     };
   }
-  if (outputIsOccupied(input.outputDir)) {
+  const unusable = (error: unknown, partialPath: string | null): RecoveryDownloadResult => ({
+    ok: false,
+    reason: "output-unusable",
+    detail: `the output directory cannot be used: ${(error as Error).message}`,
+    partialPath,
+  });
+  let occupied: boolean;
+  try {
+    occupied = outputIsOccupied(input.outputDir);
+    if (!occupied) mkdirSync(join(input.outputDir, "archives"), { recursive: true, mode: 0o700 });
+  } catch (error) {
+    return unusable(error, null);
+  }
+  if (occupied) {
     // Overwriting in place could leave one download's objects beside another's
     // manifest, and the receipt would describe neither.
     return {
@@ -323,24 +386,25 @@ export async function downloadRecoveryBundle(
       partialPath: null,
     };
   }
-  mkdirSync(join(input.outputDir, "archives"), { recursive: true, mode: 0o700 });
 
+  const cell: Cell = {
+    base,
+    token: input.token,
+    fetchImpl,
+    wait: input.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+  };
+  const missingArchives: MissingArchive[] = [];
   try {
-    const manifest = await getJson(
-      fetchImpl,
-      base,
-      "/recovery/v1/manifest",
-      input.token,
-    );
+    const manifest = await getJson(cell, "/recovery/v1/manifest");
     writeFileSync(
       join(input.outputDir, "manifest.json"),
       `${JSON.stringify(manifest, null, 2)}\n`,
       { mode: 0o600 },
     );
 
-    const sessions = await collectListing(fetchImpl, base, "sessions", input.token);
-    const hours = await collectListing(fetchImpl, base, "hours", input.token);
-    const archives = await collectListing(fetchImpl, base, "archives", input.token);
+    const sessions = await collectListing(cell, "sessions");
+    const hours = await collectListing(cell, "hours");
+    const archives = await collectListing(cell, "archives");
     writeFileSync(
       join(input.outputDir, "sessions.json"),
       `${JSON.stringify(sessions, null, 2)}\n`,
@@ -379,13 +443,22 @@ export async function downloadRecoveryBundle(
 
     let archiveCiphertextBytes = 0;
     for (const row of archives) {
-      archiveCiphertextBytes += await downloadArchive(
-        fetchImpl,
-        base,
+      const arrived = await downloadArchive(
+        cell,
         archivePointer(row),
-        input.token,
         join(input.outputDir, "archives"),
       );
+      if (typeof arrived === "number") archiveCiphertextBytes += arrived;
+      else missingArchives.push(arrived);
+    }
+    if (missingArchives.length > 0) {
+      return {
+        ok: false,
+        reason: "incomplete",
+        detail: `${missingArchives.length} of ${archives.length} archives are missing; everything else arrived`,
+        partialPath: input.outputDir,
+        missingArchives,
+      };
     }
 
     const counts: RecoveryBundleCounts = {
@@ -424,8 +497,11 @@ export async function downloadRecoveryBundle(
         reason: error.reason,
         detail: error.detail,
         partialPath: input.outputDir,
+        ...(missingArchives.length > 0 ? { missingArchives } : {}),
       };
     }
+    // Everything else in here that can fail with a code writes a file.
+    if (typeof (error as NodeJS.ErrnoException).code === "string") return unusable(error, input.outputDir);
     throw error;
   }
 }

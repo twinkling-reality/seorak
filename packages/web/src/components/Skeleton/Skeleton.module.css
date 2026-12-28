@@ -3,9 +3,17 @@
 .line {
   display: block;
   border-radius: var(--radius-xs);
-  background: linear-gradient(90deg, var(--ghost) 0%, var(--shimmer-peak) 40%, var(--ghost) 80%);
-  background-size: 300% 100%;
-  animation: shimmer 2s ease-in-out infinite;
+  background: linear-gradient(
+    100deg,
+    var(--ghost) 0%,
+    var(--ghost) 30%,
+    color-mix(in srgb, var(--accent) 12%, var(--shimmer-peak)) 50%,
+    var(--ghost) 70%,
+    var(--ghost) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 100% 0;
+  animation: skeletonSweep 1.65s linear infinite;
 }
 
 /* ── Stat grid skeleton ── */
@@ -13,16 +21,21 @@
 .statGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-xs);
-  animation: fadeSlideIn 0.3s var(--motion) both;
+  column-gap: 24px;
+  row-gap: 20px;
+  animation: skeletonFadeIn 0.3s var(--motion) both;
+}
+
+.statGridFive {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .statCell {
   display: flex;
   flex-direction: column;
-  gap: var(--space-md);
-  padding: 0;
-  animation: fadeSlideIn 0.35s var(--motion) both;
+  gap: 10px;
+  padding: 2px 0;
+  animation: skeletonFadeIn 0.35s var(--motion) both;
 }
 
 /* ── Table rows skeleton ── */
@@ -30,44 +43,107 @@
 .rows {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  animation: fadeSlideIn 0.3s var(--motion) 0.1s both;
+  gap: 8px;
+  animation: skeletonFadeIn 0.3s var(--motion) 0.08s both;
 }
 
 .row {
   display: flex;
   align-items: center;
   gap: 24px;
-  padding: 11px 12px;
-  border-radius: var(--radius-sm);
-  animation: fadeSlideIn 0.3s var(--motion) both;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hairline);
+  animation: skeletonFadeIn 0.3s var(--motion) both;
+}
+
+.row:last-child {
+  border-bottom: none;
 }
 
 /* ── Shimmer text ── */
 
 .shimmerText {
-  display: block;
+  display: inline-block;
+  max-width: 100%;
   background: linear-gradient(
-    90deg,
-    var(--ink) 0%,
-    color-mix(in srgb, var(--live) 50%, var(--ink)) 40%,
-    var(--ink) 60%,
-    var(--ink) 100%
+    105deg,
+    color-mix(in srgb, var(--ink) 40%, var(--page-bg)) 0%,
+    color-mix(in srgb, var(--ink) 40%, var(--page-bg)) 34%,
+    var(--ink) 46%,
+    color-mix(in srgb, var(--accent) 76%, var(--ink)) 52%,
+    color-mix(in srgb, var(--ink) 40%, var(--page-bg)) 66%,
+    color-mix(in srgb, var(--ink) 40%, var(--page-bg)) 100%
   );
-  background-size: 300% 100%;
+  background-size: 240% 100%;
+  background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
+  color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: shimmer 2.8s ease-in-out infinite;
-  padding-bottom: 0.15em;
+  animation: textShimmer 1.85s linear infinite;
+  padding-bottom: 0.12em;
+  padding-inline-end: 0.18em;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
+@keyframes skeletonSweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes textShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes skeletonFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ── Responsive ── */
 
+@media (max-width: 1120px) {
+  .statGridFive {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
-  .statGrid {
+  .statGrid,
+  .statGridFive {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line,
+  .statGrid,
+  .statCell,
+  .rows,
+  .row {
+    animation: none;
+  }
+
+  .shimmerText {
+    animation: none;
+    background: none;
+    color: var(--muted);
+    -webkit-text-fill-color: var(--muted);
   }
 }

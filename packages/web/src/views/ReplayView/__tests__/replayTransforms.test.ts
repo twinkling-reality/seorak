@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ReplaySession } from '../../../lib/apiSchemas.js';
-import { buildNarrative } from '../replayNarrative.js';
 import { windowKeyPeaks, windowMaxValue } from '../../../components/viz/time/timeWindow.js';
 import { buildReplayTimeline } from '../replayTimeline.js';
 import {
@@ -224,27 +223,5 @@ describe('replayTransforms', () => {
     const items = buildFocusedSessionLegend(pool, 'alpha', new Set(['s2']));
     expect(items).toHaveLength(2);
     expect(items.find((item) => item.series.sessionIds[0] === 's2')?.selected).toBe(false);
-  });
-});
-
-describe('replayNarrative', () => {
-  it('prefers marker-aware summary copy over session counts', () => {
-    const text = buildNarrative({
-      mode: 'summary',
-      playheadMs: 0,
-      statesCount: 5,
-      endedCount: 5,
-      runningCount: 0,
-      replayCount: 5,
-      focusedProjectId: null,
-      focusedProjectLabel: null,
-      totalCost: 8.35,
-      currentSignals: [],
-      allReviewSignals: [{ tone: 'alert', text: 'alpha: First error (Read)' }],
-      alertCount: 1,
-      peakBurn: { rate: 0, label: '' },
-    });
-    expect(text).toContain('1 moment worth revisiting');
-    expect(text).toContain('$8.35');
   });
 });

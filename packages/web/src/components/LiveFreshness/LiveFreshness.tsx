@@ -33,9 +33,12 @@ export default function LiveFreshness() {
       className={clsx(styles.freshness, degraded && styles.degraded)}
       title={degraded ? 'The live board may be stale. Reconnecting.' : 'Live board freshness'}
       aria-live="off"
+      data-testid="live-freshness"
+      data-status={degraded ? 'degraded' : 'live'}
     >
-      <span className={styles.dot} aria-hidden="true" />
-      {degraded ? `Reconnecting, updated ${relative}` : `Updated ${relative}`}
+      <span className={styles.state}>{degraded ? 'Reconnecting' : 'Live'}</span>
+      <span className={styles.divider} aria-hidden="true" />
+      <span className={styles.stamp}>Updated {relative}</span>
     </span>
   );
 }

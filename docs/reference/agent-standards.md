@@ -141,22 +141,7 @@ Follow repo history (`git log --oneline`). **Only commit when requested** — se
 | **No em dash** | Use commas, "and", or rephrase — not `—` or `--` in the subject |
 | **No co-author trailer** | Never append `Co-authored-by:` or similar |
 | **`Overlay-Drift-Ok:` is the one permitted trailer** | `npm run overlay:check` fails a commit that edits one half of a split file without the other, and accepts `Overlay-Drift-Ok: <reason>` with a real reason. A commit carrying it is correct, not a violation of the row above. A bare flag with no reason is not an escape, and it must not be used to avoid writing the public half of a change that belongs in both. Mid-edit, before a commit exists, use the env knob in [Local gate environment knobs](#local-gate-environment-knobs) rather than inventing a second trailer. |
-
 | **Scope matches touch area** | `worker`, `web`, `collector`, `mobile`, `push`, `docs`, `replay`, etc. |
-
-### Local gate environment knobs
-
-These are the only `SEORAK_*` variables the local gate runner and pre-push hook
-honour. Same names in `scripts/run-gates.mjs`, `scripts/install-git-hooks.mjs`,
-and `scripts/check-overlay-drift.mjs`.
-
-| Variable | What it does | What it is not |
-|----------|--------------|----------------|
-| `SEORAK_SKIP_GATES=1` | Pre-push and `npm run gates` become a no-op that says so. Visible in shell history on purpose; prefer this over `--no-verify`. | Not a way to silence a single gate. Not an overlay escape. |
-| `SEORAK_OVERLAY_ALLOW_REASON=<text>` | Mid-edit escape for `npm run overlay:check` when the working tree is dirty and one half of a split file has been edited without the other. Same meaning as `--allow-reason=<text>` on that command, and the same meaning as an `Overlay-Drift-Ok:` trailer once the change is committed. Empty or missing text is refused. | Not a push skip. Not a standing exemption. Unset it after the commit that carries `Overlay-Drift-Ok:`; a cheap-tier run with this set can mask other one-sided edits. |
-
-`npm run gates -- --list` shows which tier each step belongs to. Pushing `main`
-runs `--tier=full` (cheap + costly); every other push runs cheap.
 | **Why over what** | `fix(collector): align daemon settings sync with read key fallback` not `update capture-settings.ts` |
 
 Good: `feat(worker): add D1 event retention cron with 400 day window`
@@ -166,6 +151,21 @@ Bad: `feat(worker): add retention — prunes old events` (em dash)
 Bad: `fix stuff` (no scope, vague)
 
 Before each commit: `git status`, `git diff`, relevant tests green. After: `git status` to verify.
+
+### Local gate environment knobs
+
+These are the only `SEORAK_*` variables the local gate runner and pre-push hook
+honour. Same names wherever they are read: `scripts/run-gates.mjs`,
+`scripts/install-git-hooks.mjs`, and `scripts/check-overlay-drift.mjs`.
+
+| Variable | What it does | What it is not |
+|----------|--------------|----------------|
+| `SEORAK_SKIP_GATES=1` | Pre-push and `npm run gates` become a no-op that says so. Visible in shell history on purpose; prefer this over `--no-verify`. | Not a way to silence a single gate. Not an overlay escape. |
+| `SEORAK_GATE_JOBS=<number>` | How many cheap steps may run at once, for a push, which has no command line. Unset, it is half the machine's cores and four at most. `1` runs them one by one. `--jobs=<number>` does the same for one `npm run gates` and wins over it. | Not read by a full run, which takes one step at a time because it is release evidence. Not a way to make two steps overlap that share something: `STEP_CONCURRENCY` in `scripts/gate-plan.mjs` decides that. |
+| `SEORAK_OVERLAY_ALLOW_REASON=<text>` | Mid-edit escape for `npm run overlay:check` when the working tree is dirty and one half of a split file has been edited without the other. Same meaning as `--allow-reason=<text>` on that command, and the same meaning as an `Overlay-Drift-Ok:` trailer once the change is committed. Empty or missing text is refused. | Not a push skip. Not a standing exemption. Unset it after the commit that carries `Overlay-Drift-Ok:`; a cheap-tier run with this set can mask other one-sided edits. |
+
+`npm run gates -- --list` shows which tier each step belongs to. Pushing `main`
+runs `--tier=full` (cheap + costly); every other push runs cheap.
 
 ---
 

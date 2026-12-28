@@ -9,6 +9,10 @@ interface Props {
   thresholdKey: keyof InterventionThresholds;
   thresholdLabel: string;
   unit: string;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  step?: number;
   value: number;
   disabled: boolean;
   onChange: (raw: string) => void;
@@ -20,6 +24,10 @@ export default function AlertThresholdBound({
   thresholdKey,
   thresholdLabel,
   unit,
+  min,
+  max,
+  integer,
+  step,
   value,
   disabled,
   onChange,
@@ -34,7 +42,13 @@ export default function AlertThresholdBound({
 
   function commitDraft(): void {
     const parsed = Number(draft);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    const valid =
+      Number.isFinite(parsed) &&
+      parsed > 0 &&
+      (min === undefined || parsed >= min) &&
+      (max === undefined || parsed <= max) &&
+      (!integer || Number.isInteger(parsed));
+    if (!valid) {
       setDraft(String(value));
       return;
     }
@@ -50,8 +64,9 @@ export default function AlertThresholdBound({
         <input
           type="number"
           className={styles.settingsBoundInput}
-          min={0}
-          step="any"
+          min={min ?? 0}
+          max={max}
+          step={step ?? (integer ? 1 : 'any')}
           value={draft}
           disabled={disabled}
           aria-label={`${signalLabel} ${thresholdLabel}`}

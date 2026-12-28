@@ -29,13 +29,13 @@
  * `SEORAK_CODEX` and `SEORAK_MOMENTUM` use; any other set value, and no value at
  * all, capture normally.
  *
- * Scope: the six installed Claude Code hook entries, which is exactly what a
+ * Scope: the installed hook entries, which is exactly what a
  * spawned child's environment can reach. The daemon's own capture families keep
  * their own switches (`SEORAK_CODEX`, `SEORAK_MOMENTUM`), because the daemon
  * inherits nothing from a process it never launched.
  */
 
-import { LAUNCHER_LABEL_PATTERN } from "./local-store.ts";
+import { LAUNCHER_LABEL_PATTERN } from "./local-store/launcher-label.ts";
 
 /**
  * Whether the hooks may capture this invocation: on unless `SEORAK_CAPTURE=0`.

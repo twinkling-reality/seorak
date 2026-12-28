@@ -188,6 +188,19 @@ describe('Sidebar primary navigation', () => {
     unmount();
   });
 
+  it('navigates to the Footprint section from sidebar', () => {
+    const { container, unmount } = renderSidebar();
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Footprint"]');
+    expect(button).not.toBeNull();
+
+    act(() => {
+      button!.click();
+    });
+
+    expect(h.navigate).toHaveBeenCalledWith('footprint');
+    unmount();
+  });
+
   it('keeps Agents and Compare in the rail when the window is thin', () => {
     h.overview = createEmptyOverview(30);
 

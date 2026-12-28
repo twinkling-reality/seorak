@@ -46,7 +46,7 @@ function compile(
   priorOffsetMinutes?: number,
 ): Portrait {
   const presentation = compileSnapshotToPresentation(snapshot, {
-    displayName: 'Glendon',
+    displayName: 'Alex',
     offsetMinutes,
     priorOffsetMinutes: priorOffsetMinutes ?? offsetMinutes,
   });
@@ -152,8 +152,8 @@ describe('portrait readability', () => {
     const bad: string[] = [];
     for (const { label, text } of PORTRAITS) {
       for (const paragraph of text.split('\n\n')) {
-        // Strip the identity lead greeting ("Glendon, ") from the first paragraph.
-        const opener = paragraph.replace(/^Glendon,\s*/, '').trimStart();
+        // Strip the identity lead greeting ("Alex, ") from the first paragraph.
+        const opener = paragraph.replace(/^Alex,\s*/, '').trimStart();
         if (/^(it|they|them|those|these|that|this)\b/i.test(opener)) {
           bad.push(`${label}: ${opener.slice(0, 80)}`);
         }

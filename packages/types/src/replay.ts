@@ -1,4 +1,11 @@
-import type { AgentId, IsoTimestamp, SessionId, UndoKind } from "./events.ts";
+import type {
+  AgentId,
+  IsoTimestamp,
+  SessionCompactTrigger,
+  SessionId,
+  UndoKind,
+} from "./events.ts";
+import type { RunVerificationReceipt } from "./integrity.ts";
 
 /**
  * replay.ts — the keyframe-replay contract (the third product surface). Replay is
@@ -22,7 +29,7 @@ import type { AgentId, IsoTimestamp, SessionId, UndoKind } from "./events.ts";
  *  - first-error                  → the first tool.call with `errored === true`
  *                                   (UNBLOCKED by the errored flag).
  *  - verification-failed          → the first failed verification run
- *                                   (verificationPassed === false).
+ *                                   (`verificationPassed === false`, or `errored`).
  *  - peak-burn                    → the highest-cost window across the ordered
  *                                   tool.call cost deltas.
  *  - biggest-commit               → the session's commit milestone, from
@@ -35,6 +42,7 @@ export type KeyframeKind =
   | "first-tool-call"
   | "first-error"
   | "verification-failed"
+  | "session-compact"
   | "peak-burn"
   | "biggest-commit"
   | "session-end";
@@ -80,7 +88,8 @@ export interface ReplayActivityBucket {
 export type ReplayMomentKind =
   | "tool.call"
   | "session.notification"
-  | "session.prompt";
+  | "session.prompt"
+  | "session.compact";
 
 /**
  * ReplayMoment — one ordered, content-free row in the replay stream. Tool names,
@@ -107,8 +116,12 @@ export interface ReplayMoment {
   fileLanguage?: string | undefined;
   /** Within-session work discard (closed enum), from tool.call. Absent for non-undo calls. */
   undoKind?: UndoKind | undefined;
+  /** Optional tool execution duration in ms, from tool.call. Absent when unmeasured. */
+  durationMs?: number | undefined;
   /** session.notification */
   notificationType?: string | undefined;
+  /** session.compact */
+  compactTrigger?: SessionCompactTrigger | undefined;
 }
 
 /** Session totals derived from the retained event log (honest sums, never capped). */
@@ -149,4 +162,12 @@ export interface ReplaySession {
   activity: ReplayActivityBucket[];
   moments: ReplayMoment[];
   totals: ReplayTotals;
+  /** Parent session when this run was spawned inside a subagent swarm tree. */
+  parentSessionId?: SessionId | null;
+  /** Root session of the swarm tree, when part of a tree. */
+  rootSessionId?: SessionId | null;
+  /** Direct child session ids spawned by this session, ordered by start time. */
+  spawnedSessionIds?: SessionId[];
+  /** Latest deterministic run verification receipt, when available. */
+  integrity?: RunVerificationReceipt | null;
 }

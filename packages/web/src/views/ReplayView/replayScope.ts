@@ -1,6 +1,40 @@
 import { REPLAY_SESSION_REQUEST_MAX } from '@seorak/types';
 import type { SessionSummary } from '../../lib/apiSchemas.js';
-import type { ReplayProjectOption } from './ReplaySelectionPanel.js';
+
+export interface ReplayProjectOption {
+  repoId: string;
+  project: string;
+  sessions: SessionSummary[];
+}
+
+export function groupReplayProjects(sessions: SessionSummary[]): ReplayProjectOption[] {
+  const map = new Map<string, ReplayProjectOption>();
+  for (const session of sessions) {
+    const key = session.repoId || session.project || 'unknown';
+    const existing = map.get(key);
+    if (existing) {
+      existing.sessions.push(session);
+    } else {
+      map.set(key, {
+        repoId: key,
+        project: session.project || key,
+        sessions: [session],
+      });
+    }
+  }
+  return [...map.values()]
+    .map((project) => ({
+      ...project,
+      sessions: [...project.sessions].sort(
+        (a, b) => Date.parse(b.lastEventAt) - Date.parse(a.lastEventAt),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        Date.parse(b.sessions[0]?.lastEventAt ?? '') -
+        Date.parse(a.sessions[0]?.lastEventAt ?? ''),
+    );
+}
 
 export const REPLAY_RANGE_OPTIONS = [1, 7, 30, 90] as const;
 export type ReplayRangeDays = (typeof REPLAY_RANGE_OPTIONS)[number];

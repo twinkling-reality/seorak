@@ -2,8 +2,6 @@
 // scopeToProject pulls useProjectData -> router.ts, which reads window.location at
 // module load, so this file runs under jsdom for that import to resolve.
 import { describe, expect, it } from 'vitest';
-import { getWidget } from '../../widgets/catalog/index.js';
-import { PROJECT_DEFAULT_LAYOUT } from './projectTabDefaults.js';
 import { resolveProjectRouteId, scopeToProject } from './useProjectData.js';
 import { createEmptyOverview } from '../../lib/schemas/common.js';
 import type { ProjectRollup, SessionSummary } from '../../lib/apiSchemas.js';
@@ -23,8 +21,6 @@ import { resolveCapabilities } from '@seorak/types';
 // honest-emptied, to keep it out of the project dashboard; currently none, but it
 // stays as the guard seam for a future such tile.
 const GLOBAL_BACKED_TILES: string[] = [];
-
-const projectDefaultIds = [...new Set(PROJECT_DEFAULT_LAYOUT.map((s) => s.id))];
 
 function emptyCurrentProjectSeries() {
   return {
@@ -52,23 +48,6 @@ function emptyCurrentProjectSeries() {
 describe('project scope honesty (DA-06)', () => {
   it('no scope:both tile is left global-backed (the reducer narrows or empties every field)', () => {
     expect(GLOBAL_BACKED_TILES).toEqual([]);
-  });
-
-  it.each(projectDefaultIds)(
-    'project default tile %s is project-renderable (scope project|both, never overview)',
-    (id) => {
-      const scope = getWidget(id)?.scope;
-      expect(['project', 'both'], `${id} missing or overview-only`).toContain(scope);
-    },
-  );
-
-  it('no project default references a known global-backed tile', () => {
-    for (const id of projectDefaultIds) {
-      expect(
-        GLOBAL_BACKED_TILES,
-        `${id} is global-backed and must not default into the project dashboard`,
-      ).not.toContain(id);
-    }
   });
 });
 
@@ -313,6 +292,129 @@ describe('scopeToProject no silent global under scope (SCOPE.md Phase 0)', () =>
     ];
     o.tools.agentOutcomesUnusable = 7;
     o.activity.agentHourly = [{ agent: 'claude-code', hour: 12, calls: 40 }];
+    o.machine = {
+      machines: [
+        {
+          deviceKey: 'dev-1',
+          hardware: {
+            chip: 'Apple M5 Max',
+            physicalCores: 14,
+            cpuCores: 18,
+            memoryBytes: 68_719_476_736,
+          },
+          live: {
+            observedAt: '2026-06-14T12:00:00.000Z',
+            load1m: 28,
+            swapUsedBytes: 4_000_000_000,
+            saturated: true,
+          },
+          saturation: {
+            observedSeconds: 86_400,
+            saturatedSeconds: 5_400,
+            peakLoad1m: 68,
+            peakAt: '2026-06-14T03:00:00.000Z',
+            peakSwapBytes: 30_000_000_000,
+          },
+          windows: [
+            {
+              startedAt: '2026-06-14T01:00:00.000Z',
+              endedAt: '2026-06-14T02:00:00.000Z',
+              durationSeconds: 3_600,
+              peakLoad1m: 44,
+              avgLoad1m: 28,
+              peakSwapBytes: 12_000_000_000,
+              repoIds: ['r-a'],
+              agents: ['claude-code'],
+              cpuCores: 18,
+            },
+            {
+              startedAt: '2026-06-14T03:00:00.000Z',
+              endedAt: '2026-06-14T03:30:00.000Z',
+              durationSeconds: 1_800,
+              peakLoad1m: 68,
+              avgLoad1m: 50,
+              peakSwapBytes: 30_000_000_000,
+              repoIds: ['r-b'],
+              agents: ['codex'],
+              cpuCores: 18,
+            },
+          ],
+          hours: [],
+        },
+      ],
+      byProject: [
+        {
+          repoId: 'r-a',
+          project: 'repo-a',
+          loggedCoreSeconds: 7_200,
+          unloggedCoreSeconds: 1_800,
+          peakCores: 10,
+          peakMemoryBytes: 8_000_000_000,
+          saturatedSeconds: 3_600,
+          heavyCommandCount: 1,
+        },
+        {
+          repoId: 'r-b',
+          project: 'repo-b',
+          loggedCoreSeconds: 14_400,
+          unloggedCoreSeconds: 0,
+          peakCores: 16,
+          peakMemoryBytes: 16_000_000_000,
+          saturatedSeconds: 1_800,
+          heavyCommandCount: 1,
+        },
+      ],
+      byAgent: [
+        {
+          agent: 'claude-code',
+          coreSeconds: 21_600,
+          peakCores: 16,
+          heavyCommandCount: 2,
+          startedIntoFullMachineCount: 1,
+        },
+      ],
+      unattributedCoreSeconds: 3_600,
+      heavyCommands: [
+        {
+          commandRunId: 'c-a',
+          deviceKey: 'dev-1',
+          command: 'node:vitest',
+          startedAt: '2026-06-14T01:10:00.000Z',
+          endedAt: '2026-06-14T01:25:00.000Z',
+          durationSeconds: 900,
+          avgCores: 6,
+          peakCores: 10,
+          peakMemoryBytes: 8_000_000_000,
+          cpuCores: 18,
+          load1mAtStart: 20,
+          startedIntoFullMachine: true,
+          ranDuringSaturation: true,
+          repoId: 'r-a',
+          project: 'repo-a',
+          sessionId: 's-a',
+          agent: 'claude-code',
+        },
+        {
+          commandRunId: 'c-b',
+          deviceKey: 'dev-1',
+          command: 'python3:pytest',
+          startedAt: '2026-06-14T03:05:00.000Z',
+          endedAt: '2026-06-14T03:25:00.000Z',
+          durationSeconds: 1_200,
+          avgCores: 12,
+          peakCores: 16,
+          peakMemoryBytes: 16_000_000_000,
+          cpuCores: 18,
+          load1mAtStart: 40,
+          startedIntoFullMachine: true,
+          ranDuringSaturation: true,
+          repoId: 'r-b',
+          project: 'repo-b',
+          sessionId: 's-b',
+          agent: 'codex',
+        },
+      ],
+    };
     return o;
   }
 
@@ -436,6 +538,28 @@ describe('scopeToProject no silent global under scope (SCOPE.md Phase 0)', () =>
     expect(scoped.outcomes.bySession).toEqual([]);
     expect(scoped.usage.cost.totalUsd).toBeNull();
     expect(scoped.usage.dailyTrends).toEqual([]);
+    expect(scoped.machine.machines).toEqual([]);
+    expect(scoped.machine.byProject).toEqual([]);
+    expect(scoped.machine.heavyCommands).toEqual([]);
+  });
+
+  it('narrows machine reading to THIS repo without leaking other repos, cross-repo agents, or host load', () => {
+    const global = globalOverview();
+    const scoped = scopeToProject(global, 'r-a', [], repoRollup);
+    expect(scoped.machine.byProject.map((p) => p.repoId)).toEqual(['r-a']);
+    expect(scoped.machine.heavyCommands.map((c) => c.commandRunId)).toEqual(['c-a']);
+    expect(scoped.machine.machines[0]!.windows).toHaveLength(1);
+    // Agent core time is not split by project, and outside-repo load is no repo's.
+    expect(scoped.machine.byAgent).toEqual([]);
+    expect(scoped.machine.unattributedCoreSeconds).toBeNull();
+  });
+
+  it('keeps machine-wide facts whole instead of inventing a per-repo load summary', () => {
+    const global = globalOverview();
+    const scoped = scopeToProject(global, 'r-a', [], repoRollup);
+    expect(scoped.machine.machines[0]!.hardware).toEqual(global.machine.machines[0]!.hardware);
+    expect(scoped.machine.machines[0]!.live).toEqual(global.machine.machines[0]!.live);
+    expect(scoped.machine.machines[0]!.saturation).toEqual(global.machine.machines[0]!.saturation);
   });
 });
 
@@ -577,5 +701,151 @@ describe('scopeToProject per-repo Phase-1 fills', () => {
     const scoped = scopeToProject(overview, 'r-a', [], baseRollup());
     expect(scoped.codebase.commitStats?.commits).toBe(9); // git spine still renders
     expect(scoped.codebase.commitStats?.commitsFromSessions).toBeNull();
+  });
+
+  it('scopes overview.integrity strictly to repoId and never leaks other repos', () => {
+    const overview = createEmptyOverview(7);
+    overview.integrity = {
+      sessionsEvaluated: 12,
+      cleanCount: 9,
+      staleVerificationCount: 2,
+      hygieneWarningCount: 1,
+      unverifiedCount: 0,
+      totalUnverifiedEditsAfterCheck: 5,
+      hygieneTotals: {
+        diffInspectedSessions: 4,
+        testFilesDeleted: 1,
+        testCasesDeleted: 0,
+        skipsAdded: 2,
+        suppressionsAdded: 0,
+        editThrashFiles: 1,
+        assertionsWeakened: 3,
+        gateFilesModified: 1,
+        emptyCatchesAdded: 2,
+      },
+      recentReceipts: [
+        {
+          sessionId: 's-a',
+          repoId: 'r-a',
+          project: 'repo-a',
+          agent: 'claude-code',
+          at: '2026-06-14T00:00:00.000Z',
+          receipt: {
+            status: 'clean',
+            editCalls: 4,
+            verifiedKinds: ['test'],
+            verificationRunsTotal: 1,
+            verificationRunsPassed: 1,
+            lastVerificationPassed: true,
+            unverifiedEditsAfterCheck: 0,
+            hygiene: {
+              diffInspected: true,
+              testFilesDeleted: 0,
+              testCasesDeleted: 0,
+              skipsAdded: 0,
+              suppressionsAdded: 0,
+              editThrashFiles: 0,
+              assertionsWeakened: 0,
+              gateFilesModified: 0,
+              emptyCatchesAdded: 0,
+            },
+          },
+          rescuedFromAgent: null,
+          rescuedFilesCount: 0,
+        },
+        {
+          sessionId: 's-b',
+          repoId: 'r-b',
+          project: 'repo-b',
+          agent: 'codex',
+          at: '2026-06-14T00:00:00.000Z',
+          receipt: {
+            status: 'hygiene_warning',
+            editCalls: 6,
+            verifiedKinds: ['test'],
+            verificationRunsTotal: 1,
+            verificationRunsPassed: 1,
+            lastVerificationPassed: true,
+            unverifiedEditsAfterCheck: 5,
+            hygiene: {
+              diffInspected: true,
+              testFilesDeleted: 1,
+              testCasesDeleted: 0,
+              skipsAdded: 2,
+              suppressionsAdded: 0,
+              editThrashFiles: 1,
+              assertionsWeakened: 3,
+              gateFilesModified: 1,
+              emptyCatchesAdded: 2,
+            },
+          },
+          rescuedFromAgent: 'antigravity',
+          rescuedFilesCount: 2,
+        },
+      ],
+      rescues: {
+        totalCount: 1,
+        byAgent: [{ agent: 'codex', rescuesPerformed: 1, rescuesNeeded: 0, rescuedFiles: 2 }],
+      },
+      contention: {
+        activeFileCollisions: [
+          {
+            fileId: 'f-b',
+            label: 'other.ts',
+            category: 'source',
+            repoId: 'r-b',
+            project: 'repo-b',
+            sessionIds: ['s-b', 's-b2'],
+            agents: ['codex'],
+            sameRootTree: false,
+          },
+        ],
+        concurrentRepos: [
+          { repoId: 'r-b', project: 'repo-b', activeSessions: 2, agents: ['codex'], overlappingFiles: 1 },
+        ],
+        subagentTrees: [
+          {
+            rootSessionId: 's-b',
+            repoId: 'r-b',
+            project: 'repo-b',
+            rootAgent: 'antigravity',
+            totalNodes: 4,
+            activeNodes: 2,
+            maxDepth: 2,
+            fanOut: 3,
+            siblingCollisionRate: 0,
+            totalCostUsd: 1.5,
+            evaluatedNodes: 2,
+            cleanNodes: 2,
+            cleanRate: 1,
+            verifiedNodes: 2,
+            verifiedRate: 1,
+            shipDeterminableNodes: 1,
+            shippedNodes: 1,
+            shipRate: 1,
+            agents: ['antigravity'],
+            sessionIds: ['s-b'],
+          },
+        ],
+      },
+    };
+    const rollup = baseRollup({
+      integrity: {
+        sessionsEvaluated: 3,
+        cleanCount: 3,
+        staleVerificationCount: 0,
+        hygieneWarningCount: 0,
+        unverifiedCount: 0,
+        rescueCount: 0,
+      },
+    });
+    const scoped = scopeToProject(overview, 'r-a', [], rollup);
+    expect(scoped.integrity.sessionsEvaluated).toBe(3);
+    expect(scoped.integrity.cleanCount).toBe(3);
+    expect(scoped.integrity.recentReceipts.map((r) => r.sessionId)).toEqual(['s-a']);
+    expect(scoped.integrity.contention.subagentTrees).toEqual([]);
+    expect(scoped.integrity.contention.activeFileCollisions).toEqual([]);
+    expect(scoped.integrity.rescues.totalCount).toBe(0);
+    expect(scoped.integrity.hygieneTotals.assertionsWeakened).toBe(0);
   });
 });

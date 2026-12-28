@@ -49,15 +49,15 @@ describe('ViewHeader', () => {
     unmount();
   });
 
-  it('renders eyebrow when provided', async () => {
+  it('omits eyebrows above the H1 even when deprecated eyebrow prop is passed', async () => {
     const ViewHeader = await loadViewHeader();
     const { container, unmount } = renderComponent(ViewHeader, {
       eyebrow: 'Configure',
       title: 'Settings',
     });
 
-    expect(container.textContent).toContain('Configure');
-    expect(container.textContent).toContain('Settings');
+    expect(container.querySelector('h1').textContent).toBe('Settings');
+    expect(container.textContent).not.toContain('Configure');
 
     unmount();
   });
@@ -71,7 +71,7 @@ describe('ViewHeader', () => {
     unmount();
   });
 
-  it('renders a "Demo data" pill beside the eyebrow when demo is set (FOLLOW-UP #6)', async () => {
+  it('renders a "Demo data" pill beside the H1 when demo is set', async () => {
     const ViewHeader = await loadViewHeader();
     const { container, unmount } = renderComponent(ViewHeader, {
       eyebrow: 'Replay',
@@ -79,8 +79,9 @@ describe('ViewHeader', () => {
       demo: true,
     });
 
-    expect(container.textContent).toContain('Replay');
-    expect(container.textContent).toContain('Demo data');
+    expect(container.querySelector('h1').textContent).toBe('Session replay');
+    expect(container.textContent).toContain('Demo Data');
+    expect(container.textContent).not.toContain('Replay');
 
     unmount();
   });
@@ -92,7 +93,7 @@ describe('ViewHeader', () => {
       title: 'Session replay',
     });
 
-    expect(container.textContent).not.toContain('Demo data');
+    expect(container.textContent).not.toContain('Demo Data');
 
     unmount();
   });

@@ -1,15 +1,17 @@
+import { lazy, Suspense } from 'react';
 import { navigateToReplay } from '../../lib/router.js';
 import type { SessionSummary } from '@seorak/types';
 import type { Intervention, OverviewSnapshot } from '../../lib/apiSchemas.js';
 import type { DetailDrills } from '../../hooks/useDetailDrills.js';
-import LiveNowView from './LiveNowView.js';
-import UsageDetailView from './UsageDetailView/UsageDetailView.js';
-import OutcomesDetailView from './OutcomesDetailView/OutcomesDetailView.js';
-import ActivityDetailView from './ActivityDetailView/ActivityDetailView.js';
-import ToolsDetailView from './ToolsDetailView/ToolsDetailView.js';
-import CodebaseDetailView from './CodebaseDetailView/CodebaseDetailView.js';
 import type { RangeDays } from './overview-utils.js';
 import type { DataStatus } from '../../lib/stores/pollingTypes.js';
+
+const LiveNowView = lazy(() => import('./LiveNowView.js'));
+const UsageDetailView = lazy(() => import('./UsageDetailView/UsageDetailView.js'));
+const OutcomesDetailView = lazy(() => import('./OutcomesDetailView/OutcomesDetailView.js'));
+const ActivityDetailView = lazy(() => import('./ActivityDetailView/ActivityDetailView.js'));
+const ToolsDetailView = lazy(() => import('./ToolsDetailView/ToolsDetailView.js'));
+const CodebaseDetailView = lazy(() => import('./CodebaseDetailView/CodebaseDetailView.js'));
 
 export interface DetailDrillRouterProps {
   /** The shared drill chain (one query-param per detail category). */
@@ -74,89 +76,104 @@ export function DetailDrillRouter({
 
   if (live.shifted) {
     return (
-      <LiveNowView
-        liveSessions={liveSessions}
-        filesInPlay={overview.codebase.filesInPlay}
-        focusSessionId={focusSessionId}
-        onBack={closeAll}
-        backLabel={backLabel}
-        scopeLabel={scopeLabel}
-        onOpenReplay={(sessionId, repoId) => {
-          closeAll();
-          navigateToReplay(sessionId, repoId);
-        }}
-      />
+      <Suspense fallback={null}>
+        <LiveNowView
+          liveSessions={liveSessions}
+          filesInPlay={overview.codebase.filesInPlay}
+          integrity={overview.integrity}
+          focusSessionId={focusSessionId}
+          onBack={closeAll}
+          backLabel={backLabel}
+          scopeLabel={scopeLabel}
+          onOpenReplay={(sessionId, repoId) => {
+            closeAll();
+            navigateToReplay(sessionId, repoId, rangeDays);
+          }}
+        />
+      </Suspense>
     );
   }
   if (usage.shifted) {
     return (
-      <UsageDetailView
-        overview={overview}
-        initialTab={usage.param}
-        onBack={usage.close}
-        rangeDays={rangeDays}
-        onRangeChange={onRangeChange}
-        backLabel={backLabel}
-        onOpenProject={
-          onOpenProject
-            ? (repoId) => {
-                usage.close();
-                onOpenProject(repoId);
-              }
-            : undefined
-        }
-      />
+      <Suspense fallback={null}>
+        <UsageDetailView
+          overview={overview}
+          initialTab={usage.param}
+          onBack={usage.close}
+          rangeDays={rangeDays}
+          onRangeChange={onRangeChange}
+          backLabel={backLabel}
+          onOpenProject={
+            onOpenProject
+              ? (repoId) => {
+                  usage.close();
+                  onOpenProject(repoId);
+                }
+              : undefined
+          }
+        />
+      </Suspense>
     );
   }
   if (outcomes.shifted) {
     return (
-      <OutcomesDetailView
-        overview={overview}
-        fired={interventions}
-        firedStatus={interventionsStatus}
-        initialTab={outcomes.param}
-        onBack={outcomes.close}
-        rangeDays={rangeDays}
-        onRangeChange={onRangeChange}
-        backLabel={backLabel}
-      />
+      <Suspense fallback={null}>
+        <OutcomesDetailView
+          overview={overview}
+          fired={interventions}
+          firedStatus={interventionsStatus}
+          initialTab={outcomes.param}
+          onBack={outcomes.close}
+          rangeDays={rangeDays}
+          onRangeChange={onRangeChange}
+          backLabel={backLabel}
+        />
+      </Suspense>
     );
   }
   if (activity.shifted) {
     return (
-      <ActivityDetailView
-        overview={overview}
-        initialTab={activity.param}
-        onBack={activity.close}
-        rangeDays={rangeDays}
-        onRangeChange={onRangeChange}
-        backLabel={backLabel}
-      />
+      <Suspense fallback={null}>
+        <ActivityDetailView
+          overview={overview}
+          fired={interventions}
+          firedStatus={interventionsStatus}
+          initialTab={activity.param}
+          onBack={activity.close}
+          rangeDays={rangeDays}
+          onRangeChange={onRangeChange}
+          backLabel={backLabel}
+        />
+      </Suspense>
     );
   }
   if (tools.shifted) {
     return (
-      <ToolsDetailView
-        overview={overview}
-        initialTab={tools.param}
-        onBack={tools.close}
-        rangeDays={rangeDays}
-        onRangeChange={onRangeChange}
-        backLabel={backLabel}
-      />
+      <Suspense fallback={null}>
+        <ToolsDetailView
+          overview={overview}
+          initialTab={tools.param}
+          onBack={tools.close}
+          rangeDays={rangeDays}
+          onRangeChange={onRangeChange}
+          backLabel={backLabel}
+        />
+      </Suspense>
     );
   }
   if (codebase.shifted) {
     return (
-      <CodebaseDetailView
-        overview={overview}
-        initialTab={codebase.param}
-        onBack={codebase.close}
-        rangeDays={rangeDays}
-        onRangeChange={onRangeChange}
-        backLabel={backLabel}
-        showCrossRepo={showCrossRepo}
-      />
+      <Suspense fallback={null}>
+        <CodebaseDetailView
+          overview={overview}
+          initialTab={codebase.param}
+          onBack={codebase.close}
+          rangeDays={rangeDays}
+          onRangeChange={onRangeChange}
+          backLabel={backLabel}
+          showCrossRepo={showCrossRepo}
+        />
+      </Suspense>
     );
   }
   return null;

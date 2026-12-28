@@ -1,3 +1,5 @@
+/* Open unboxed narrow-viewport notice (2234ba90 / DESIGN_LANGUAGE.md). */
+
 .shell {
   min-height: 100dvh;
   display: flex;
@@ -8,8 +10,9 @@
   background: var(--page-bg);
 }
 
-.inner {
+.card {
   max-width: 26rem;
+  width: 100%;
   text-align: center;
 }
 
@@ -24,8 +27,9 @@
   margin: 0 0 var(--space-sm);
   font-family: var(--display);
   font-size: var(--text-xl);
-  font-weight: 500;
-  letter-spacing: var(--display-spacing, -0.08em);
+  font-weight: 400;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
   color: var(--ink);
 }
 
@@ -39,7 +43,7 @@
 
 .marketLink {
   display: inline-block;
-  margin-top: var(--space-lg);
+  margin-top: var(--space-md);
   font-family: var(--sans);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -47,6 +51,9 @@
   text-decoration: none;
   border-bottom: 1px solid var(--hairline);
   padding-bottom: 2px;
+  transition:
+    color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
 }
 
 .marketLink:hover,

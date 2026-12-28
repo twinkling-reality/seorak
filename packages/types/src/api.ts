@@ -23,6 +23,13 @@
  * belongs to the surface.
  */
 import type { SessionSummary } from "./summary.ts";
+import type {
+  LeakFinding,
+  LeakRangeDays,
+  ResourceKind,
+  ResourceRow,
+  ResourceState,
+} from "./resources.ts";
 
 /**
  * The windowed ranges `/overview` and `/developer-model` accept.
@@ -95,6 +102,33 @@ export interface SessionPageRequest {
   repoId?: string | null;
 }
 
+/** Filters and keyset inputs for one page of the footprint List view. Refs are
+ * the plane's external handles, never local ids or paths. An empty `kinds` or
+ * `states` means no filter, the same as leaving it out. */
+export interface ResourcePageRequest {
+  projectRef?: string | null;
+  kinds?: readonly ResourceKind[];
+  states?: readonly ResourceState[];
+  sessionRef?: string | null;
+  cursor?: string | null;
+  limit?: number;
+}
+
+/** One page of the footprint List view, from `GET /resources` on the loopback
+ * plane and, with read metadata around it, from `GET /api/v1/resources`.
+ * `nextCursor` is opaque and sealed to the caller and the filter it was issued
+ * for; null means no later page. */
+export interface ResourcesPage {
+  resources: ResourceRow[];
+  nextCursor: string | null;
+}
+
+/** The leak findings for one range, from `GET /leaks?rangeDays=7|30` on the
+ * loopback plane and, with read metadata around it, from `GET /api/v1/leaks`. */
+export interface LeakFindings {
+  findings: LeakFinding[];
+}
+
 /** One bounded, deterministic page of session summaries. `nextCursor: null`
  * means this readable-history traversal has no later page. */
 export interface SessionPage {
@@ -158,13 +192,16 @@ export const SETTINGS_FAMILIES = [
   "projectThemes",
   "projectMerges",
   "projectArchive",
+  "calendar",
 ] as const;
 export type SettingsFamily = (typeof SETTINGS_FAMILIES)[number];
 
 /** The shape of `GET /settings` and of the echo `PUT /settings` returns: every
  *  family present, each one already resolved to its effective value. Values stay
  *  `unknown` here because persisted operator input is a trust boundary; each
- *  surface runs the family coercer before consuming it. */
+ *  surface runs the family coercer before consuming it. A server from before `calendar`
+ *  answers without it, which reads as undefined: a page offers that setting only when it
+ *  is there. */
 export type SettingsDocument = Record<SettingsFamily, unknown>;
 
 /** The complete, content-free client crash shapes accepted by the worker. */
@@ -206,6 +243,9 @@ export const seorakRoutes = {
   /** Read one idempotent batch receipt without selecting an owner in the URL. */
   compactSyncBatch: (batchId: string): string =>
     `/sync/v1/batches/${encodeURIComponent(batchId)}`,
+  /** Read the newest receipt of one installation, or the one at a sequence of its chain. */
+  compactSyncChain: (installationId: string, sequence?: number): string =>
+    `/sync/v1/chains/${encodeURIComponent(installationId)}${sequence === undefined ? "" : `?sequence=${sequence}`}`,
   /** Owner-lock probe: 200 when the token matches or the worker is open, 401 when armed and wrong. */
   authCheck: (): string => "/auth/check",
   /** Exchange a read credential for, or revoke, an HttpOnly browser session. */
@@ -280,9 +320,73 @@ export const seorakRoutes = {
   sessionOutcome: (sessionId: string): string =>
     `/sessions/${encodeURIComponent(sessionId)}/outcome`,
   replay: (sessionId: string): string => `/replay/${encodeURIComponent(sessionId)}`,
+  /**
+   * First-party footprint routes (ADR 011 decision 9). Served by the collector's
+   * loopback plane only: the self-hosted binding and the hosted worker leave
+   * them out of `/data-plane`, so a surface shows the section as unavailable
+   * there rather than empty. Agents read the same shapes through the
+   * local-only `/api/v1` reads, never through these paths.
+   */
+  /** The content-free footprint summary, optionally scoped to one project. */
+  footprint: (projectRef?: string | null): string =>
+    projectRef ? `/footprint?${new URLSearchParams({ projectRef })}` : "/footprint",
+  /** One page of the List view's resource rows. */
+  resources: (page: ResourcePageRequest = {}): string => {
+    const params = new URLSearchParams();
+    if (page.projectRef) params.set("projectRef", page.projectRef);
+    if (page.kinds && page.kinds.length > 0) params.set("kinds", page.kinds.join(","));
+    if (page.states && page.states.length > 0) params.set("states", page.states.join(","));
+    if (page.sessionRef) params.set("sessionRef", page.sessionRef);
+    if (page.cursor) params.set("cursor", page.cursor);
+    if (page.limit !== undefined) params.set("limit", String(page.limit));
+    const query = params.toString();
+    return query ? `/resources?${query}` : "/resources";
+  },
+  /** Leak findings over a 7 or 30 day range. */
+  leaks: (rangeDays: LeakRangeDays): string => `/leaks?rangeDays=${rangeDays}`,
+  /** Machine capacity verdict for spawning additional sessions (loopback only). */
+  capacity: (sessions?: number): string =>
+    sessions !== undefined
+      ? `/capacity?${new URLSearchParams({ sessions: String(sessions) })}`
+      : "/capacity",
+  /** First-party readiness preflight posture, optionally scoped to one repo (loopback only). */
+  preflight: (repoId?: string | null): string =>
+    repoId ? `/preflight?${new URLSearchParams({ repoId })}` : "/preflight",
+  /** First-party deterministic run verification receipt and handoff readiness (loopback only). */
+  sessionVerify: (sessionId: string): string =>
+    `/sessions/${encodeURIComponent(sessionId)}/verify`,
+  /** First-party local AI account profiles and quota status (loopback only). */
+  accounts: (): string => "/accounts",
+  /** First-party read-only local profile discovery scan (loopback only). */
+  accountsDiscover: (): string => "/accounts/discover",
+  /** First-party manual quota refresh respecting cache and backoff floors (loopback only). */
+  accountsRefresh: (): string => "/accounts/refresh",
+  /** First-party single local account profile update or disconnect (loopback only). */
+  account: (accountRef: string): string =>
+    `/accounts/${encodeURIComponent(accountRef)}`,
+  /** First-party grounded stat chat over Seorak read projections. */
+  chat: (): string => "/chat",
+  /** First-party loopback local/BYOK chat synthesis settings (loopback only). */
+  chatConfig: (): string => "/chat/config",
+  /** Earliest timestamp in local SQLite history for lifecycle coverage notices (loopback only). */
+  historyReach: (): string => "/history-reach",
+  /** First-party local-only project icon availability and custom override inventory (loopback only). */
+  projectIcons: (): string => "/project-icons",
+  /** First-party local-only project icon read, custom upload, or reset (loopback only). */
+  projectIcon: (repoId: string): string =>
+    `/project-icons/${encodeURIComponent(repoId)}`,
+  /** Owner write that queues one `ResourceActionRequest` for the runner. The
+   * plane checks content type, Origin, and its CSRF token before reading the body. */
+  actions: (): string => "/actions",
   /** Versioned third-party period summary. Auth uses the integration principal only. */
   privatePeriodSummary: (days: number): string =>
     `/api/v1/period-summary?days=${encodeURIComponent(String(days))}`,
+  /** Versioned account-wide provider limit snapshots. */
+  privateUsageLimits: (): string => "/api/v1/usage-limits",
+  /** Versioned live session read: presence and state, no selector. */
+  privateLive: (): string => "/api/v1/live",
+  /** Versioned project repository names, under the owner's opt-in. No selector. */
+  privateProjects: (): string => "/api/v1/projects",
   /** Versioned third-party session page using external-only handles. */
   privateSessions: (page: { cursor?: string | null; limit?: number } = {}): string => {
     const params = new URLSearchParams();
@@ -302,6 +406,20 @@ export const seorakRoutes = {
   /** Versioned third-party content-free Replay lens. */
   privateReplayLens: (sessionRef: string, lens: string): string =>
     `/api/v1/sessions/${encodeURIComponent(sessionRef)}/replay/${encodeURIComponent(lens)}`,
+  /** Versioned third-party preflight posture (machine, active sibling runs, collisions, quota, verification). */
+  privatePreflight: (projectRef?: string | null): string =>
+    projectRef
+      ? `/api/v1/preflight?projectRef=${encodeURIComponent(projectRef)}`
+      : "/api/v1/preflight",
+  /** Versioned third-party deterministic Run Verification Receipt for one session. */
+  privateVerifyRun: (sessionRef: string): string =>
+    `/api/v1/sessions/${encodeURIComponent(sessionRef)}/verify`,
+  /** Versioned third-party empirical per-repository and per-agent scoreboard. */
+  privateScoreboard: (days: number, projectRef?: string | null): string => {
+    const params = new URLSearchParams({ days: String(days) });
+    if (projectRef) params.set("projectRef", projectRef);
+    return `/api/v1/scoreboard?${params}`;
+  },
   privateMcp: (): string => "/mcp/private",
   privateMcpProtectedResourceMetadata: (): string =>
     "/.well-known/oauth-protected-resource/mcp/private",
@@ -344,6 +462,8 @@ export const seorakRoutes = {
    * contract rather than a literal repeated in three packages.
    */
   localDataPlane: (): string => "/data-plane",
+  /** Open local ingest route served on the collector's loopback and self-hosted planes (ADR 010). */
+  localIngest: (): string => "/v1/ingest",
   /** How much of the local record the managed copy holds, plus the exact dates
    *  managed service ends and the hosted copy is deleted. Deliberately outside
    *  the hosted capability gate: a downgraded home must still be able to read

@@ -79,6 +79,16 @@ const PAYLOADS: Record<string, Record<string, unknown>> = {
     session_id: SESSION_ID,
     prompt: "content that is never read",
   },
+  Stop: {
+    hook_event_name: "Stop",
+    session_id: SESSION_ID,
+    stop_hook_active: false,
+  },
+  StopFailure: {
+    hook_event_name: "StopFailure",
+    session_id: SESSION_ID,
+    error: "rate_limit",
+  },
 };
 
 function temp(prefix: string): string {
@@ -132,7 +142,7 @@ afterEach(() => {
 describe("SEORAK_CAPTURE", () => {
   it("has a payload for every installed binding", () => {
     expect(Object.keys(PAYLOADS).sort()).toEqual([...SEORAK_EVENTS].sort());
-    expect(SEORAK_EVENTS).toHaveLength(6);
+    expect(SEORAK_EVENTS).toHaveLength(8);
   });
 
   it("is on unless it is exactly the string 0", () => {
@@ -228,8 +238,8 @@ describe("SEORAK_CAPTURE", () => {
   });
 
   it("gates every hook executable at the shared invocation lease", () => {
-    // The refusal lives in acquireHookInvocationLease, the one call all six
-    // bindings make BEFORE they parse anything. A binding that skipped it, or
+    // The refusal lives in acquireHookInvocationLease, the one call every
+    // binding makes BEFORE it parses anything. A binding that skipped it, or
     // reached the parser first, would capture what the spawner opted out of.
     for (const [event, bin] of Object.entries(EVENT_BINS)) {
       const source = readFileSync(
@@ -240,7 +250,7 @@ describe("SEORAK_CAPTURE", () => {
         "acquireHookInvocationLease",
       );
       expect(source.indexOf("acquireHookInvocationLease")).toBeLessThan(
-        source.indexOf("parseClaudeCodeHook("),
+        source.indexOf("parseAnyHookInput("),
       );
     }
 

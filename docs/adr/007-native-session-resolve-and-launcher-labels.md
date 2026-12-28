@@ -110,11 +110,13 @@ The rules:
   outside the directory the daemon tails, or the id never was a session here. A
   caller that launched the session a moment ago retries; `freshness` says how
   current the answer is.
-- **Restrictions refuse exactly as they do for a sessionRef read.** The project
-  and date checks are one shared function in each authority, so a session outside
-  a credential's project, or straddling its date window, answers
-  `outside-credential-restriction`. That discloses no more than a sessionRef read
-  already does, and it discloses it only to a caller that already holds the id.
+- **A session outside the credential's restrictions is a miss.** The project and
+  date checks are the ones a sessionRef read makes, one shared function in each
+  authority. Amended 2026-12-24: the answer is `not-captured`, as for a session
+  that is not here. It was `outside-credential-restriction`, and that told a
+  credential of one project or of some days that a session it may not see exists.
+  A sessionRef read still says it, because only an answer of Seorak gives out a
+  reference, while a native id can come from anywhere.
 - **The native id goes nowhere.** It is never echoed in a response, never stored,
   never written into a reference, and never audited. Both audits record the closed
   operation `resolve_session` and nothing about the request.
@@ -163,9 +165,10 @@ say it:
   `partial`, the payload (`session`, `outcome`, `result`) is non-null. Only
   `unavailable` carries a null payload. `partial` means the credential's own
   restriction bounded the answer, and `coverage.omissions` says how.
-- **A resolve miss** is always `unavailable` with reason `not-captured` or
-  `outside-credential-restriction`, `coverage.observed` null,
-  `freshness.dataThrough` null, and both session counts zero.
+- **A resolve miss** is always `unavailable` with reason `not-captured`, or
+  `not-retained` for a session from before the history that the read reaches,
+  `coverage.observed` null, `freshness.dataThrough` null, and both session counts
+  zero.
 - **Status codes.** 401 with `WWW-Authenticate: Bearer error="invalid_token"`
   for every credential failure: missing, malformed, unknown, expired, revoked,
   or issued for another audience. 403 with `error="insufficient_scope"` and the
@@ -325,7 +328,10 @@ not read as a launcher label yet, for three reasons:
    directory the daemon tails, so Seorak does not see those sessions at all and
    nothing can be labeled or resolved. A launcher that wants Seorak's measurements
    for Codex must leave `CODEX_HOME` at the developer's default, or the owner must
-   point `SEORAK_CODEX_DIR` at the launcher's.
+   point `SEORAK_CODEX_DIR` at the launcher's. Amended 2026-11-10: the owner can instead add the
+   launcher's roots beside the default with `SEORAK_CODEX_EXTRA_DIRS`, where a
+   `*` segment covers a directory of homes (collector README, Codex capture).
+   Resolve is unchanged: it still finds the session by its native id.
 
 The honest design, deferred until a launcher actually needs it, is an
 owner-declared list: the owner names the originators that count as launchers, and

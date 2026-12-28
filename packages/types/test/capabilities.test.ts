@@ -54,9 +54,7 @@ test("a DECLARED set is the adapter's word and wins, even against the registry",
     verification: "both",
     costScope: "call",
     // Unspoken, so it falls back to the registry like every other absent ledger field.
-    // Claude can sum the tokens it has burned and nobody publishes its ceiling, so it
-    // reports a COUNT and never a percentage.
-    usageWindow: "count",
+    usageWindow: "both",
   });
   assert.equal(canPriceWork(resolveCapabilities("claude-code", declared)), false);
 });
@@ -76,7 +74,7 @@ test("a declared LEDGER field wins over the registry too", () => {
   assert.deepEqual(resolveCapabilities("claude-code", declared), {
     ...declared,
     costScope: "call",
-    usageWindow: "count",
+    usageWindow: "both",
   });
 });
 
@@ -169,6 +167,28 @@ test("claude-code observes both legs of a tool result", () => {
   // leg was dropped by our own hook code until 2026-07-09, which was our bug.
   assert.equal(CC.toolResult, "both");
   assert.equal(canRateToolOutcomes(CC), true);
+});
+
+test("cursor declares cost:'none' and hasTokens:false so it never coins a $0 or 0-token session", () => {
+  const cursor = resolveCapabilities("cursor", undefined);
+  assert.equal(cursor.hasTokens, false);
+  assert.equal(cursor.hasCacheTokens, false);
+  assert.equal(cursor.cost, "none");
+  assert.equal(canPriceWork(cursor), false);
+  assert.equal(canMeasureCacheReuse(cursor), false);
+  assert.equal(canRateToolOutcomes(cursor), true);
+});
+
+test("gemini-cli, antigravity, and opencode resolve to session-scoped estimated pricing and two-legged results", () => {
+  for (const agent of ["gemini-cli", "antigravity", "opencode"] as const) {
+    const caps = resolveCapabilities(agent, undefined);
+    assert.equal(caps.hasTokens, true, agent);
+    assert.equal(caps.hasCacheTokens, true, agent);
+    assert.equal(caps.cost, "estimated", agent);
+    assert.equal(caps.costScope, "session", agent);
+    assert.equal(caps.toolResult, "both", agent);
+    assert.equal(caps.verification, "both", agent);
+  }
 });
 
 test("NO_CAPABILITIES is the floor: every boolean false, every enum its weakest value", () => {

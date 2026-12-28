@@ -11,8 +11,8 @@
  *   2. SESSION IDENTITY — first meta emits ONE session.start anchored on its
  *      byte offset; duplicate metas drop; a reconstructed-state re-parse (the
  *      mid-file restart) reproduces identical event ids; subagent files skip.
- *   3. HONEST-EMPTY — no `errored`, zero tokens, no models, capabilities at
- *      the registry floor, no session.end ever.
+ *   3. HONEST-EMPTY: `errored` only from a result that the rollout states, zero
+ *      tokens, no models, no session.end ever.
  *
  * fs-sandboxed (SEORAK_DIR) so the machine salt and capture-settings cache are
  * test-local; SEORAK_MOMENTUM=0 keeps the builders git/registry-free (the cwd
@@ -21,8 +21,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveCapabilities, type ToolCallEvent } from "@seorak/types";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildCodexSessionIntegrity,
   CODEX_MIN_SUPPORTED_CLI_VERSION,
   initialCodexFileState,
   MAX_PENDING_CALLS,
@@ -30,9 +32,11 @@ import {
   shellExitCode,
   type CodexFileState,
 } from "../src/adapters/codex.ts";
+import { checkEmittable } from "../src/append.ts";
 import { resetCaptureSettingsCache } from "../src/capture-settings.ts";
 import { codexRolloutEventId } from "../src/codex-event-id.ts";
 import { assertEmitSafe } from "../src/emit.ts";
+import { countsInCleanRate } from "../src/integrity/receipt.ts";
 import { captureSettingsPath } from "../src/paths.ts";
 
 let sandbox: string;
@@ -60,6 +64,7 @@ beforeEach(() => {
 const FILE = "rollout-2026-07-10T12-12-14-019f4ccd-0cea-7492-a137-e55d0be08fee.jsonl";
 const SESSION = "019f4ccd-0cea-7492-a137-e55d0be08fee";
 const AT = "2026-07-10T12:12:14.512Z";
+const REPO = { repoId: "r", repoLabel: "r" };
 const CWD = "/tmp/seorak-codex-test-not-a-repo";
 
 /** A rollout line: {timestamp, type, payload} serialized like the real file. */
@@ -158,10 +163,8 @@ describe("SCRUB PROOF: every observed row type, content planted, nothing leaks",
     line("response_item", { type: "function_call_output", call_id: "c7", output: `Wall time: 0.5 seconds\nOutput:\n{"schema":"xcodebuildmcp.output.error","schemaVersion":"1","didError":true,"error":"${M.mcpResult}"}` }),
     line("response_item", { type: "custom_tool_call", name: "apply_patch", call_id: "c8", input: `*** Begin Patch\n${M.diff}\n*** End Patch` }),
     line("response_item", { type: "custom_tool_call", name: "exec", call_id: "c9", input: M.command }),
-    // c8's result. apply_patch's SUCCESS carries `Exit code: 0`, and this is the one that
-    // must go nowhere: the adapter drops the apply_patch CALL row (patch_apply_end is the
-    // applied truth), so there is no held call for this result to land on, and its exit code
-    // reaches no tool.call at all. All 54 `Exit code:` rows in the corpus are this shape.
+    // c8's result. An applied patch opens with `Exit code: 0`. This one has no
+    // patch_apply_end, so the call is emitted here, without a file to name.
     line("response_item", { type: "custom_tool_call_output", call_id: "c8", output: `Exit code: 0\n${M.stdout}` }),
     // c9's result, in the REAL shape `exec` emits: an ARRAY of content blocks whose first
     // text is "Script completed". No exit code, anywhere, on any of its 109 corpus calls.
@@ -192,15 +195,24 @@ describe("SCRUB PROOF: every observed row type, content planted, nothing leaks",
     expect(serialized).not.toContain("/Users/");
   });
 
-  it("emits exactly the designed slice: 1 start + Shell + 2 other + ApplyPatch + 1 prompt + 1 tokens", () => {
+  it("emits exactly the designed slice: 1 start + Shell + 2 other + 2 ApplyPatch + 1 prompt + 1 compact + 1 tokens", () => {
     const { events } = parseAll(CORPUS);
     const kinds = events.map((e) => e.kind);
     expect(kinds.filter((k) => k === "session.start")).toHaveLength(1);
     expect(kinds.filter((k) => k === "session.prompt")).toHaveLength(1);
-    const tools = events.filter((e) => e.kind === "tool.call") as Array<{ toolName: string }>;
+    expect(kinds.filter((k) => k === "session.compact")).toHaveLength(1);
+    const tools = events.filter((e) => e.kind === "tool.call") as Array<{ toolName: string; durationMs?: number }>;
     // exec_command → Shell; the dynamic tool + custom `exec` → other; the
-    // apply_patch REQUEST row is dropped, its patch_apply_end is the ApplyPatch.
-    expect(tools.map((t) => t.toolName).sort()).toEqual(["ApplyPatch", "Shell", "other", "other"]);
+    // patch_apply_end of c1 → ApplyPatch, and so does the request c8, which has no end row
+    // of its own and is emitted at its result.
+    expect(tools.map((t) => t.toolName).sort()).toEqual([
+      "ApplyPatch",
+      "ApplyPatch",
+      "Shell",
+      "other",
+      "other",
+    ]);
+    expect(tools.find((t) => t.toolName === "Shell")?.durationMs).toBe(1200);
     // The one token_count row emits ONE cumulative snapshot, attributed to the model the
     // preceding turn_context named. Its numbers are the de-inclusion: Codex's input(100)
     // INCLUDES its cached(50), so Seorak's cache-EXCLUSIVE input is 50.
@@ -218,7 +230,7 @@ describe("SCRUB PROOF: every observed row type, content planted, nothing leaks",
       },
     ]);
     // Nothing else: outputs / prose / ghost_snapshot all dropped.
-    expect(events).toHaveLength(1 + 1 + 4 + 1);
+    expect(events).toHaveLength(1 + 1 + 1 + 5 + 1);
     // And this slice can never end a session (the reaper owns that).
     expect(kinds).not.toContain("session.end");
   });
@@ -248,17 +260,17 @@ describe("SCRUB PROOF: every observed row type, content planted, nothing leaks",
 // ── 2. session identity + determinism ────────────────────────────────────────
 
 describe("session identity (ADR-T2): one file, one session, one start", () => {
-  it("first meta emits session.start with the registry capabilities + the tool's own version", () => {
+  it("first meta emits session.start with the capabilities of the tool's own version", () => {
     const { events, state } = parseAll([metaLine()]);
     expect(events).toHaveLength(1);
-    const start = events[0] as Record<string, unknown>;
+    const start = events[0] as unknown as Record<string, unknown>;
     expect(start.kind).toBe("session.start");
     expect(start.agent).toBe("codex");
     expect(start.agentVersion).toBe("0.142.5");
     expect(start.sessionId).toBe(SESSION);
     // Tokens/cache/cost are TRUE now that session.tokens carries them (CODEX-CAPTURE
-    // ADR-C9); verification and endReason stay false, the latter permanently.
-    expect(start.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: false, duration: "inferred", verification: "none", costScope: "session", usageWindow: "ratio" });
+    // ADR-C9), and this version writes how a check ended; endReason stays false for good.
+    expect(start.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: false, duration: "inferred", verification: "both", costScope: "session", usageWindow: "ratio" });
     // repoLabel is the basename of the LOCAL-only cwd; the path itself never rides.
     expect(start.repoLabel).toBe("seorak-codex-test-not-a-repo");
     // The TAILER flips startEmitted only after a DURABLE append — the adapter
@@ -267,11 +279,42 @@ describe("session identity (ADR-T2): one file, one session, one start", () => {
     expect(state.startOffset).toBe(0);
   });
 
+  it.each([
+    ["0.115.9", "none"], // below the supported floor no exit code is read
+    ["0.116.0", "both"],
+    ["0.144.2", "both"],
+    ["0.144.3", "none"], // a script hides the commands that it runs
+    ["0.147.0", "none"],
+    ["0.148.0-alpha.1", "both"], // item rows name each of them
+    ["0.180.0", "both"],
+    ["1.0.0", "both"],
+    ["next", "none"],
+    [undefined, "none"],
+  ])("CLI version %s declares verification %s", (cli_version, verification) => {
+    const [start] = parseAll([metaLine({ cli_version })]).events;
+    expect(start).toMatchObject({ kind: "session.start", capabilities: { verification } });
+  });
+
   it("a version string that stopped looking like a version reads 'unknown' (no free-text channel)", () => {
     const { events } = parseAll([
       metaLine({ cli_version: "0.143.0 (/Users/someone/.local/bin/codex)" }),
     ]);
-    expect((events[0] as Record<string, unknown>).agentVersion).toBe("unknown");
+    expect((events[0] as unknown as Record<string, unknown>).agentVersion).toBe("unknown");
+  });
+
+  it.each([
+    ["0.145.0", false], // hides its checks, so a missing one proves nothing
+    ["0.180.0", true],
+  ])("a run of CLI %s with an edit and no check enters the clean rate: %s", (cli_version, counts) => {
+    const changes = { "a.ts": { type: "add", content: "a" } };
+    const { events, state } = parseAll([
+      metaLine({ cli_version }),
+      line("event_msg", { type: "patch_apply_end", call_id: "p", success: true, changes }),
+    ]);
+    const { receipt } = buildCodexSessionIntegrity(SESSION, FILE, 0, AT, state, REPO)!;
+    expect(receipt).toMatchObject({ status: "unverified", editCalls: 1 });
+    const { capabilities } = events.find((event) => event.kind === "session.start")!;
+    expect(countsInCleanRate(receipt, resolveCapabilities("codex", capabilities).verification)).toBe(counts);
   });
 
   it("a row whose timestamp does not parse emits nothing (no dishonest event time)", () => {
@@ -284,11 +327,20 @@ describe("session identity (ADR-T2): one file, one session, one start", () => {
     expect(parseRolloutLine(bad, 0, FILE, state)).toEqual([]);
   });
 
+  it("a row with a year that no event can carry emits nothing, so it cannot stop the tail", () => {
+    const { events, state } = parseAll([
+      metaLine(),
+      line("event_msg", { type: "user_message", message: "go" }, "+010000-01-01T00:00:00.000Z"),
+    ]);
+    expect(events.map((event) => event.kind)).toEqual(["session.start"]);
+    expect(state.lastActivityAt).toBe(AT);
+  });
+
   it("branchWorkType comes from the meta's RECORDED branch when momentum is on, and is a closed enum", () => {
     process.env.SEORAK_MOMENTUM = "1";
     try {
       const { events } = parseAll([metaLine()]);
-      expect((events[0] as Record<string, unknown>).branchWorkType).toBe("feature");
+      expect((events[0] as unknown as Record<string, unknown>).branchWorkType).toBe("feature");
       expect(() => assertEmitSafe(events[0]!)).not.toThrow();
     } finally {
       process.env.SEORAK_MOMENTUM = "0";
@@ -400,16 +452,71 @@ describe("subagent threads skip (ADR-T7): undercount, never inflate or double-co
     expect(state.skip).toBe(true);
   });
 
-  it("any FUTURE non-user thread_source (fork/replay/…) skips too — fail closed", () => {
+  it("a fork or child is known by its FORK FIELDS, whatever its thread_source says", () => {
     // A fork copies parent history; tailing it would re-emit that history under
-    // a NEW session id — a cross-session double count the event-id PK cannot
-    // collapse. Undercount over fabrication.
-    const { events, state } = parseAll([metaLine({ thread_source: "fork" })]);
-    expect(events).toEqual([]);
-    expect(state.skip).toBe(true);
-    // …while the observed benign shapes still emit: "user" and absent.
-    expect(parseAll([metaLine({ thread_source: "user" })]).events).toHaveLength(1);
+    // a NEW session id, a cross-session double count the event-id PK cannot
+    // collapse. Every observed fork and child carries these fields, including
+    // the guardian_review child whose label is not "subagent".
+    for (const extra of [
+      { thread_source: "guardian_review", parent_thread_id: "019f-parent", source: { subagent: { other: "guardian" } } },
+      { thread_source: "some_future_kind", forked_from_id: "019f-parent" },
+      { thread_source: "user", parent_thread_id: "019f-parent" },
+      { forked_from_id: "019f-parent" },
+    ]) {
+      const { events, state } = parseAll([metaLine(extra)]);
+      expect(events).toEqual([]);
+      expect(state.skip).toBe(true);
+    }
+  });
+
+  it("a non-user thread_source WITHOUT fork fields is real work and counts", () => {
+    // Observed: chatgpt_handoff and agent_created_thread start from an empty
+    // history, and an orchestrator such as Halcyonic tags the threads it starts
+    // for the developer with its own label. Dropping them undercounts real work.
+    for (const threadSource of ["user", "halcyonic", "chatgpt_handoff", "agent_created_thread"]) {
+      const { events, state } = parseAll([metaLine({ thread_source: threadSource, source: "vscode" })]);
+      expect(events.map((e) => e.kind)).toEqual(["session.start"]);
+      expect(state.skip).toBe(false);
+    }
     expect(parseAll([metaLine()]).events).toHaveLength(1);
+  });
+});
+
+describe("turn_context model pin: an unnameable model never borrows another's id", () => {
+  const tokenCount = (input: number, output: number) =>
+    line("event_msg", {
+      type: "token_count",
+      info: { total_token_usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 0, total_tokens: input + output } },
+    });
+  const lastModels = (events: unknown[]) => {
+    const tokens = events.filter((e) => (e as { kind: string }).kind === "session.tokens") as Array<{
+      models: Array<{ model: string; inputTokens: number; outputTokens: number }>;
+    }>;
+    return tokens.at(-1)?.models.map((m) => [m.model, m.inputTokens, m.outputTokens]);
+  };
+
+  it("an Ollama tag ships with a dash for its colon, which the event schema refuses", () => {
+    const { events } = parseAll([
+      metaLine(),
+      line("turn_context", { model: "qwen3.6:35b-a3b-nvfp4" }),
+      tokenCount(10, 4),
+    ]);
+    expect(lastModels(events)).toEqual([["qwen3.6-35b-a3b-nvfp4", 10, 4]]);
+    for (const e of events) expect(() => checkEmittable(e)).not.toThrow();
+  });
+
+  it("a model that fails the pin CLEARS the pointer: its tokens drop, never booked to the prior model", () => {
+    const { events } = parseAll([
+      metaLine(),
+      line("turn_context", { model: "gpt-5.6-sol" }),
+      tokenCount(10, 4),
+      line("turn_context", { model: "/Users/me/models/secret.gguf" }),
+      tokenCount(110, 54),
+      line("turn_context", { model: 7 }),
+      tokenCount(210, 104),
+    ]);
+    expect(lastModels(events)).toEqual([["gpt-5.6-sol", 10, 4]]);
+    expect(JSON.stringify(events)).not.toContain("secret.gguf");
   });
 });
 
@@ -441,21 +548,34 @@ describe("tool.call honesty (ADR-T5/T6)", () => {
   it("exec_command and legacy shell both map to the DISTINCT Shell token (never Bash)", () => {
     for (const name of ["exec_command", "shell"]) {
       const { events } = parseAll(toolLines({ type: "function_call", name, call_id: "x", arguments: "{}" }));
-      const call = events[1] as Record<string, unknown>;
+      const call = events[1] as unknown as Record<string, unknown>;
       expect(call.toolName).toBe("Shell");
     }
+  });
+
+  it("an argument list stays one script behind its shell, not loose words", () => {
+    const checkKind = (command: string[]) => {
+      const { state } = parseAll(
+        toolLines({ type: "function_call", name: "shell", call_id: "x", arguments: JSON.stringify({ command }) })
+          .slice(0, -1),
+      );
+      return state.pendingCalls.x!.check?.zero?.kind;
+    };
+    expect(checkKind(["bash", "-lc", "npm test"])).toBe("test");
+    expect(checkKind(["npm", "test"])).toBe("test");
+    expect(checkKind(["bash", "-lc", "echo 'it is npm test'"])).toBeUndefined();
   });
 
   it("the open dynamic-tool vocabulary folds to 'other' (the mcp__ lesson)", () => {
     for (const name of ["tap", "js", "spawn_agent", "build_run_sim", "update_plan", "write_stdin", "view_image"]) {
       const { events } = parseAll(toolLines({ type: "function_call", name, call_id: "x", arguments: "{}" }));
-      expect((events[1] as Record<string, unknown>).toolName).toBe("other");
+      expect((events[1] as unknown as Record<string, unknown>).toolName).toBe("other");
     }
   });
 
   it("a Codex tool.call carries NO per-call tokens (they are session-scoped)", () => {
     const { events } = parseAll(toolLines({ type: "function_call", name: "exec_command", call_id: "x", arguments: "{}" }));
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     // Tokens are SESSION-scoped for Codex and must stay off the call: a `token_count` row
     // carries no call id (0 of 344 on 0.144.1), so a per-call number here would be an
     // attribution the rollout does not contain. The zeros are the schema's, not a claim;
@@ -478,13 +598,13 @@ describe("tool.call honesty (ADR-T5/T6)", () => {
       line("response_item", { type: "function_call", name: "exec_command", call_id: "x", arguments: "{}" }, calledAt),
       line("response_item", { type: "function_call_output", call_id: "x", output: execResult(0) }, returnedAt),
     ]);
-    expect((events[1] as Record<string, unknown>).at).toBe(calledAt);
+    expect((events[1] as unknown as Record<string, unknown>).at).toBe(calledAt);
   });
 });
 
 // ── 4. the error leg (ADR-C5) + deferred emission (ADR-C13) ──────────────────
 
-describe("the error leg: `errored` rides SHELL calls only, from the header only", () => {
+describe("the error leg: `errored` of a command comes from the header only, never from its output", () => {
   /** A call and its result, as two rows. */
   const shell = (output: unknown, callId = "x") => [
     metaLine(),
@@ -574,30 +694,176 @@ describe("the error leg: `errored` rides SHELL calls only, from the header only"
     expect("errored" in call!).toBe(false);
   });
 
-  it("APPLY_PATCH's exit code reaches NO tool.call (its call row is dropped by design)", () => {
-    // All 54 `Exit code:` rows in the corpus are apply_patch's. The adapter drops the
-    // apply_patch CALL row because patch_apply_end is the applied truth, so there is no held
-    // call for this result to land on. Routing it anywhere would be a fabricated 0% error
-    // rate: a FAILED apply_patch emits no `Exit code:` line at all, only prose.
-    const { events } = parseAll([
-      metaLine(),
-      line("response_item", { type: "custom_tool_call", name: "apply_patch", call_id: "p", input: "*** Begin Patch" }),
-      line("response_item", { type: "custom_tool_call_output", call_id: "p", output: "Exit code: 0\nSuccess." }),
+  describe("a patch", () => {
+    const request = line("response_item", { type: "custom_tool_call", name: "apply_patch", call_id: "p", input: "*** Begin Patch" });
+    const result = (output: string) =>
+      line("response_item", { type: "custom_tool_call_output", call_id: "p", output });
+    const changes = { "/repo/a.ts": { type: "update", unified_diff: "+b\n-a", move_path: null } };
+    const legacyEnd = (success: boolean) =>
+      line("event_msg", { type: "patch_apply_end", call_id: "p", success, changes });
+    const itemEnd = (status: string) =>
+      line("event_msg", { type: "item_completed", item: { type: "FileChange", id: "p", changes, status } });
+    const patches = (rows: string[]) => {
+      const { events, state } = parseAll([metaLine(), ...rows]);
+      expect(state.pendingCalls).toEqual({});
+      const receipt = buildCodexSessionIntegrity(SESSION, FILE, 0, AT, state, REPO)!.receipt;
+      return {
+        errored: events.filter((e): e is ToolCallEvent => e.kind === "tool.call").map((e) => e.errored),
+        editCalls: receipt.editCalls,
+      };
+    };
+
+    it.each([
+      ["its end row", [request, legacyEnd(true), result("Exit code: 0\nSuccess.")]],
+      ["the end row of a newer CLI", [request, itemEnd("completed"), result("Exit code: 0\nSuccess.")]],
+      ["its result alone", [request, result("Exit code: 0\nWall time: 0.1 seconds")]],
+    ])("that was applied is one edit, by %s", (_name, rows) => {
+      expect(patches(rows)).toEqual({ errored: [false], editCalls: 1 });
+    });
+
+    it.each([
+      ["whose text did not match", [request, result("apply_patch verification failed: Failed to find expected lines")]],
+      ["the user refused", [request, result("patch rejected: rejected by user approval settings")]],
+      ["the user refused in a newer CLI", [request, itemEnd("declined"), result("approval request failed")]],
+      ["with an end row that says so", [request, legacyEnd(false), result("Exit code: 1")]],
+    ])("%s is an error and no edit", (_name, rows) => {
+      expect(patches(rows)).toEqual({ errored: [true], editCalls: 0 });
+    });
+
+    it("that was interrupted may have been applied, so its result is unknown and it counts", () => {
+      expect(patches([request, result("aborted by user after 5.6s")])).toEqual({
+        errored: [undefined],
+        editCalls: 1,
+      });
+    });
+
+    it("that is still held counts in the receipt, so that no check before it vouches for it", () => {
+      const { state } = parseAll([metaLine(), request]);
+      expect(buildCodexSessionIntegrity(SESSION, FILE, 0, AT, state, REPO)!.receipt.editCalls).toBe(1);
+      expect(Object.keys(state.pendingCalls)).toEqual(["p"]);
+    });
+  });
+});
+
+describe("the item rows of CLI 0.148.0 and newer", () => {
+  const second = (n: number) => `2026-07-10T12:12:${String(n).padStart(2, "0")}.000Z`;
+  const item = (value: Record<string, unknown>, at = 30, extra: Record<string, unknown> = {}) =>
+    line("event_msg", { type: "item_completed", turn_id: "t", item: value, ...extra }, second(at));
+  const request = (call_id: string, cmd: string, at = 10) =>
+    line("response_item", { type: "function_call", name: "exec_command", call_id, arguments: JSON.stringify({ cmd }) }, second(at));
+  const result = (call_id: string, header: string, at = 20) =>
+    line("response_item", { type: "function_call_output", call_id, output: `Wall time: 1.0 seconds\n${header}\nOutput:\nx` }, second(at));
+  const script = (at = 10) =>
+    line("response_item", { type: "custom_tool_call", name: "exec", call_id: "cell", input: "x" }, second(at));
+  const scriptEnd = (at = 40) =>
+    line("response_item", { type: "custom_tool_call_output", call_id: "cell", output: "Script completed" }, second(at));
+  const command = (id: string, cmd: string, exit_code: number | null, at = 30, began = 25) =>
+    item(
+      { type: "CommandExecution", id, command: ["/bin/bash", "-lc", cmd], status: "completed", exit_code, duration: { secs: 2, nanos: 500_000_000 } },
+      at,
+      { started_at_ms: Date.parse(second(began)) },
+    );
+  const edit = (id: string, at: number) =>
+    item({ type: "FileChange", id, status: "completed", changes: { "/repo/a.ts": { type: "update", unified_diff: "+b\n-a" } } }, at);
+  const YIELDED = "Process running with session ID 7";
+  const run = (rows: string[]) => {
+    const { events, state } = parseAll([metaLine({ cli_version: "0.180.0" }), ...rows]);
+    return {
+      events,
+      state,
+      calls: events.filter((e): e is ToolCallEvent => e.kind === "tool.call"),
+      receipt: buildCodexSessionIntegrity(SESSION, FILE, 0, AT, state, REPO)!.receipt,
+    };
+  };
+
+  it("are prompts and compactions, without their text", () => {
+    const { events } = run([
+      item({ type: "UserMessage", id: "u", content: [{ type: "text", text: "MARKER_PROMPT" }] }),
+      item({ type: "ContextCompaction", id: "c" }),
+      item({ type: "AgentMessage", id: "a", content: [{ type: "Text", text: "MARKER_PROSE" }] }),
     ]);
-    expect(events.filter((e) => e.kind === "tool.call")).toHaveLength(0);
+    expect(events.map((e) => e.kind)).toEqual(["session.start", "session.prompt", "session.compact"]);
+    expect(JSON.stringify(events)).not.toContain("MARKER");
   });
 
-  it("ApplyPatch itself carries NO errored: patch_apply_end is SUCCESS-ONLY (866 of 866)", () => {
-    // The trap I nearly shipped. `success` looks like a clean boolean error leg, but a FAILED
-    // patch emits no patch_apply_end at all, so `errored: !success` would pin a fabricated
-    // 0% error rate over every patch Codex has ever applied.
-    const { events } = parseAll([
-      metaLine(),
-      line("event_msg", { type: "patch_apply_end", call_id: "c", turn_id: "t", success: true, status: "completed", stdout: "", stderr: "", changes: {} }),
+  it("give a command that outlived its result row the exit code", () => {
+    const { calls } = run([
+      item({ type: "UserMessage", id: "u" }, 5),
+      request("c", "npm test"),
+      result("c", YIELDED),
+      command("c", "npm test", 1),
     ]);
-    const call = events.find((e) => e.kind === "tool.call") as Record<string, unknown>;
-    expect(call.toolName).toBe("ApplyPatch");
-    expect("errored" in call).toBe(false);
+    expect(calls).toMatchObject([
+      { at: second(10), toolName: "Shell", errored: true, verificationKind: "test", verificationPassed: false, durationMs: 2500 },
+    ]);
+  });
+
+  it.each([
+    ["killed when the program ended", 137],
+    ["interrupted", -1],
+  ])("leave the result of a command that was %s open", (_name, exitCode) => {
+    const { calls } = run([
+      item({ type: "UserMessage", id: "u" }, 5),
+      request("c", "npm test"),
+      result("c", YIELDED),
+      command("c", "npm test", exitCode),
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty("errored");
+    expect(calls[0]).not.toHaveProperty("verificationPassed");
+  });
+
+  it("give a command that was killed in the foreground a failure, and leave that of a script open", () => {
+    const { calls } = run([request("c", "ls"), command("c", "ls", 137), command("exec-1", "ls", 137)]);
+    expect(calls.map((call) => call.errored)).toEqual([true, undefined]);
+  });
+
+  it("do not count a command twice when its result row follows", () => {
+    const { calls } = run([
+      request("c", "ls"),
+      command("c", "ls", 0, 15),
+      result("c", "Process exited with code 0"),
+    ]);
+    expect(calls).toMatchObject([{ errored: false }]);
+  });
+
+  it("are the calls of a script, and the script around them is none", () => {
+    const { calls, receipt } = run([
+      script(),
+      edit("exec-1", 20),
+      command("exec-2", "npm test", 0),
+      scriptEnd(),
+    ]);
+    expect(calls.map((c) => [c.toolName, c.at, c.errored])).toEqual([
+      ["ApplyPatch", second(20), false],
+      ["Shell", second(25), false],
+    ]);
+    expect(receipt).toMatchObject({ status: "clean", editCalls: 1, verificationRunsPassed: 1 });
+  });
+
+  it("leave a script that reported nothing as one call", () => {
+    const { calls } = run([script(), scriptEnd()]);
+    expect(calls.map((c) => [c.toolName, c.errored])).toEqual([["other", undefined]]);
+  });
+
+  it("do not let a check vouch for an edit made while it ran", () => {
+    const { receipt } = run([
+      script(),
+      edit("exec-1", 28),
+      command("exec-2", "npm test", 0, 30, 25),
+      scriptEnd(),
+    ]);
+    expect(receipt.status).not.toBe("clean");
+  });
+
+  it("release what an interrupted turn left behind when the next one starts", () => {
+    const { calls, state } = run([
+      request("c", "npm test"),
+      line("event_msg", { type: "task_started", turn_id: "t2" }, second(50)),
+    ]);
+    expect(state.pendingCalls).toEqual({});
+    expect(calls).toMatchObject([{ toolName: "Shell", verificationKind: "test" }]);
+    expect(calls[0]).not.toHaveProperty("errored");
   });
 });
 
@@ -622,7 +888,7 @@ describe("deferred emission (ADR-C13): the call is emitted at its RESULT row", (
       state,
     );
     expect(second).toHaveLength(1);
-    expect((second[0] as Record<string, unknown>).errored).toBe(true);
+    expect((second[0] as unknown as Record<string, unknown>).errored).toBe(true);
     expect(state.pendingCalls).toEqual({}); // released
   });
 
@@ -655,7 +921,7 @@ describe("deferred emission (ADR-C13): the call is emitted at its RESULT row", (
       line("response_item", { type: "function_call_output", call_id: "c", output: "Wall time: 1s\nOutput:\n{}" }),
       line("response_item", { type: "function_call_output", call_id: "a", output: execResult(0) }),
     ]);
-    const calls = events.filter((e) => e.kind === "tool.call") as Array<Record<string, unknown>>;
+    const calls = events.filter((e) => e.kind === "tool.call") as unknown as Array<Record<string, unknown>>;
     expect(calls).toHaveLength(3);
     // b failed, a passed, c is not a shell tool. Each got ITS OWN result, not its neighbour's.
     const byId = new Map(calls.map((c) => [c.eventId, c]));
@@ -852,7 +1118,7 @@ describe("the supported CLI floor: a degraded capture announces itself, and chan
     ]);
     expect(state.skip).toBe(false);
     expect(events.map((e) => e.kind)).toEqual(["session.start", "session.prompt", "tool.call"]);
-    const call = events[2] as Record<string, unknown>;
+    const call = events[2] as unknown as Record<string, unknown>;
     expect(call.toolName).toBe("Shell");
     expect("errored" in call).toBe(false);
     for (const event of events) expect(() => assertEmitSafe(event)).not.toThrow();
@@ -869,23 +1135,30 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
     const { events } = parseAll(
       apply({ "/x/a.ts": { type: "update", unified_diff: "--- a\n+++ b\n@@ -1,2 +1,2 @@\n context\n+new line\n+another\n-old line", move_path: null } }),
     );
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     expect(call.toolName).toBe("ApplyPatch");
     expect(call.linesAdded).toBe(2);
     expect(call.linesRemoved).toBe(1);
   });
 
-  it("an add-file change counts its content's lines; multi-file changes SUM and carry NO single-file identity", () => {
+  it("an add-file change counts its content's lines; multi-file changes emit per-file ApplyPatch events with salted fileId", () => {
     const { events } = parseAll(
       apply({
         "/x/new.ts": { type: "add", content: "l1\nl2\nl3" },
         "/x/old.ts": { type: "update", unified_diff: "+added\n-gone", move_path: null },
       }),
     );
-    const call = events[1] as Record<string, unknown>;
-    expect(call.linesAdded).toBe(4);
-    expect(call.linesRemoved).toBe(1);
-    expect("fileId" in call).toBe(false); // no fabricated pick among N files
+    const patchCalls = events.slice(1) as unknown as Array<Record<string, unknown>>;
+    expect(patchCalls).toHaveLength(2);
+    expect(patchCalls.map((c) => c.toolName)).toEqual(["ApplyPatch", "ApplyPatch"]);
+    expect(patchCalls[0]!.linesAdded).toBe(3);
+    expect(patchCalls[0]!.linesRemoved).toBe(0);
+    expect(patchCalls[1]!.linesAdded).toBe(1);
+    expect(patchCalls[1]!.linesRemoved).toBe(1);
+    expect(patchCalls[0]!.fileId).toMatch(/^[0-9a-f]{64}$/);
+    expect(patchCalls[1]!.fileId).toMatch(/^[0-9a-f]{64}$/);
+    expect(patchCalls[0]!.fileId).not.toBe(patchCalls[1]!.fileId);
+    expect(patchCalls[0]!.eventId).not.toBe(patchCalls[1]!.eventId);
   });
 
   it("a DELETE change counts its content as REMOVED lines — never sign-inverted into added", () => {
@@ -893,7 +1166,7 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
     // the deleted file's content). Counting it as added would fabricate
     // positive lines on the one sanctioned head-to-head stat.
     const { events } = parseAll(apply({ "/x/gone.ts": { type: "delete", content: "a\nb\nc\nd\ne" } }));
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     expect(call.linesAdded).toBe(0);
     expect(call.linesRemoved).toBe(5);
   });
@@ -902,13 +1175,13 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
     const { events } = parseAll(
       apply({ "/x/a.ts": { type: "transmute", content: "x\ny", unified_diff: "+x" } }),
     );
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     expect("linesAdded" in call).toBe(false);
   });
 
   it("a single-file patch carries the salted identity + closed enums, no label by default", () => {
     const { events } = parseAll(apply({ "/x/src/thing.ts": { type: "update", unified_diff: "+a", move_path: null } }));
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     expect(call.fileId).toMatch(/^[0-9a-f]{64}$/);
     expect(call.dirId).toMatch(/^[0-9a-f]{64}$/);
     expect(call.fileCategory).toBe("source");
@@ -920,7 +1193,7 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
 
   it("success !== true → the call still counts but carries NO lines (the edit never applied)", () => {
     const { events } = parseAll(apply({ "/x/a.ts": { type: "update", unified_diff: "+a", move_path: null } }, false));
-    const call = events[1] as Record<string, unknown>;
+    const call = events[1] as unknown as Record<string, unknown>;
     expect(call.toolName).toBe("ApplyPatch");
     expect("linesAdded" in call).toBe(false);
     expect("fileId" in call).toBe(false);
@@ -935,7 +1208,7 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
     resetCaptureSettingsCache();
     try {
       const { events } = parseAll(apply({ "/x/a.ts": { type: "update", unified_diff: "+a\n+b", move_path: null } }));
-      const call = events[1] as Record<string, unknown>;
+      const call = events[1] as unknown as Record<string, unknown>;
       expect("linesAdded" in call).toBe(false);
       expect("fileId" in call).toBe(false);
     } finally {
@@ -948,7 +1221,7 @@ describe("ApplyPatch edit lines (the head-to-head axis) ride patch_apply_end", (
 describe("session.prompt is envelope-only (the prompt text does not exist here)", () => {
   it("user_message → exactly the four envelope keys", () => {
     const { events } = parseAll([metaLine(), line("event_msg", { type: "user_message", message: "MARKER", kind: "plain" })]);
-    const prompt = events[1] as Record<string, unknown>;
+    const prompt = events[1] as unknown as Record<string, unknown>;
     expect(Object.keys(prompt).sort()).toEqual(["at", "eventId", "kind", "sessionId"]);
     expect(prompt.kind).toBe("session.prompt");
   });

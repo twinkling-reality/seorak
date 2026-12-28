@@ -272,7 +272,7 @@ describe("incremental tail (ADR-T1): complete lines only, cursor after durable a
       Buffer.byteLength(lines.join("\n") + "\n", "utf8"),
     );
 
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(0);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(0);
     expect(loggedEvents()).toHaveLength(3);
   });
 
@@ -286,7 +286,7 @@ describe("incremental tail (ADR-T1): complete lines only, cursor after durable a
     // to the one the pre-Phase-3 adapter minted, so a re-tail collapses on the PK.
     const callOffset = Buffer.byteLength(initial.join("\n") + "\n", "utf8");
     appendFileSync(rolloutPath(), execLine("b") + "\n" + execResultLine("b", 1) + "\n", "utf8");
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(1);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(1);
 
     const last = loggedEvents().at(-1)! as SessionEvent & { errored?: boolean };
     expect(last.kind).toBe("tool.call");
@@ -306,7 +306,7 @@ describe("incremental tail (ADR-T1): complete lines only, cursor after durable a
     // The torn line completes AND its result lands. The tool.call emits once, anchored on
     // the CALL row's true offset — proof the torn line was never half-parsed.
     appendFileSync(rolloutPath(), whole.slice(20) + "\n" + execResultLine("a") + "\n", "utf8");
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(1);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(1);
     expect(loggedEvents().at(-1)!.eventId).toBe(codexRolloutEventId(SESSION, FILE, metaBytes));
   });
 
@@ -314,8 +314,8 @@ describe("incremental tail (ADR-T1): complete lines only, cursor after durable a
     const prompts = Array.from({ length: 502 }, () => promptLine());
     writeRollout([metaLine(), ...prompts]); // 503 lines > the 500-row default cap
     expect(await sweepCodexRollouts(ACTIVATED_LONG_AGO)).toBe(500);
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(3);
-    expect(await sweepCodexRollouts("2026-07-10T14:00:00.000Z")).toBe(0);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(3);
+    expect(await sweepCodexRollouts("2026-07-10T12:25:00.000Z")).toBe(0);
     expect(loggedEvents()).toHaveLength(503);
     // No id was minted twice across the three ticks.
     expect(new Set(loggedEvents().map((e) => e.eventId)).size).toBe(503);
@@ -332,23 +332,24 @@ describe("incremental tail (ADR-T1): complete lines only, cursor after durable a
 
 describe("crash recovery (ADR-T2): a re-tail is a PK no-op, never a double count", () => {
   it("a session.start whose append FAILS is retried next tick with the SAME id (never lost)", async () => {
-    // The lost-start window (review finding): the adapter records the file's
-    // identity in state, the append then fails, the state persists. The start
-    // stays OWED (startEmitted false) until durably appended, so the re-read
-    // meta re-emits it — anchored on the persisted offset, same id.
+    // The lost-start window (review finding): the append fails after the
+    // adapter parsed the meta row. A failed batch rolls the adapter state back
+    // with the cursor, so the persisted state records neither the identity nor
+    // the start, and the next tick re-parses the meta row into the same start,
+    // anchored on the same offset, same id.
     writeRollout([metaLine(), execLine("a"), execResultLine("a")]);
     mkdirSync(eventsLogPath()); // appendFile onto a DIRECTORY → EISDIR, a disk failure
     try {
       expect(await sweepCodexRollouts(ACTIVATED_LONG_AGO)).toBe(0);
       const entry = tailState().files[rolloutPath()]!;
-      expect(entry.sessionId).toBe(SESSION);
+      expect(entry.sessionId).toBeNull(); // rolled back with the cursor
       expect(entry.startEmitted).toBe(false); // still owed
       expect(entry.offset).toBe(0); // cursor never advanced past the failed row
     } finally {
       rmSync(eventsLogPath(), { recursive: true, force: true });
     }
 
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(2);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(2);
     const events = loggedEvents();
     expect(events.map((e) => e.kind)).toEqual(["session.start", "tool.call"]);
     expect(events[0]!.eventId).toBe(codexRolloutEventId(SESSION, FILE, 0));
@@ -371,7 +372,7 @@ describe("crash recovery (ADR-T2): a re-tail is a PK no-op, never a double count
       JSON.stringify({ activatedAt: ACTIVATED_LONG_AGO, files: {} }),
       "utf8",
     );
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(3);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(3);
 
     // The local log now holds duplicates — but every re-emitted id is
     // IDENTICAL, so the worker's event_id PK collapses them. Model it as a Set.
@@ -393,57 +394,24 @@ describe("skips and hygiene", () => {
     expect(tailState().files[rolloutPath()]!.skip).toBe(true);
   });
 
-  it("a shrunk rollout holds its cursor, emits nothing, and logs the transition ONCE (X3)", async () => {
-    // Truncated/rewritten in place: re-reading different bytes at the same
-    // coordinates would mint wrong-content event ids that the worker's
-    // event_id PK pins forever, so the cursor must NOT auto-reset to 0.
-    // The first full sweep also clears any leftover shrink-log memory for this
-    // path (the map is module-level), so the assertions below start from zero.
-    writeRollout([metaLine(), execLine("a"), execResultLine("a")]);
-    await sweepCodexRollouts(ACTIVATED_LONG_AGO);
-    const cursor = tailState().files[rolloutPath()]!.offset;
-    const before = loggedEvents().length;
-
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const shrinkLogs = () =>
-      error.mock.calls.filter((c) => String(c[0]).includes("shrank below its cursor")).length;
-    try {
-      // First shrink: the transition logs once.
-      writeRollout([metaLine()]); // rewritten in place, now smaller than the cursor
-      expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(0);
-      expect(shrinkLogs()).toBe(1);
-
-      // A second sweep at the SAME shrunken size stays silent — the cursor never
-      // moves, so without the dedupe this line would fire every tick forever.
-      expect(await sweepCodexRollouts("2026-07-10T13:00:30.000Z")).toBe(0);
-      expect(shrinkLogs()).toBe(1);
-
-      // A FURTHER size change (still below the cursor) is a new transition: re-log.
-      writeRollout([metaLine(), execLine("z")]); // different size, still < cursor
-      expect(await sweepCodexRollouts("2026-07-10T13:01:00.000Z")).toBe(0);
-      expect(shrinkLogs()).toBe(2);
-    } finally {
-      error.mockRestore();
-    }
-    expect(loggedEvents()).toHaveLength(before); // nothing re-emitted across the shrinks
-    expect(tailState().files[rolloutPath()]!.offset).toBe(cursor); // cursor put
-  });
-
-  it("a vanished file's state entry is pruned", async () => {
+  it("a vanished file's state entry is pruned after a week", async () => {
     writeRollout([metaLine()]);
     await sweepCodexRollouts(ACTIVATED_LONG_AGO);
     expect(tailState().files[rolloutPath()]).toBeDefined();
 
     rmSync(rolloutPath());
     await sweepCodexRollouts("2026-07-10T13:00:00.000Z");
+    await sweepCodexRollouts("2026-07-17T12:59:00.000Z");
+    expect(tailState().files[rolloutPath()]).toBeDefined();
+    await sweepCodexRollouts("2026-07-17T13:00:00.000Z");
     expect(tailState().files[rolloutPath()]).toBeUndefined();
   });
 
   it("a FAILED listing prunes nothing: one bad tick must not wipe every cursor", async () => {
     // readdir can fail transiently (permission blip, unmount). That says
     // nothing about the files — pruning on it would force a full re-tail of
-    // every live file (review finding). Cursors survive; a later successful
-    // listing prunes legitimately.
+    // every live file (review finding). Cursors survive; later successful
+    // listings prune legitimately, a week after the first of them.
     writeRollout([metaLine()]);
     await sweepCodexRollouts(ACTIVATED_LONG_AGO);
     expect(tailState().files[rolloutPath()]).toBeDefined();
@@ -453,7 +421,9 @@ describe("skips and hygiene", () => {
     expect(tailState().files[rolloutPath()]).toBeDefined(); // retained
 
     mkdirSync(join(codexRoot, "2026", "07", "10"), { recursive: true }); // root back, file gone
-    await sweepCodexRollouts("2026-07-10T14:00:00.000Z");
+    await sweepCodexRollouts("2026-07-20T14:00:00.000Z");
+    expect(tailState().files[rolloutPath()]).toBeDefined();
+    await sweepCodexRollouts("2026-07-27T14:00:00.000Z");
     expect(tailState().files[rolloutPath()]).toBeUndefined(); // pruned for real
   });
 
@@ -518,7 +488,7 @@ describe("state versioning: only v1 is accepted", () => {
 
     // One new complete row, so the tick genuinely advances and rewrites the state.
     appendFileSync(rolloutPath(), promptLine() + "\n", "utf8");
-    expect(await sweepCodexRollouts("2026-07-10T13:00:00.000Z")).toBe(1);
+    expect(await sweepCodexRollouts("2026-07-10T12:20:00.000Z")).toBe(1);
     expect(loggedEvents().map((e) => e.kind)).toEqual(["session.prompt"]);
 
     const after = tailState();
@@ -526,7 +496,11 @@ describe("state versioning: only v1 is accepted", () => {
     expect(after.activatedAt).toBe(ACTIVATED_LONG_AGO);
     expect(after.files[rolloutPath()]).toEqual({
       ...entry,
-      offset: bytes([...head, promptLine()]), // the only field the tick may move
+      lastActivityAt: AT,
+      offset: bytes([...head, promptLine()]), // cursor + latest row timestamp
+      receipt: null, // the entry held none, and calls already read cannot be counted again
+      mark: { bytes: Buffer.byteLength(promptLine()) + 1, digest: expect.any(String) },
+      waitingCalls: [],
     });
   });
 
@@ -622,7 +596,7 @@ describe("state versioning: only v1 is accepted", () => {
     // than a truncated one. A surviving .tmp would mean the rename leg never ran.
     writeStateFile({ version: 1, activatedAt: ACTIVATED_LONG_AGO, files: {} });
     writeRollout([metaLine(), execLine("a"), execResultLine("a")]);
-    await sweepCodexRollouts("2026-07-10T13:00:00.000Z");
+    await sweepCodexRollouts("2026-07-10T12:20:00.000Z");
     expect(readdirSync(sandbox).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     // ...and the file left behind is complete JSON carrying the whole envelope.
     const after = tailState();
@@ -723,5 +697,69 @@ describe("agent.quota emission (ADR-C15): coalesced, and never gated on token mo
     expect(quota).toBeDefined();
     expect(tokens).toBeDefined();
     expect(quota!.eventId).not.toBe(tokens!.eventId);
+  });
+});
+
+/**
+ * Codex 0.148.0 can keep a thread in a second form. The file says so in its meta row
+ * (`history_mode`), numbers its rows, stores items instead of some of the older events, and
+ * can begin where another file ends, with the total that was reached there. The
+ * `token_count` rows are the same in both forms, and so is what is read from them.
+ */
+describe("token totals whatever the history mode of the rollout", () => {
+  it.each(["legacy", "paginated"])("reads every token_count row of a %s rollout", async (mode) => {
+    let ordinal = 100;
+    const append = (type: string, payload: Record<string, unknown>): void => {
+      const row = { timestamp: AT, ...(mode === "paginated" ? { ordinal: ordinal++ } : {}), type, payload };
+      appendFileSync(rolloutPath(), `${JSON.stringify(row)}\n`, "utf8");
+    };
+    const count = (input: number, cached: number, output: number): void =>
+      append("event_msg", {
+        type: "token_count",
+        info: {
+          total_token_usage: {
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: output,
+            reasoning_output_tokens: 0,
+            total_tokens: input + output,
+          },
+        },
+        rate_limits: null,
+      });
+
+    append("session_meta", {
+      id: SESSION,
+      cwd: "/tmp/seorak-tail-test-cwd",
+      cli_version: "0.148.0",
+      history_mode: mode,
+      ...(mode === "paginated"
+        ? { history_base: { thread_id: SESSION, end_ordinal_exclusive: 100, end_byte_offset: 4_096 } }
+        : {}),
+    });
+    append("turn_context", { model: "gpt-5.5" });
+    count(1_000, 400, 50);
+    await sweepCodexRollouts(ACTIVATED_LONG_AGO);
+
+    // Two rows for one sweep: the newest total stands for both.
+    append("event_msg", { type: "item_completed", item: { type: "Reasoning" } });
+    count(1_500, 700, 80);
+    count(2_100, 1_200, 95);
+    await sweepCodexRollouts(ACTIVATED_LONG_AGO);
+
+    append("event_msg", { type: "task_complete" });
+    count(2_600, 1_500, 120);
+    await sweepCodexRollouts(ACTIVATED_LONG_AGO);
+
+    const totals = loggedEvents().flatMap((event) =>
+      event.kind === "session.tokens"
+        ? event.models.map((m) => [m.model, m.inputTokens, m.cacheReadTokens, m.outputTokens])
+        : [],
+    );
+    expect(totals).toEqual([
+      ["gpt-5.5", 600, 400, 50],
+      ["gpt-5.5", 900, 1_200, 95],
+      ["gpt-5.5", 1_100, 1_500, 120],
+    ]);
   });
 });

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState, useEffect, type ReactNode } from 'react';
+import { Suspense, lazy, useState, useEffect, type CSSProperties, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore, authActions } from './lib/stores/auth.js';
 import {
@@ -8,7 +8,7 @@ import {
   resetPollingState,
   forceRefresh,
 } from './lib/stores/polling.js';
-import { prefetchModel, resetModelStore } from './lib/stores/model.js';
+import { clearRequestCache } from './lib/requestCache.js';
 import { entersWithoutSignIn, probeDataPlane } from './lib/dataPlane.js';
 import { isDemoActive } from './lib/demoMode.js';
 import { useRoute, type Route } from './lib/router.js';
@@ -23,16 +23,20 @@ import {
 import OverviewView from './views/OverviewView/OverviewView.js';
 import Sidebar from './components/Sidebar/Sidebar.js';
 import Banner from './components/Banner/Banner.js';
-import DemoSwitcher from './components/DemoSwitcher/DemoSwitcher.js';
+import {
+  CommandPaletteProvider,
+  useCommandPalette,
+} from './components/CommandPalette/CommandPaletteProvider.js';
 import { ChatProvider, useChat } from './chat/ChatProvider.js';
 import RenderErrorBoundary from './components/RenderErrorBoundary/RenderErrorBoundary.js';
 import { BrandMark } from './brand/brand.js';
 import StatusState from './components/StatusState/StatusState.js';
 import type { HostedGate } from './lib/hostedGate.js';
-import { SystemLoader, SystemNotFound } from './components/system/index.js';
+import { SystemLoader } from './components/system/SystemLoader.js';
 import { RoutePending, RouteTransition, dashboardRouteKey } from './motion/index.js';
 import {
   DesktopShellGate,
+  useCompactDesktopViewport,
   useDashboardShellWide,
 } from './components/DesktopShellGate/DesktopShellGate.js';
 
@@ -43,8 +47,10 @@ const AgentsView = lazy(() => import('./views/AgentsView/AgentsView.js'));
 const SettingsView = lazy(() => import('./views/SettingsView/SettingsView.js'));
 const ReplayView = lazy(() => import('./views/ReplayView/ReplayView.js'));
 const ModelView = lazy(() => import('./views/ModelView/ModelView.js'));
-const DemoView = lazy(() => import('./views/DemoView/DemoView.js'));
+const FootprintView = lazy(() => import('./views/FootprintView/FootprintView.js'));
 const ChatPanel = lazy(() => import('./chat/ChatPanel.js'));
+const CommandPalette = lazy(() => import('./components/CommandPalette/CommandPalette.js'));
+const SystemNotFound = lazy(() => import('./components/system/SystemNotFound.js'));
 
 import styles from './DashboardApp.module.css';
 
@@ -52,8 +58,18 @@ function ViewLoading(): ReactNode {
   return <RoutePending label="Loading view" />;
 }
 
-/** Keep the chat surface out of the dashboard bootstrap and do not fetch its
- * chunk until the keyboard shortcut or trigger actually opens it. */
+/** Keep the command palette out of the bootstrap chunk until opened (⌘P). */
+function DeferredCommandPalette(): ReactNode {
+  const palette = useCommandPalette();
+  if (!palette?.open) return null;
+  return (
+    <Suspense fallback={null}>
+      <CommandPalette />
+    </Suspense>
+  );
+}
+
+/** Keep the liquid-glass chat panel out of the bootstrap chunk until opened. */
 function DeferredChatPanel(): ReactNode {
   const chat = useChat();
   if (!chat?.open) return null;
@@ -64,16 +80,92 @@ function DeferredChatPanel(): ReactNode {
   );
 }
 
-type BootState = 'loading' | 'ready' | 'unauthenticated';
-const SIDEBAR_COLLAPSE_STORAGE_KEY = 'seorak:sidebar-collapsed-v1';
+interface DashboardShellProps {
+  activeView: Route['view'];
+  activeRouteKey: string;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  showError: boolean;
+  pollError: string | null;
+  onDismissError: () => void;
+  sharedEmptyVisible: boolean;
+  activeViewContent: ReactNode;
+}
 
-function readSidebarCollapsed(): boolean {
-  if (typeof window === 'undefined') return true;
+function DashboardShell({
+  activeView,
+  activeRouteKey,
+  sidebarCollapsed,
+  onToggleSidebar,
+  showError,
+  pollError,
+  onDismissError,
+  sharedEmptyVisible,
+  activeViewContent,
+}: DashboardShellProps): ReactNode {
+  const chatOpen = Boolean(useChat()?.open);
+  // Temporarily fold the sidebar rail while Ask is open so the active dashboard
+  // view keeps comfortable horizontal breathing room beside the chat column.
+  const effectiveCollapsed = sidebarCollapsed || chatOpen;
+  const layoutStyle = {
+    '--sidebar-width': effectiveCollapsed
+      ? 'var(--sidebar-width-collapsed)'
+      : 'var(--sidebar-width-expanded)',
+  } as CSSProperties;
+
+  const layoutClass = [
+    styles.layout,
+    effectiveCollapsed ? styles.layoutCollapsed : '',
+    chatOpen ? styles.layoutChatOpen : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div className={layoutClass} style={layoutStyle}>
+      <RenderErrorBoundary label="Sidebar" fallback={SidebarFallback}>
+        <Sidebar
+          activeView={activeView}
+          collapsed={effectiveCollapsed}
+          onToggle={chatOpen ? undefined : onToggleSidebar}
+        />
+      </RenderErrorBoundary>
+
+      <div className={styles.main}>
+        {showError && (
+          <div className={styles.bannerSlot}>
+            <Banner
+              variant="error"
+              actions={[{ label: 'Retry', onClick: forceRefresh }]}
+              onDismiss={onDismissError}
+            >
+              {pollError}
+            </Banner>
+          </div>
+        )}
+
+        <div className={styles.content}>
+          <SharedWorkspaceEmptyState visible={sharedEmptyVisible} />
+          <RouteTransition routeKey={activeRouteKey} preset="dashboard-view">
+            {activeViewContent}
+          </RouteTransition>
+        </div>
+      </div>
+      <DeferredCommandPalette />
+      <DeferredChatPanel />
+    </div>
+  );
+}
+
+type BootState = 'loading' | 'ready' | 'unauthenticated';
+const SIDEBAR_COLLAPSE_STORAGE_KEY = 'seorak:sidebar-collapsed-v2';
+
+function readStoredSidebarCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
   try {
-    // Default to collapsed (stored '0' means explicitly expanded).
-    return localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) !== '0';
+    return localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -84,7 +176,7 @@ interface SidebarFallbackProps {
 function SidebarFallback({ reset }: SidebarFallbackProps): ReactNode {
   return (
     <aside className={styles.sidebarFallback}>
-      <BrandMark size={36} className={styles.sidebarFallbackIcon} />
+      <BrandMark size={28} className={styles.sidebarFallbackIcon} />
       <button onClick={reset} className={styles.sidebarFallbackBtn}>
         Reload sidebar
       </button>
@@ -111,14 +203,6 @@ function SharedWorkspaceEmptyState({
   );
 }
 
-/**
- * What the owner sees when the cell says a capability is not on their plan.
- *
- * Neutral, not danger. The read did not fail; it was answered. Free is complete
- * and local-first, so the sentence has to name what Pro ADDS without implying
- * anything local was taken away — and the retry stays available because an
- * upgrade takes effect on the cell, which this tab cannot observe on its own.
- */
 function HostedGateState({
   gate,
   onRetry,
@@ -143,8 +227,17 @@ export default function DashboardApp(): ReactNode {
   useTheme();
   const [bootCompleted, setBootCompleted] = useState<boolean>(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readSidebarCollapsed());
+  const compactDesktop = useCompactDesktopViewport();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => compactDesktop || readStoredSidebarCollapsed(),
+  );
   const route = useRoute();
+
+  // Auto-collapse below 1200px so narrow desktop panes (768px-1199px) keep full
+  // content room; restore user preference when widening back to >=1200px.
+  useEffect(() => {
+    setSidebarCollapsed(compactDesktop ? true : readStoredSidebarCollapsed());
+  }, [compactDesktop]);
 
   const { token, sessionExpired } = useAuthStore(
     useShallow((s) => ({
@@ -167,9 +260,6 @@ export default function DashboardApp(): ReactNode {
   const isAuthenticated = !!token;
   const hasSnapshot = overviewStatus === 'stale' && !!overviewData;
   const errorDismissed = pollError && dismissedError === pollError;
-  // Only show after 2+ consecutive failures — prevents flicker during dev
-  // server restarts. A plan gate is never an error banner: it is a settled
-  // answer, and it gets the whole content area rather than a retry prompt.
   const showError =
     pollError && !errorDismissed && consecutiveFailures >= 2 && hasSnapshot && !hostedGate;
 
@@ -182,31 +272,34 @@ export default function DashboardApp(): ReactNode {
   useEffect(() => {
     if (bootCompleted && !isAuthenticated) {
       resetPollingState();
-      resetModelStore();
+      clearRequestCache();
+      void import('./lib/stores/model.js').then((m) => m.resetModelStore());
     }
   }, [bootCompleted, isAuthenticated]);
 
-  // Warm the Model cache once, on idle, after Overview lands — so the first click
-  // into Model is instant instead of paying the worker's cold build. prefetchModel
-  // is a one-shot guard and skips in demo (the Model view derives demo locally), so
-  // this never fans out a parallel cold build of every page at boot.
   useEffect(() => {
     if (bootState === 'ready' && isAuthenticated && overviewData && !isDemoActive()) {
-      prefetchModel();
+      void import('./lib/stores/model.js').then((m) => m.prefetchModel());
     }
   }, [bootState, isAuthenticated, overviewData]);
 
-  useEffect(() => {
-    try {
-      if (sidebarCollapsed) {
-        localStorage.removeItem(SIDEBAR_COLLAPSE_STORAGE_KEY);
-      } else {
-        localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, '0');
+  function handleToggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      if (!compactDesktop) {
+        try {
+          if (next) {
+            localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, '1');
+          } else {
+            localStorage.removeItem(SIDEBAR_COLLAPSE_STORAGE_KEY);
+          }
+        } catch {
+          // Ignore storage failures; collapse state still works for this session.
+        }
       }
-    } catch {
-      // Ignore storage failures; collapse state still works for this session.
-    }
-  }, [sidebarCollapsed]);
+      return next;
+    });
+  }
 
   useEffect(() => {
     if (bootState === 'ready' && isAuthenticated && dashboardShellWide) {
@@ -217,21 +310,6 @@ export default function DashboardApp(): ReactNode {
     return undefined;
   }, [bootState, isAuthenticated, dashboardShellWide]);
 
-  // Boot first consumes a control-plane handoff, then asks which data plane it
-  // is on, then restores a product HttpOnly session. Token fragments remain an
-  // emergency/dogfood path only.
-  //
-  // The plane probe is what makes the Free product account-free: a local plane
-  // is the machine that owns the history and requires no operator credential,
-  // so there is nothing to sign in to and the app enters directly. Scoped
-  // integration credentials do not authenticate this first-party path. Anything else — an
-  // unreachable plane, a worker predating the contract, a credentialed remote —
-  // falls through to exactly the behavior that shipped before.
-  //
-  // The descriptor is also where the CONTROL PLANE ORIGIN comes from, which is
-  // why every path below ends with the plane asked exactly once. The two
-  // sign-in branches mint the credential that read needs, so their probe
-  // follows them; the other two already probed on the way in.
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -281,10 +359,6 @@ export default function DashboardApp(): ReactNode {
   const activeRouteKey = dashboardRouteKey(route);
   let activeViewContent: ReactNode = null;
 
-  // One statement for the whole shell, not one per view. `remoteVisibility`
-  // gates /overview, /sessions, /settings, /live, and /developer-model
-  // together, so every hosted view would otherwise render its own version of
-  // the same sentence — and each one used to render it as a breakage.
   if (hostedGate && !isDemoActive()) {
     activeViewContent = (
       <HostedGateState gate={hostedGate} onRetry={forceRefresh} />
@@ -335,6 +409,14 @@ export default function DashboardApp(): ReactNode {
         </Suspense>
       </RenderErrorBoundary>
     );
+  } else if (activeView === 'footprint') {
+    activeViewContent = (
+      <RenderErrorBoundary label="FootprintView" resetKey={activeView}>
+        <Suspense fallback={<ViewLoading />}>
+          <FootprintView />
+        </Suspense>
+      </RenderErrorBoundary>
+    );
   } else if (activeView === 'settings') {
     activeViewContent = (
       <RenderErrorBoundary label="SettingsView" resetKey={activeView}>
@@ -343,64 +425,35 @@ export default function DashboardApp(): ReactNode {
         </Suspense>
       </RenderErrorBoundary>
     );
-  } else if (activeView === 'demo') {
-    activeViewContent = (
-      <RenderErrorBoundary label="DemoView" resetKey={activeView}>
-        <Suspense fallback={<ViewLoading />}>
-          <DemoView />
-        </Suspense>
-      </RenderErrorBoundary>
-    );
   } else if (activeView === 'not-found') {
-    activeViewContent = <SystemNotFound />;
+    activeViewContent = (
+      <Suspense fallback={null}>
+        <SystemNotFound />
+      </Suspense>
+    );
   }
 
   return (
     <DesktopShellGate wide={dashboardShellWide}>
-      {/* ChatProvider sits at shell level so every authenticated view shares one
-        * conversation and the Cmd/Ctrl+K toggle; the panel itself portals to body. */}
       <WorkspaceContextProvider>
         <ChatProvider>
-        <div
-          className={sidebarCollapsed ? `${styles.layout} ${styles.layoutCollapsed}` : styles.layout}
-        >
-          <RenderErrorBoundary label="Sidebar" fallback={SidebarFallback}>
-            <Sidebar
+          <CommandPaletteProvider>
+            <DashboardShell
               activeView={activeView}
-              collapsed={sidebarCollapsed}
-              onToggle={() => setSidebarCollapsed((c) => !c)}
+              activeRouteKey={activeRouteKey}
+              sidebarCollapsed={sidebarCollapsed}
+              onToggleSidebar={handleToggleSidebar}
+              showError={Boolean(showError)}
+              pollError={pollError}
+              onDismissError={() => setDismissedError(pollError)}
+              sharedEmptyVisible={
+                activeView === 'overview' &&
+                !!overviewData &&
+                overviewData.usage.totals.sessions === 0
+              }
+              activeViewContent={activeViewContent}
             />
-          </RenderErrorBoundary>
-
-          <div className={styles.main}>
-            {showError && (
-              <div className={styles.bannerSlot}>
-                <Banner
-                  variant="error"
-                  actions={[{ label: 'Retry', onClick: forceRefresh }]}
-                  onDismiss={() => setDismissedError(pollError)}
-                >
-                  {pollError}
-                </Banner>
-              </div>
-            )}
-
-            <div className={styles.content}>
-              <SharedWorkspaceEmptyState
-                visible={
-                  activeView === 'overview' &&
-                  !!overviewData &&
-                  overviewData.usage.totals.sessions === 0
-                }
-              />
-              <RouteTransition routeKey={activeRouteKey} preset="dashboard-view">
-                {activeViewContent}
-              </RouteTransition>
-            </div>
-          </div>
-          <DemoSwitcher />
-          <DeferredChatPanel />
-        </div>
+          </CommandPaletteProvider>
         </ChatProvider>
       </WorkspaceContextProvider>
     </DesktopShellGate>

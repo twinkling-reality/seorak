@@ -1,7 +1,7 @@
 /**
- * ChatThinking — pending state for the Ask surface.
+ * ChatThinking - pending state for the Ask surface.
  *
- * A mono status line with an ink shimmer (processing, not live data — so no
+ * A mono status line with an ink shimmer (processing, not live data - so no
  * lavender). Reusable label prop for future backend phases ("Reading cost",
  * "Checking sessions", etc.).
  */

@@ -1,3 +1,4 @@
+import { chmodSync, lstatSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
 /**
@@ -43,11 +44,28 @@ export function applyWalJournal(database: DatabaseSync): string {
   return mode;
 }
 
+const OWNER_WRITE = 0o200;
+
 /**
- * True when a database is running the journal mode above. Callers that want to
- * report the fallback (status output, tests) ask with this rather than parsing
- * the pragma a second time.
+ * Give the two files that WAL keeps beside a database back to its owner when the
+ * database itself is writable.
+ *
+ * SQLite makes both with the mode the database has at that moment, and an open
+ * that could only read leaves them behind. So a database that was read-only for a
+ * while stayed so for good: the next writable open met a read-only `-shm` and
+ * refused every write. A mode that cannot be set is left for that open to report.
  */
-export function isWalJournal(mode: string): boolean {
-  return mode === "wal";
+export function restoreWalFileModes(databasePath: string): void {
+  try {
+    const mode = lstatSync(databasePath).mode & 0o777;
+    if ((mode & OWNER_WRITE) === 0) return;
+    for (const suffix of ["-shm", "-wal"]) {
+      const file = lstatSync(databasePath + suffix, { throwIfNoEntry: false });
+      if (file?.isFile() && (file.mode & OWNER_WRITE) === 0) {
+        chmodSync(databasePath + suffix, mode);
+      }
+    }
+  } catch {
+    // The open that follows says what is wrong.
+  }
 }

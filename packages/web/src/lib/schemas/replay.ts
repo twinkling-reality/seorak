@@ -9,9 +9,15 @@
 // fabricated keyframe kind is rejected (the load-bearing guard a test asserts).
 
 import { z } from 'zod';
-import type { Keyframe, ReplaySession } from '@seorak/types';
+import {
+  SESSION_COMPACT_TRIGGERS,
+  UNDO_KINDS,
+  type Keyframe,
+  type ReplaySession,
+} from '@seorak/types';
+import { runVerificationReceiptSchema } from './overview/integrity.js';
 
-// The seven moments Seorak can honestly reconstruct from the event log. Mirrors
+// The eight moments Seorak can honestly reconstruct from the event log. Mirrors
 // KeyframeKind exactly; an unknown kind fails parse so a malformed timeline is
 // caught rather than rendered as a blank row.
 export const KEYFRAME_KINDS = [
@@ -21,6 +27,7 @@ export const KEYFRAME_KINDS = [
   'verification-failed',
   'peak-burn',
   'biggest-commit',
+  'session-compact',
   'session-end',
 ] as const;
 
@@ -35,16 +42,18 @@ export const keyframeSchema: z.ZodType<Keyframe> = z.object({
 export const replayMomentSchema = z.object({
   at: z.string(),
   seq: z.number(),
-  kind: z.enum(['tool.call', 'session.notification', 'session.prompt']),
+  kind: z.enum(['tool.call', 'session.notification', 'session.prompt', 'session.compact']),
   toolName: z.string().optional(),
   costUsd: z.number().optional(),
+  durationMs: z.number().optional(),
   errored: z.boolean().optional(),
   verificationKind: z.string().optional(),
   verificationPassed: z.boolean().optional(),
   fileCategory: z.string().optional(),
   fileLanguage: z.string().optional(),
-  undoKind: z.enum(['reset-hard', 'restore', 'clean', 'revert']).optional(),
+  undoKind: z.enum(UNDO_KINDS).optional(),
   notificationType: z.string().optional(),
+  compactTrigger: z.enum(SESSION_COMPACT_TRIGGERS).optional(),
 });
 
 export const replayActivityBucketSchema = z.object({
@@ -72,6 +81,10 @@ export const replaySessionSchema: z.ZodType<ReplaySession> = z.object({
   activity: z.array(replayActivityBucketSchema),
   moments: z.array(replayMomentSchema),
   totals: replayTotalsSchema,
+  parentSessionId: z.string().nullable().optional(),
+  rootSessionId: z.string().nullable().optional(),
+  spawnedSessionIds: z.array(z.string()).optional(),
+  integrity: runVerificationReceiptSchema.nullable().optional(),
 }) as unknown as z.ZodType<ReplaySession>;
 
 export type { Keyframe, ReplaySession };

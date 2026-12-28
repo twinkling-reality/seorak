@@ -46,6 +46,11 @@ const SURFACE_LABELS: Record<DataPlaneSurface, string> = {
   deliveryHealth: 'delivery health',
   publication: 'public presence',
   integrations: 'private API access',
+  footprint: 'the machine footprint',
+  capacity: 'machine capacity',
+  preflight: 'readiness preflight',
+  sessionVerify: 'run verification',
+  accounts: 'connected accounts',
 };
 
 /**

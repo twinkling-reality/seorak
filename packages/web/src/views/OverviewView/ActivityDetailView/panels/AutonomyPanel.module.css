@@ -1,0 +1,214 @@
+/* Ambient Instrument styles for AutonomyPanel (Activity -> Autonomy).
+ * Hairline rules, monochrome ink ramp, semantic warn for human-wait friction,
+ * diagonal hatching (--hatch-free) for idle pauses, zero card boxes. */
+
+.empty {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--soft);
+}
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px 24px;
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.statCell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.statLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.statValue {
+  font-family: var(--mono);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.statSub {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.splitBarWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.splitBar {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 3px;
+  border: 1px solid var(--divider);
+  background: var(--viz-floor);
+}
+
+.segWorking {
+  height: 100%;
+  background: var(--viz-fill);
+  opacity: 0.82;
+}
+
+.segWaiting {
+  height: 100%;
+  background: var(--warn);
+  opacity: 0.85;
+}
+
+.segIdle {
+  height: 100%;
+  background-image: var(--hatch-free);
+  background-color: var(--ghost);
+  border-left: 1px solid var(--divider);
+}
+
+.splitLegend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px 20px;
+  padding-top: 4px;
+}
+
+.legendEntry {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--mono);
+}
+
+.legendHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-table);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.swatchWorking,
+.swatchWaiting,
+.swatchIdle {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.swatchWorking {
+  background: var(--viz-fill);
+  opacity: 0.82;
+}
+
+.swatchWaiting {
+  background: var(--warn);
+  opacity: 0.85;
+}
+
+.swatchIdle {
+  background-image: var(--hatch-free);
+  background-color: var(--ghost);
+  border: 1px solid var(--border-default);
+}
+
+.legendVal {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.legendSub {
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.tablesGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.subhead {
+  margin: 0 0 8px;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+
+.table th {
+  padding: 7px 10px 7px 0;
+  text-align: left;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-table);
+  text-transform: uppercase;
+  color: var(--soft);
+  border-bottom: 1px solid var(--divider);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 9px 10px 9px 0;
+  color: var(--ink);
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
+}
+
+.numCol {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.denom {
+  margin-left: 6px;
+  font-size: var(--text-2xs);
+  color: var(--soft);
+}
+
+.toneWarn {
+  color: var(--warn);
+}

@@ -85,14 +85,6 @@ export const LOOPBACK_BINDING: LoopbackBinding = Object.freeze({
 /* Admission                                                                   */
 /* -------------------------------------------------------------------------- */
 
-/**
- * `not-local` is a POSITIONAL refusal (403) and `unauthenticated` is a missing
- * or wrong credential (401). They are distinct so the plane can answer a browser
- * the way it expects, and they are checked in that order so a request arriving
- * under the wrong name learns nothing about the credential.
- */
-export type Admission = "admitted" | "not-local" | "unauthenticated";
-
 export type PositionalAdmission =
   | { readonly admitted: true; readonly origin: string }
   | { readonly admitted: false };
@@ -217,7 +209,14 @@ export function admitRequestPosition(
     : admitSelfHostedPosition(binding, req);
 }
 
-/** Operator ownership for ordinary and management routes, after position. */
+/**
+ * Operator ownership for ordinary and management routes, after position.
+ *
+ * A POSITIONAL refusal is a 403 and `unauthenticated` is a missing or wrong
+ * credential (401). They are distinct so the plane can answer a browser the way
+ * it expects, and they are checked in that order so a request arriving under
+ * the wrong name learns nothing about the credential.
+ */
 export function admitOperatorRequest(
   binding: PlaneBinding,
   req: IncomingMessage,
@@ -233,15 +232,6 @@ export function admitOperatorRequest(
   return timingSafeEqual(digestOf(presented), binding.credentialDigest)
     ? "admitted"
     : "unauthenticated";
-}
-
-export function admitRequest(
-  binding: PlaneBinding,
-  req: IncomingMessage,
-): Admission {
-  const position = admitRequestPosition(binding, req);
-  if (!position.admitted) return "not-local";
-  return admitOperatorRequest(binding, req);
 }
 
 /* -------------------------------------------------------------------------- */

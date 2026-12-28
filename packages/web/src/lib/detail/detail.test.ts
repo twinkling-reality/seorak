@@ -5,8 +5,8 @@ import {
   periodChangePct,
 } from './periodDelta.js';
 import { aggregateSessionsByDow } from './activityRollups.js';
-import { groupFiredByKind } from './interventionDisplay.js';
-import type { Intervention } from '@seorak/types';
+import { groupFiredByKind, thresholdCards } from './interventionDisplay.js';
+import { DEFAULT_THRESHOLDS, type Intervention } from '@seorak/types';
 
 describe('detail/periodDelta', () => {
   it('hasPriorPeriodDelta is false when previous is null', () => {
@@ -40,5 +40,36 @@ describe('detail/interventionDisplay', () => {
     ] as Intervention[];
     const grouped = groupFiredByKind(fired);
     expect(grouped[0]).toMatchObject({ kind: 'cost_spike', count: 2 });
+  });
+
+  it('thresholdCards formats full_machine with "and" joiner and stuck_loop with "or"', () => {
+    const cards = thresholdCards(DEFAULT_THRESHOLDS);
+    const fullMachine = cards.find((c) => c.kind === 'full_machine');
+    const machineMemory = cards.find((c) => c.kind === 'machine_memory');
+    const stuckLoop = cards.find((c) => c.kind === 'stuck_loop');
+    const fileCollision = cards.find((c) => c.kind === 'file_collision');
+    const staleVerification = cards.find((c) => c.kind === 'stale_verification');
+    expect(fullMachine).toMatchObject({
+      label: 'Machine already full',
+      value: 'load at one full set of cores and a 2-core command',
+    });
+    expect(machineMemory).toMatchObject({
+      label: 'Memory pressure',
+      value: '4 GiB memory reserve or 256 MiB/min swap growth',
+    });
+    expect(stuckLoop?.value).toContain(' or ');
+    expect(fileCollision).toMatchObject({
+      label: 'File collision',
+      value: 'Event-driven',
+    });
+    expect(staleVerification).toMatchObject({
+      label: 'Stale verification',
+      value: '1 unverified edit',
+    });
+
+    const pluralCards = thresholdCards({ ...DEFAULT_THRESHOLDS, staleVerificationEdits: 3 });
+    expect(pluralCards.find((c) => c.kind === 'stale_verification')?.value).toBe(
+      '3 unverified edits',
+    );
   });
 });

@@ -31,21 +31,24 @@ import {
   commitStatsFromMomentum,
 } from './codebase.js';
 import {
-  CODEX_DEMO_COST,
+  NON_CLAUDE_DEMO_COST,
   buildByAgent,
   buildAgentOutcomes,
   buildAgentModels,
   buildAgentDaily,
   buildAgentHourly,
 } from './agents.js';
+import { buildBaselineIntegrity } from './integrity.js';
+import { buildBaselineMachine } from './machine.js';
+import { buildBaselinePerformance } from './performance.js';
 
 export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): OverviewSnapshot {
   const nowMs = Date.now();
   const live = buildLiveSessions();
   const claudeLive = live.filter((s) => s.agent === 'claude-code');
-  const totalCost = Math.round(claudeLive.reduce((s, x) => s + (x.costUsd ?? 0), 0) * 100) / 100;
+  const totalCost = Math.round(live.reduce((s, x) => s + (x.costUsd ?? 0), 0) * 100) / 100;
   const totalCalls = live.reduce((s, x) => s + x.toolCallCount, 0);
-  // byTool vocabulary is Claude-only; do not inflate Claude tool shares with Codex calls.
+  // byTool vocabulary is Claude-only; do not inflate Claude tool shares with other adapters' calls.
   const claudeLiveCalls = claudeLive.reduce((s, x) => s + x.toolCallCount, 0);
 
   const dailyTrends = buildDailyTrends(rangeDays);
@@ -54,14 +57,21 @@ export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): Overvie
   const stuckIds = live.filter((x) => x.status === 'stuck').map((x) => x.sessionId);
   // Aggregate window totals lean on the synthetic history, not just the live
   // board, so the demo reads like a real account with prior sessions.
-  const windowSessions = dailyTrends.reduce((s, d) => s + d.sessions, 0) + live.length;
-  const windowCost =
+  const windowSessions = Math.max(24, dailyTrends.reduce((s, d) => s + d.sessions, 0) + live.length);
+  const windowCost = Math.max(
+    Math.round((NON_CLAUDE_DEMO_COST + 12.5) * 100) / 100,
     Math.round(
       (dailyTrends.reduce((s, d) => s + (d.costUsd ?? 0), 0) + totalCost) * 100,
-    ) / 100;
+    ) / 100,
+  );
+  const claudeCost = Math.round((windowCost - NON_CLAUDE_DEMO_COST) * 100) / 100;
   const historyCalls = Math.round(windowSessions * 24);
   const windowCalls = totalCalls + historyCalls;
   const claudeWindowCalls = claudeLiveCalls + historyCalls;
+  const byAgent = buildByAgent(live, windowSessions, windowCost, claudeWindowCalls);
+  const unpricedSessions = byAgent
+    .filter((a) => a.capabilities.cost === 'none')
+    .reduce((s, a) => s + a.sessions, 0);
 
   // One momentum array feeds BOTH the per-repo board (`usage.momentum`) and the
   // summed `codebase.commitStats`, exactly as the worker derives them, so the
@@ -87,8 +97,8 @@ export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): Overvie
       },
       cost: {
         totalUsd: windowCost,
-        // Both agents can price (CAPABILITY_REGISTRY); coverage is the full window.
-        sessionsWithCost: windowSessions,
+        // Excludes adapters with capabilities.cost === 'none' (Cursor).
+        sessionsWithCost: Math.max(0, windowSessions - unpricedSessions),
         // A believable prior window so the delta pill renders in demo mode.
         delta: { current: windowCost, previous: Math.round(windowCost * 0.82 * 100) / 100 },
       },
@@ -257,13 +267,13 @@ export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): Overvie
       // (retained+overwritten) sessions, floored at >=3 commits. The LIVE path
       // derives this from session.linesurvival, honest-empty until checks accrue.
       lineSurvival: {
-        rate: 0.84,
-        linesAuthored: 1840,
-        linesSurviving: 1546,
-        commitsChecked: 44,
-        sessionsRated: 15,
-        retained: 12,
-        overwritten: 3,
+        rate: 0.83,
+        linesAuthored: 3100,
+        linesSurviving: 2574,
+        commitsChecked: 62,
+        sessionsRated: 24,
+        retained: 19,
+        overwritten: 5,
         unreachable: 2,
         unknown: 0,
       },
@@ -289,24 +299,15 @@ export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): Overvie
       endReasonsByHour: buildEndReasonsByHour(),
     },
     tools: {
-      // Claude vocabulary only — Codex Shell/ApplyPatch must not dilute byTool shares.
+      // Claude vocabulary only - other adapters' tool names do not dilute byTool shares.
       byTool: buildByTool(claudeWindowCalls),
       callStats: { totalCalls: windowCalls, errorRate: 0.07 },
-      // Claude-only byModel uses Claude's share of the window (not the full
-      // headline) so Models + byAgent never disagree by Codex's carve-out.
-      byModel: buildByModel(claudeWindowCalls, Math.max(0, windowCost - (live.some((s) => s.agent === 'codex') ? CODEX_DEMO_COST : 0))),
-      // Dual-agent: Claude + Codex, both capability-shaped (tokens/cost estimated).
-      byAgent: buildByAgent(live, windowSessions, windowCost),
-      // Per-agent OUTCOMES from git — the head-to-head. Reconciles against
-      // outcomes.lineSurvival above; see buildAgentOutcomes.
+      byModel: buildByModel(claudeWindowCalls, claudeCost),
+      byAgent,
       agentOutcomes: buildAgentOutcomes(),
       agentOutcomesUnusable: 2,
-      // Per-agent daily series + model split (Agents Tier 1).
       agentDaily: buildAgentDaily(rangeDays),
-      agentModels: buildAgentModels(
-        claudeWindowCalls,
-        Math.max(0, windowCost - (live.some((s) => s.agent === 'codex') ? CODEX_DEMO_COST : 0)),
-      ),
+      agentModels: buildAgentModels(claudeWindowCalls, claudeCost),
       verification: [
         { kind: 'test', passRate: 0.85, runs: 34, passed: 29 },
         { kind: 'typecheck', passRate: 0.96, runs: 22, passed: 21 },
@@ -314,5 +315,8 @@ export function createBaselineOverview(rangeDays = DEFAULT_PERIOD_DAYS): Overvie
         { kind: 'build', passRate: 0.92, runs: 12, passed: 11 },
       ],
     },
+    machine: buildBaselineMachine(nowMs, rangeDays),
+    integrity: buildBaselineIntegrity(nowMs),
+    performance: buildBaselinePerformance(nowMs, rangeDays),
   };
 }

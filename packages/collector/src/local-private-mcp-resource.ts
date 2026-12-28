@@ -2,11 +2,12 @@ import {
   isLegacyRequest,
   isJsonContentType,
   type AuthInfo,
-  type JSONObject,
 } from "@modelcontextprotocol/server";
 import {
+  LOCAL_PRIVATE_MCP_TOOL_SCOPES,
   PRIVATE_MCP_TOOL_SCOPES,
-  type IntegrationScope,
+  type LocalIntegrationScope,
+  type LocalPrivateMcpToolName,
   type PrivateMcpToolName,
 } from "@seorak/types";
 import {
@@ -20,12 +21,13 @@ import {
   createLocalPrivateMcpHandler,
   createLocalPrivateMcpQueryHandlers,
   createLocalPrivateMcpValidationHandler,
-  signalLocalPrivateMcpQueryRefusals,
+  signalLocalPrivateMcpQueryErrors,
 } from "./local-private-mcp.ts";
+import { LOCAL_ONLY_ROUTE_CLASSES } from "./local-plane-routes.ts";
+import { resourceReturnedCount, type DaemonCapacityReader } from "./local-resource-queries.ts";
 
 export const LOCAL_PRIVATE_MCP_MAX_REQUEST_BYTES = 64 * 1_024;
 export const LOCAL_PRIVATE_MCP_MAX_RESPONSE_BYTES = 256 * 1_024;
-export const LOCAL_PRIVATE_MCP_PROTOCOL_VERSION = "2026-07-28";
 
 export interface LocalPrivateMcpResourceServerOptions {
   /** Fixed canonical endpoint, for example `http://127.0.0.1:4318/mcp/private`. */
@@ -34,6 +36,14 @@ export interface LocalPrivateMcpResourceServerOptions {
   now?: () => Date;
   maxRequestBytes?: number;
   maxResponseBytes?: number;
+  /**
+   * Serve the local-only resource tools. The plane sets this for its loopback
+   * binding only; it defaults to false, so a server built without it lists
+   * exactly the shared catalog.
+   */
+  localOnlyTools?: boolean;
+  /** Injected by tests and gates so `capacity_check` never samples this machine. */
+  readCapacity?: DaemonCapacityReader;
 }
 
 export interface LocalPrivateMcpResourceServer {
@@ -45,8 +55,8 @@ export interface LocalPrivateMcpResourceServer {
 type JsonRecord = Record<string, unknown>;
 
 interface RequestClassification {
-  tool: PrivateMcpToolName | null;
-  requiredScope: IntegrationScope | null;
+  tool: PrivateMcpToolName | LocalPrivateMcpToolName | null;
+  requiredScope: LocalIntegrationScope | null;
   routeClass: LocalIntegrationRouteClass;
 }
 
@@ -123,7 +133,7 @@ async function responseWithinBound(
 function bearerResponse(
   status: 401 | 403,
   error: "invalid_token" | "insufficient_scope",
-  scope?: IntegrationScope,
+  scope?: LocalIntegrationScope,
 ): Response {
   const parameters = [`error=\"${error}\"`];
   if (scope !== undefined) parameters.push(`scope=\"${scope}\"`);
@@ -215,11 +225,27 @@ async function boundedJsonBody(
   }
 }
 
-function classifyRequest(body: JsonRecord): RequestClassification {
+function classifyRequest(
+  body: JsonRecord,
+  localOnlyTools: boolean,
+): RequestClassification {
   if (body.method !== "tools/call") {
     return { tool: null, requiredScope: null, routeClass: "read" };
   }
   const name = record(body.params)?.name;
+  if (
+    localOnlyTools &&
+    typeof name === "string" &&
+    Object.hasOwn(LOCAL_PRIVATE_MCP_TOOL_SCOPES, name)
+  ) {
+    const tool = name as LocalPrivateMcpToolName;
+    return {
+      tool,
+      requiredScope: LOCAL_PRIVATE_MCP_TOOL_SCOPES[tool],
+      // The same table the HTTP routes use.
+      routeClass: LOCAL_ONLY_ROUTE_CLASSES[tool],
+    };
+  }
   if (typeof name !== "string" || !Object.hasOwn(PRIVATE_MCP_TOOL_SCOPES, name)) {
     return { tool: null, requiredScope: null, routeClass: "read" };
   }
@@ -257,7 +283,7 @@ function modernProtocolHeaderOmission(
 
 function authorizationResponse(
   reason: LocalIntegrationDenialReason,
-  requiredScope: IntegrationScope | null,
+  requiredScope: LocalIntegrationScope | null,
 ): Response {
   if (reason === "scope" && requiredScope !== null) {
     return bearerResponse(403, "insufficient_scope", requiredScope);
@@ -276,18 +302,52 @@ function authorizationResponse(
   return bearerResponse(401, "invalid_token");
 }
 
-function auditResult(response: Response, value: unknown, refused: boolean) {
-  const envelope = record(value);
+/**
+ * The JSON-RPC answer in a response body, or null when there is none to read. A
+ * client of the 2025 protocol gets it as the last message of an event stream.
+ */
+async function answerIn(response: Response): Promise<JsonRecord | null> {
+  const body = await response.clone().text();
+  const messages = response.headers.get("content-type")?.includes("text/event-stream")
+    ? body
+      .split(/\r?\n\r?\n/)
+      .map((event) =>
+        event
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice("data:".length))
+          .join("\n"))
+      .filter((data) => data.trim() !== "")
+    : [body];
+  try {
+    return record(JSON.parse(messages.at(-1) ?? ""));
+  } catch {
+    return null;
+  }
+}
+
+function auditResult(
+  response: Response,
+  envelope: JsonRecord | null,
+  refused: boolean,
+  failed: boolean,
+  tool: PrivateMcpToolName | LocalPrivateMcpToolName,
+) {
   const result = record(envelope?.result);
   const structured = record(result?.structuredContent);
   const availability = record(structured?.availability);
   const coverage = record(structured?.coverage);
-  const returnedCount = coverage?.includedSessionCount;
-  const protocolError = !response.ok || envelope?.error !== undefined ||
+  // A resource read counts what it returned exactly as its HTTP route does.
+  const returnedCount = Object.hasOwn(LOCAL_PRIVATE_MCP_TOOL_SCOPES, tool)
+    ? resourceReturnedCount(tool as LocalPrivateMcpToolName, structured)
+    : coverage?.includedSessionCount;
+  const protocolError = !response.ok || envelope === null || envelope.error !== undefined ||
     result?.isError === true;
   return {
     result: refused
       ? "refused" as const
+      : failed
+      ? "internal_error" as const
       : protocolError
       ? "protocol_error" as const
       : availability?.state === "unavailable"
@@ -350,7 +410,9 @@ export function createLocalPrivateMcpResourceServer(
 
   const principals = new WeakMap<AuthInfo, LocalIntegrationPrincipal>();
   const refusals = new WeakSet<AuthInfo>();
-  const validationHandler = createLocalPrivateMcpValidationHandler();
+  const failures = new WeakSet<AuthInfo>();
+  const localOnlyTools = options.localOnlyTools === true;
+  const validationHandler = createLocalPrivateMcpValidationHandler({ localOnlyTools });
   const handler = createLocalPrivateMcpHandler((context) => {
     const principal = context.authInfo === undefined
       ? undefined
@@ -358,16 +420,20 @@ export function createLocalPrivateMcpResourceServer(
     if (principal === undefined) {
       throw new Error("local private MCP handler requires an admitted principal");
     }
-    return signalLocalPrivateMcpQueryRefusals(
+    return signalLocalPrivateMcpQueryErrors(
       createLocalPrivateMcpQueryHandlers(principal, {
         ...(options.directory === undefined
           ? {}
           : { directory: options.directory }),
         ...(options.now === undefined ? {} : { now: options.now }),
+        ...(options.readCapacity === undefined
+          ? {}
+          : { readCapacity: options.readCapacity }),
       }),
       () => refusals.add(context.authInfo!),
+      () => failures.add(context.authInfo!),
     );
-  });
+  }, { localOnlyTools });
 
   return {
     resourceServerUrl,
@@ -418,7 +484,7 @@ export function createLocalPrivateMcpResourceServer(
           officialMethodNotFound = bounded.response;
         }
       }
-      const classification = classifyRequest(parsed.value);
+      const classification = classifyRequest(parsed.value, localOnlyTools);
       const authorization = request.headers.get("authorization");
       const admitted = authorizeLocalIntegrationCredential(authorization ?? undefined, {
         audience: resourceServerUrl.toString(),
@@ -491,14 +557,14 @@ export function createLocalPrivateMcpResourceServer(
       const bytes = bounded.bytes;
 
       if (classification.tool !== null) {
-        let decoded: JSONObject | null = null;
-        try {
-          decoded = await response.clone().json() as JSONObject;
-        } catch {
-          // The official JSON response mode should always be decodable. Audit
-          // the contradiction as a protocol error without storing its body.
-        }
-        const outcome = auditResult(response, decoded, refusals.has(authInfo));
+        const outcome = auditResult(
+          response,
+          // An answer that cannot be read is audited as a protocol error, without its body.
+          await answerIn(response),
+          refusals.has(authInfo),
+          failures.has(authInfo),
+          classification.tool,
+        );
         recordLocalIntegrationQueryAudit(admitted.principal, {
           operation: classification.tool,
           result: outcome.result,

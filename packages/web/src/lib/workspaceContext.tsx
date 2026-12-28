@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { WorkspaceContext } from '@seorak/types';
 import { fetchWorkspaceContext } from './api.js';
+import { isDemoActive } from './demoMode.js';
 
 const WorkspaceContextValue = createContext<WorkspaceContext | null>(null);
 
@@ -18,6 +19,7 @@ export function WorkspaceContextProvider({
   const [value, setValue] = useState<WorkspaceContext | null>(null);
 
   useEffect(() => {
+    if (isDemoActive()) return;
     const controller = new AbortController();
     fetchWorkspaceContext({ signal: controller.signal })
       .then(setValue)

@@ -1,12 +1,14 @@
 // SessionSummary + LiveSnapshot (GET /live).
 import { z } from 'zod';
 import type { SessionSummary } from '@seorak/types';
+import { usagePartialSchema } from './usage-partial.js';
 
 export const sessionSummarySchema: z.ZodType<SessionSummary> = z.object({
   sessionId: z.string(),
   project: z.string(),
   repoId: z.string(),
   agent: z.string(),
+  accountRef: z.string().optional(),
   status: z.enum(['active', 'idle', 'stuck', 'ended']),
   member: z
     .object({
@@ -14,6 +16,9 @@ export const sessionSummarySchema: z.ZodType<SessionSummary> = z.object({
       displayName: z.string(),
     })
     .optional(),
+  parentSessionId: z.string().optional(),
+  rootSessionId: z.string().optional(),
+  depth: z.number().optional(),
   startedAt: z.string(),
   lastEventAt: z.string(),
   endedAt: z.string().optional(),
@@ -33,12 +38,13 @@ export const sessionSummarySchema: z.ZodType<SessionSummary> = z.object({
   // null when the host tool cannot price its work (Codex floor: cost:'none').
   // Defaulting to 0 would fabricate a measured zero for activity-only agents.
   costUsd: z.number().nullable(),
+  partial: usagePartialSchema.optional(),
   burnRateUsdPerMin: z.number().nullable(),
 }) as unknown as z.ZodType<SessionSummary>;
 
 export type { SessionSummary };
 
-// ── LiveSnapshot (GET /live, the fresh zero-D1 head) ─
+// ── LiveSnapshot (GET /live, the fresh head, one bounded page of D1) ─
 //
 // The fast-polled live-session board, split out of /overview (DATA-LAYER
 // §ADR-002). `live` is the SAME SessionSummary[] shape as overview.live — just

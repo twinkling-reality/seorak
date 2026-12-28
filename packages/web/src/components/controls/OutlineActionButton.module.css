@@ -1,6 +1,6 @@
-/* Dashboard outline action — gradient-stroke squircle for secondary movement
-   (edit, cancel paths, recovery). Matches marketing OutlineActionButton visuals
-   using dashboard tokens; not imported from marketing so views stay decoupled. */
+/* Unified Secondary Action Button (DESIGN_LANGUAGE.md).
+   Crisp elevated porcelain/obsidian squircle matching toolbar & section actions:
+   32px height / 11px radius (default), 28px height / 9px radius (`size="sm"`). */
 
 .button {
   position: relative;
@@ -11,39 +11,32 @@
   width: fit-content;
   max-width: 100%;
   height: 32px;
-  padding: 0 14px;
+  padding: 0 13px;
   appearance: none;
   -webkit-appearance: none;
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-xs);
-  color: var(--muted);
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: 11px;
+  color: var(--ink);
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 1px 2px rgba(16, 20, 28, 0.05);
   transition:
     color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion),
     transform var(--motion-fast) var(--motion);
 }
 
-.button::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--ink) 22%, transparent) 0%,
-    color-mix(in srgb, var(--ink) 8%, transparent) 100%
-  );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  pointer-events: none;
-  transition: opacity var(--motion-fast) var(--motion);
+:global([data-theme='dark']) .button {
+  background: #161c28;
+  box-shadow:
+    inset 0 1px 0 rgba(241, 244, 248, 0.08),
+    0 2px 6px rgba(0, 0, 0, 0.24);
 }
 
 .label {
@@ -53,26 +46,36 @@
   font-size: var(--text-xs);
   font-weight: 500;
   letter-spacing: var(--tracking-action);
-  text-transform: uppercase;
   line-height: 1;
 }
 
 .buttonSm {
   height: 28px;
-  padding: 0 12px;
+  padding: 0 11px;
+  border-radius: 9px;
 }
 
 .buttonSm .label {
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 
 .button:hover:not(:disabled) {
-  color: var(--ink);
+  color: var(--lum-sky-ink);
+  background: color-mix(in srgb, var(--lum-sky) 24%, var(--surface-1));
+  border-color: var(--lum-sky-stroke);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--lum-sky-stroke) 16%, transparent);
   transform: translateY(-1px);
 }
 
-.button:hover:not(:disabled)::before {
-  opacity: 0.9;
+:global([data-theme='dark']) .button:hover:not(:disabled) {
+  color: #f0fbff;
+  background: rgba(126, 219, 255, 0.16);
+  border-color: rgba(126, 219, 255, 0.48);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .button:focus-visible {
@@ -81,30 +84,35 @@
 }
 
 .button:disabled {
-  opacity: 0.45;
-  cursor: default;
+  color: var(--soft);
+  background: var(--surface-1);
+  border-color: var(--border-subtle);
+  opacity: 0.55;
+  cursor: not-allowed;
   transform: none;
+  box-shadow: none;
 }
 
 .buttonDanger {
-  color: color-mix(in srgb, var(--danger) 68%, var(--muted));
-}
-
-.buttonDanger::before {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--danger) 28%, transparent) 0%,
-    color-mix(in srgb, var(--danger) 10%, transparent) 100%
-  );
+  color: color-mix(in srgb, var(--danger) 84%, var(--ink));
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
 }
 
 .buttonDanger:hover:not(:disabled) {
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--danger) 56%, transparent);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+:global([data-theme='dark']) .buttonDanger:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, #161c28);
+  border-color: color-mix(in srgb, var(--danger) 56%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .button,
-  .button::before {
+  .button {
     transition: none;
   }
 

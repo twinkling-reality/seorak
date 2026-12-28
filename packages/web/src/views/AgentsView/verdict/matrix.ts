@@ -3,7 +3,7 @@
  * disclosures that keep the error row from being read as a ranking.
  */
 import type { AgentRollup } from '../../../lib/apiSchemas.js';
-import { getToolMeta } from '../../../lib/toolMeta.js';
+import { formatAgentLabel } from '../../../lib/agentLabels.js';
 import { count, fmtCount, formatCost, formatTokens, naturalList } from '../../../lib/voice/index.js';
 
 import { blank, text, type MatrixRow } from './cells.js';
@@ -37,7 +37,7 @@ export function buildAgentsMatrix(byAgent: AgentRollup[]): AgentsMatrix {
   const agents = rankAgents(byAgent);
   const cols = agents.map((a) => ({
     id: a.agent,
-    label: getToolMeta(a.agent).label,
+    label: formatAgentLabel(a.agent),
   }));
 
   const rows: MatrixRow[] = [
@@ -67,7 +67,9 @@ export function buildAgentsMatrix(byAgent: AgentRollup[]): AgentsMatrix {
       label: 'Estimated cost',
       hint: 'Derived estimate when the agent emits priced tokens. Never a fabricated $0.',
       cells: agents.map((a) =>
-        a.costUsd != null ? text(formatCost(a.costUsd, 2)) : blank('unpriced'),
+        a.costUsd != null && a.capabilities.cost !== 'none'
+          ? text(formatCost(a.costUsd, 2))
+          : blank('unpriced'),
       ),
     },
     {
@@ -75,7 +77,9 @@ export function buildAgentsMatrix(byAgent: AgentRollup[]): AgentsMatrix {
       label: 'Tokens',
       hint: 'Input + output when the agent emits tokens. Absent agents stay empty.',
       cells: agents.map((a) =>
-        a.tokensTotal > 0 ? text(formatTokens(a.tokensTotal)) : blank('not reported'),
+        a.capabilities.hasTokens && a.tokensTotal > 0
+          ? text(formatTokens(a.tokensTotal))
+          : blank('not reported'),
       ),
     },
     {
@@ -120,8 +124,8 @@ function matrixDisclosures(agents: AgentRollup[]): string[] {
 
   for (const a of partial) {
     const e = a.errorRate!;
-    const label = getToolMeta(a.agent).label;
-    const others = full.map((f) => getToolMeta(f.agent).label);
+    const label = formatAgentLabel(a.agent);
+    const others = full.map((f) => formatAgentLabel(f.agent));
     const share = Math.round((e.returned / e.calls) * 100);
     const scope = `${label} only tells you how a call went on ${fmtCount(e.returned)} of the ${fmtCount(e.calls)} calls it made, so its error rate covers ${share}% of its work and says nothing about the rest.`;
     out.push(
@@ -136,7 +140,7 @@ function matrixDisclosures(agents: AgentRollup[]): string[] {
   const silent = agents.filter((a) => a.errorRate && a.errorRate.returned === 0 && a.errorRate.calls > 0);
   for (const a of silent) {
     out.push(
-      `${getToolMeta(a.agent).label} made ${count(a.errorRate!.calls, 'tool call')} in this window and none of them reported whether it worked, so it has no error rate rather than a zero one.`,
+      `${formatAgentLabel(a.agent)} made ${count(a.errorRate!.calls, 'tool call')} in this window and none of them reported whether it worked, so it has no error rate rather than a zero one.`,
     );
   }
 

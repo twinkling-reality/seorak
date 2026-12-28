@@ -1,10 +1,15 @@
 :root {
+  --motion-instant: 0ms;
+  --motion-fast: 140ms;
+  --motion-base: 220ms;
+  --motion-slow: 320ms;
+  --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-ease-move: cubic-bezier(0.77, 0, 0.175, 1);
   --motion-route-enter: 220ms;
-  --motion-route-enter-long: 280ms;
-  --motion-route-enter-short: 180ms;
-  --motion-route-y: 6px;
-  --motion-route-y-small: 4px;
-  --motion-route-ease: cubic-bezier(0.2, 0, 0, 1);
+  --motion-route-enter-long: 260ms;
+  --motion-route-enter-short: 160ms;
+  --motion-route-y: 5px;
+  --motion-route-y-small: 3px;
+  --motion-route-ease: var(--motion-ease-out);
   --motion-pending-delay: 220ms;
 }
-

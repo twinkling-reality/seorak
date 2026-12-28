@@ -15,7 +15,7 @@ function fakeFetch(responses: Array<number | Error>) {
   let i = 0;
   const calls: number[] = [];
   const fn = async () => {
-    const r = responses[Math.min(i, responses.length - 1)];
+    const r = responses[Math.min(i, responses.length - 1)]!;
     i += 1;
     calls.push(1);
     if (r instanceof Error) throw r;

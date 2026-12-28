@@ -1,3 +1,6 @@
+/* Floating translucent island navigation rail (DESIGN_LANGUAGE.md).
+   188px expanded / 56px collapsed, 16px outer squircle radius, 10px margin. */
+
 .sidebarWrap {
   position: sticky;
   top: var(--sidebar-margin);
@@ -16,52 +19,57 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  /* The CARD does not scroll. It used to (`overflow-y: auto` here), which meant
-   * a long project list scrolled the logo, the workspace badge, and the whole
-   * primary nav off the top, and ran content under the 20px radius at both
-   * ends. Only .projectList scrolls now, so the fixed furniture stays put and
-   * the rounded corners always clip an inset list rather than a nav item. */
   overflow: hidden;
-  padding: 12px 12px 16px;
-  background: var(--page-bg);
-  border: 1px solid var(--hairline);
-  border-radius: 20px;
+  padding: 12px 10px 14px;
+  background: var(--surface-island);
+  backdrop-filter: var(--surface-glass-blur);
+  -webkit-backdrop-filter: var(--surface-glass-blur);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 8px 28px rgba(18, 21, 28, 0.045);
   transition:
     padding var(--motion-base) var(--motion),
     border-radius var(--motion-base) var(--motion);
 }
 
+:global([data-theme='dark']) .sidebar {
+  box-shadow:
+    inset 0 1px 0 rgba(241, 244, 248, 0.08),
+    0 12px 32px rgba(0, 0, 0, 0.34);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sidebar {
+    background: var(--surface-1);
+  }
+}
+
 .sidebarCollapsed {
-  padding: 14px 6px 18px;
+  padding: 14px 6px 16px;
 }
 
 .sidebarHeader {
   display: flex;
   align-items: center;
-  padding-bottom: 20px;
+  padding-bottom: 18px;
 }
 
 .sidebarCollapsed .sidebarHeader {
   justify-content: center;
 }
 
-/* An identity row, matching .navItem's geometry so it stops being the only
- * bordered, gradient-filled, larger-radius element in a sidebar where every
- * other row states itself with colour alone. It carried the MOST visual weight
- * while being the one thing that is often not clickable at all. */
+/* Workspace identity row with faded hairline separator */
 .workspaceSwitcher {
   position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  /* Full width, like .navItem. Without it the row is shrink-to-fit, which the
-   * collapsed rail's `justify-content: center` then has no room to act on: the
-   * icon sat 13px left of every nav icon (measured), and the ::after divider,
-   * inset 6px from the row's own edges, was drawn only 14px wide. */
   width: 100%;
   min-width: 0;
-  margin: -8px 0 16px;
-  padding: 8px 6px;
+  margin: -6px 0 14px;
+  padding: 7px 6px;
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -70,19 +78,12 @@
   transition: color var(--motion-fast) ease;
 }
 
-/* The same faded hairline WidgetGrid draws between cells: solid across the
- * middle, dissolved before it reaches either end.
- *
- * It is doing semantic work, not decoration. Matching .navItem's geometry and
- * type made this row look exactly like Overview and Compare while doing
- * nothing when it is inert, so the rule marks where identity stops and
- * navigation starts, and the row stops reading as the first nav item. */
 .workspaceSwitcher::after {
   content: '';
   position: absolute;
   left: 6px;
   right: 6px;
-  bottom: -8px;
+  bottom: -7px;
   height: 1px;
   background: linear-gradient(
     to right,
@@ -93,11 +94,6 @@
   );
 }
 
-/* Only the LINKED variant reacts. The plane decides which renders: with no
- * control plane there is no account page to reach, so Sidebar renders an inert
- * `div` — and this rule used to be keyed on the class, so that div lit its
- * border on hover while keeping `cursor: auto`. It invited a click, answered
- * the mouse, and did nothing. */
 a.workspaceSwitcher {
   cursor: pointer;
 }
@@ -108,9 +104,6 @@ a.workspaceSwitcher:focus-visible {
   outline: none;
 }
 
-/* 16px, not 22px, so the label lands on the same left edge as every nav label.
- * The glyph inside is already a 16px svg; the larger box was padding that put
- * this row's text 6px right of the column (measured). Opacity matches .navIcon. */
 .workspaceIcon {
   display: grid;
   place-items: center;
@@ -118,7 +111,7 @@ a.workspaceSwitcher:focus-visible {
   height: 16px;
   flex: 0 0 auto;
   color: var(--soft);
-  opacity: 0.52;
+  opacity: 0.56;
   transition:
     color var(--motion-fast) ease,
     opacity var(--motion-fast) ease;
@@ -150,15 +143,10 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   white-space: nowrap;
 }
 
-/* The same type as .navLabel, not a size down. Matching the row's geometry but
- * leaving the name at 11px against the nav's 12.8px is what made this read as
- * out of place: it sat in the right column at the wrong scale, which looks like
- * a mistake rather than a hierarchy. It is the workspace you are reading, so it
- * belongs at the sidebar's normal voice. */
 .workspaceCopy strong {
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   font-weight: 500;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
 }
 
 .workspaceCopy span {
@@ -167,8 +155,7 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   color: var(--soft);
 }
 
-/* ── Logo ── */
-
+/* Logo */
 .sidebarLogo {
   width: 32px;
   height: 32px;
@@ -193,20 +180,12 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
 }
 
 .sidebarLogo:focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .logoSvg {
-    transition: none;
-  }
-  .sidebarLogo:hover .logoSvg {
-    transform: none;
-  }
-}
-
-/* ── Toggle (straddles right border) ── */
-
+/* Collapse/expand toggle straddling right border */
 .sidebarToggle {
   position: absolute;
   top: 24px;
@@ -217,17 +196,17 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--border-subtle);
   border-radius: 50%;
-  background: var(--page-bg);
+  background: var(--surface-1);
   cursor: pointer;
   color: var(--soft);
   opacity: 0;
   transition:
-    opacity var(--motion-fast) ease,
-    color var(--motion-fast) ease,
-    transform var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease;
+    opacity var(--motion-fast) var(--motion),
+    color var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion);
 }
 
 .sidebarWrap:hover .sidebarToggle,
@@ -242,7 +221,7 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
 
 .sidebarToggle:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-ring) 12%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-ring) 16%, transparent);
 }
 
 .sidebarToggle:active {
@@ -258,8 +237,131 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   transform: rotate(180deg);
 }
 
-/* ── Nav ── */
+/* Refractive glass Jump (Cmd+P) & Ask (Cmd+K) squircle triggers */
+.railTriggers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 14px;
+}
 
+.jumpButton {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.56),
+    0 3px 10px rgba(18, 21, 28, 0.04);
+  transition:
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion);
+}
+
+.askButtonActive {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--lum-sky) 24%, var(--surface-glass-fill-ctrl));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 4px 14px color-mix(in srgb, var(--lum-sky-stroke) 18%, transparent);
+}
+
+:global([data-theme='dark']) .askButtonActive {
+  background: color-mix(in srgb, var(--lum-sky) 18%, var(--surface-glass-fill-ctrl));
+  box-shadow:
+    inset 0 1px 0 rgba(210, 243, 255, 0.16),
+    0 6px 16px rgba(0, 0, 0, 0.28);
+}
+
+:global([data-theme='dark']) .jumpButton {
+  box-shadow:
+    inset 0 1px 0 rgba(241, 244, 248, 0.08),
+    0 6px 16px rgba(0, 0, 0, 0.24);
+}
+
+.jumpButton:hover,
+.jumpButton:focus-visible {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--lum-sky) 22%, var(--surface-glass-fill-ctrl));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 5px 14px color-mix(in srgb, var(--lum-sky-stroke) 16%, transparent);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.jumpButton:active {
+  transform: scale(0.985);
+}
+
+:global([data-theme='dark']) .jumpButton:hover,
+:global([data-theme='dark']) .jumpButton:focus-visible {
+  background: color-mix(in srgb, var(--lum-sky) 16%, var(--surface-glass-fill-ctrl));
+  box-shadow:
+    inset 0 1px 0 rgba(210, 243, 255, 0.14),
+    0 8px 18px rgba(0, 0, 0, 0.3);
+}
+
+.jumpButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.jumpLabel {
+  flex: 1 1 auto;
+  text-align: left;
+  font-weight: 400;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.jumpKbd {
+  flex-shrink: 0;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--soft);
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  line-height: 1.2;
+}
+
+.sidebarCollapsed .jumpButton {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  height: 32px;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  border-radius: var(--radius-xs);
+}
+
+.sidebarCollapsed .jumpButton:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  transform: none;
+  box-shadow: none;
+}
+
+.sidebarCollapsed .jumpLabel,
+.sidebarCollapsed .jumpKbd {
+  display: none;
+}
+
+/* Primary navigation: calm rows with backlit Glacial Sky active wash */
 .sidebarNav {
   display: flex;
   flex-direction: column;
@@ -271,38 +373,77 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 8px 6px;
+  padding: 7px 8px;
   border: none;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
   font: inherit;
   color: var(--muted);
   text-align: left;
   transition:
-    color 0.15s ease,
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion),
     gap var(--motion-base) var(--motion),
     padding var(--motion-base) var(--motion);
   user-select: none;
 }
 
+.navItem:hover {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+
+.navItem:active {
+  transform: scale(0.985);
+}
+
 .navItemActive {
-  color: var(--ink);
+  color: var(--lum-sky-ink);
+  background: linear-gradient(180deg, #c6f2ff 0%, #92e0ff 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 0 0 1px color-mix(in srgb, var(--lum-sky-stroke) 68%, transparent),
+    0 1px 4px rgba(14, 148, 212, 0.14);
 }
 
-.navItem:hover,
-.navItem:focus-visible {
-  color: var(--ink);
+.navItemActive:hover {
+  color: var(--lum-sky-ink);
+  background: linear-gradient(180deg, #d0f5ff 0%, #9ce4ff 100%);
+}
+
+:global([data-theme='dark']) .navItemActive {
+  color: #f0fbff;
+  background: linear-gradient(
+    180deg,
+    rgba(126, 219, 255, 0.24) 0%,
+    rgba(126, 219, 255, 0.12) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(126, 219, 255, 0.44),
+    inset 0 1px 0 rgba(210, 245, 255, 0.2);
+}
+
+:global([data-theme='dark']) .navItemActive:hover {
+  color: #f0fbff;
+  background: linear-gradient(
+    180deg,
+    rgba(126, 219, 255, 0.3) 0%,
+    rgba(126, 219, 255, 0.16) 100%
+  );
 }
 
 .navItem:focus-visible {
-  background: var(--ghost);
+  color: var(--ink);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .navIcon {
   flex-shrink: 0;
-  opacity: 0.52;
-  transition: opacity 0.15s ease;
+  opacity: 0.58;
+  transition: opacity var(--motion-fast) var(--motion);
 }
 
 .navItemActive .navIcon,
@@ -312,15 +453,14 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
 }
 
 .navLabel {
-  /* These labels are width-clipped during collapse, so keep enough leading for descenders. */
   display: block;
   min-width: 0;
   max-width: var(--sidebar-label-max-width);
   overflow: hidden;
   white-space: nowrap;
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   font-weight: 500;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   line-height: var(--sidebar-label-line-height);
   opacity: 1;
   transform: translateX(0);
@@ -330,12 +470,7 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
     max-width var(--motion-base) var(--motion);
 }
 
-/* ── Projects section ── */
-
-/* Takes the card's free vertical space so the theme toggle sits at the bottom
- * whether there are 2 projects or 24. `min-height: 0` is load-bearing: without
- * it a flex child refuses to shrink below its content and the list would push
- * the toggle out of the card instead of scrolling. */
+/* Projects section */
 .sidebarSection {
   display: flex;
   flex-direction: column;
@@ -373,16 +508,6 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   color: var(--soft);
 }
 
-/* The one scroller in the sidebar.
- *
- * The scrollbar is CONTEXTUAL: the 6px gutter is always reserved so revealing
- * the thumb never reflows the list, but the thumb itself is transparent until
- * the pointer is in the sidebar or a project has keyboard focus. That is the
- * Notion behaviour, and it also overrides macOS "Show scroll bars: Always",
- * which is what was painting a permanent 13px bar down the card.
- *
- * `scrollbar-color` covers Firefox; the ::-webkit- rules cover Chrome/Safari.
- * Both are declared because neither engine honours the other's. */
 .projectList {
   display: flex;
   flex-direction: column;
@@ -391,7 +516,6 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* Breathing room so the first and last rows never touch the card's radius. */
   padding-bottom: 8px;
   scroll-padding-block: 8px;
   scrollbar-width: thin;
@@ -427,10 +551,6 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   background: var(--soft);
 }
 
-/* The collapsed rail is 56px wide and shows squircles with no labels, so a
- * reserved scrollbar gutter is both noise and a visible defect: it pushed every
- * squircle 5px left of the nav icons directly above them (measured). Wheel and
- * trackpad scrolling still work with the bar hidden. */
 .sidebarCollapsed .projectList {
   scrollbar-width: none;
 }
@@ -439,8 +559,6 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   display: none;
 }
 
-/* A reveal that only fires on hover is a reveal a keyboard or touch user never
- * gets, so where hover does not exist the thumb is simply always drawn. */
 @media (hover: none) {
   .projectList {
     scrollbar-color: var(--hairline) transparent;
@@ -453,22 +571,7 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
 
 .navItemProject {
   gap: 10px;
-  padding: 6px;
-}
-
-.projectSquircle {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  flex-shrink: 0;
-  transition:
-    transform var(--motion-base) var(--motion),
-    box-shadow var(--motion-base) var(--motion);
-}
-
-.navItemActive .projectSquircle {
-  transform: scale(1.06);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 12%, transparent);
+  padding: 5px 6px;
 }
 
 .projectName {
@@ -478,7 +581,7 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
   font-weight: 500;
   line-height: var(--sidebar-label-line-height);
   opacity: 1;
@@ -489,8 +592,44 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
     max-width var(--motion-base) var(--motion);
 }
 
-/* ── Collapsed state ── */
+.projectSkeletons {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 6px 4px;
+}
 
+.sidebarCollapsed .projectSkeletons {
+  display: none;
+}
+
+/* Footer: DemoSwitcher + Appearance toggle separated by quiet faded hairline */
+.sidebarFooter {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-top: 10px;
+}
+
+.sidebarFooter::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--soft) 24%, transparent) 20%,
+    color-mix(in srgb, var(--soft) 24%, transparent) 80%,
+    transparent
+  );
+}
+
+/* Collapsed rail */
 .sidebarCollapsed .navItem,
 .sidebarCollapsed .navItemProject {
   justify-content: center;
@@ -525,11 +664,8 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
 
 .sidebarCollapsed .workspaceSwitcher {
   justify-content: center;
-  /* Zeroed for the same reason .navItem zeroes it: the label is width-clipped
-   * to 0 but the gap is not, so centring would otherwise place icon+gap and
-   * push the glyph half a gap left of the nav icons below. */
   gap: 0;
-  margin: -8px 0 16px;
+  margin: -6px 0 14px;
   padding: 7px 0;
 }
 
@@ -540,137 +676,14 @@ a.workspaceSwitcher:focus-visible .workspaceIcon {
   pointer-events: none;
 }
 
-/* .sidebarSection now absorbs the free space, so this no longer grows. Kept as
- * a zero-height separator rather than deleted: it is what holds the gap between
- * the project list and the theme toggle. */
-.sidebarSpacer {
-  flex: 0 0 auto;
-}
-
-/* ── Mobile ── */
-
-.mobileToggle {
-  display: none;
-  position: fixed;
-  top: 16px;
-  left: 16px;
-  z-index: 30;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface-frost);
-  border: none;
-  border-radius: var(--control-radius);
-  box-shadow: var(--shadow-xs);
-  padding: var(--space-sm);
-  cursor: pointer;
-  color: var(--ink);
-}
-
-.mobileBackdrop {
-  display: none;
-}
-
-@media (max-width: 768px) {
-  .mobileToggle {
-    display: flex;
+@media (prefers-reduced-motion: reduce) {
+  .logoSvg,
+  .jumpButton {
+    transition: none;
   }
 
-  .mobileBackdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: color-mix(in srgb, var(--page-bg) 72%, transparent);
-    z-index: 18;
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-  }
-
-  .sidebarWrap {
-    position: static;
-    height: auto;
-    margin: 0;
-    width: 0;
-    overflow: visible;
-  }
-
-  .sidebarToggle {
-    display: none;
-  }
-
-  .sidebar,
-  .sidebar.sidebarCollapsed {
-    width: min(280px, 86vw);
-    height: 100vh;
-    padding: 18px 16px 24px;
-    position: fixed;
-    left: 0;
-    top: 0;
-    background: var(--surface-frost);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: none;
-    border-radius: 0;
-    transform: translateX(-100%);
-    transition: transform 0.3s var(--motion);
-    box-shadow: var(--shadow-lg);
-  }
-
-  .sidebarHeader,
-  .sidebarCollapsed .sidebarHeader {
-    flex-direction: row;
-    justify-content: flex-start;
-    align-items: center;
-  }
-
-  .sidebarCollapsed .navItem,
-  .sidebarCollapsed .navItemProject {
-    justify-content: flex-start;
-    gap: 10px;
-    padding: 8px 6px;
-    overflow: visible;
-  }
-
-  .sidebarCollapsed .navLabel,
-  .sidebarCollapsed .projectName {
-    opacity: 1;
-    max-width: var(--sidebar-label-max-width);
-    width: auto;
-    transform: translateX(0);
-    pointer-events: auto;
-    overflow: visible;
-  }
-
-  .sidebarCollapsed .sectionHeader {
-    opacity: 1;
-    max-width: 136px;
-    max-height: 18px;
-    padding: 0 6px 8px;
-    transform: translateX(0);
-    pointer-events: auto;
-  }
-
-  .sidebarCollapsed .sectionEmpty {
-    display: block;
-    padding: 0 6px;
-  }
-
-  /* On mobile the drawer is always full width, so the rail's centred icon-only
-   * treatment is undone. The border and gradient that used to be restored here
-   * went with the flattening above. */
-  .sidebarCollapsed .workspaceSwitcher {
-    justify-content: flex-start;
-    gap: 10px;
-    padding: 8px 6px;
-  }
-
-  .sidebarCollapsed .workspaceCopy {
-    width: auto;
-    max-width: var(--sidebar-label-max-width);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .sidebarOpen {
-    transform: translateX(0);
+  .sidebarLogo:hover .logoSvg,
+  .jumpButton:hover {
+    transform: none;
   }
 }

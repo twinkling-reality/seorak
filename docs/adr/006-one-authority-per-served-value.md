@@ -36,10 +36,18 @@ also holds:
 | KV key | D1 counterpart | On a read path the product serves |
 |---|---|---|
 | `session:<id>` — the reducer checkpoint | `session_state_projection` | the projection, never the checkpoint |
-| `live:taps` | none | `/scorecard` only |
-| `scorecard:d0` | none | `/scorecard` only |
+| `live:taps` | none | none: no route serves it |
+| `scorecard:d0` | none | none: no route serves it |
 | owner-cell id | `owner_cell_identity` | neither: disagreement is a 503 |
 | chat kill switch | none | not a measurement |
+
+**Corrected 2026-12-23: no route serves `live:taps` or `scorecard:d0`.** This
+table named `/scorecard` as the reader of both, and the worker no longer has that
+route. `live:taps` is still written by `POST /activity-tap` and pruned when a
+workspace member is purged. `scorecard:d0` has no production writer. The one
+module that reads either key for its value is `scorecard.ts`, which only its own
+test imports. The count below is unchanged, because neither key has a D1
+counterpart.
 
 So there is exactly ONE fact in two stores, and the store that holds the copy
 nothing reads is KV.
@@ -105,6 +113,12 @@ So the reap now projects the D1 row's own values with the new status, and takes
 `recentEventIds` and nothing else from the checkpoint. The checkpoint rewrite
 gets the authority's values too, which converges the two stores rather than
 carrying a disagreement into the next reduction.
+
+The reap writes D1 first, and there it changes only the status: a report with an older
+time may have reached the row since the reap read it, and what it said stays. The
+checkpoint is then written from the row as it now is, and not at all when the session
+went on in the meantime, or when the reap sees that an upload is between its two
+writes. When the checkpoint cannot be written, the row is opened again for the next tick.
 
 A divergent checkpoint can no longer move a number the product publishes.
 

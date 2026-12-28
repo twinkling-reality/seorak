@@ -60,7 +60,7 @@ logo trademarks remain with their respective owners.
 ## Application dependencies
 
 The bundled JavaScript and CSS are compiled from this repository's dashboard
-source together with its npm dependencies (React, zod, zustand, dnd-kit, clsx and
+source together with its npm dependencies (React, zod, zustand, clsx and
 their transitive closure), each under its own permissive licence as declared in
 `packages/web/package.json` and the repository lockfile. This package declares
 **zero runtime dependencies**: nothing is resolved at install time, so a consumer

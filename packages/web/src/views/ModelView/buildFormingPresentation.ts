@@ -22,7 +22,7 @@ function formingInsights(forming: PortraitFormingState): ModelInsight[] {
     {
       id: 'forming-evenings',
       facet: 'rhythm',
-      linkedTerm: 'evening developer',
+      linkedTerm: 'evening window',
       label: FACET_USER_LABELS.rhythm,
       hoverLines: ['Session start times across the month', sessions],
       squircle: {
@@ -55,7 +55,7 @@ function formingInsights(forming: PortraitFormingState): ModelInsight[] {
     {
       id: 'forming-close-chat',
       facet: 'shape',
-      linkedTerm: 'close the chat',
+      linkedTerm: 'clear the session',
       label: FACET_USER_LABELS.shape,
       hoverLines: ['How sessions end and branch habits', sessions],
       squircle: {

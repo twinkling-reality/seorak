@@ -37,6 +37,14 @@ export type {
   VerificationRollup,
   Intervention,
   SessionSummary,
+  MachineReadingSnapshot,
+  MachineHardwareSummary,
+  MachineLiveSample,
+  MachineSaturationSummary,
+  MachineSaturationWindow,
+  MachineProjectUsage,
+  MachineAgentUsage,
+  HeavyCommandRun,
   Keyframe,
   KeyframeKind,
   ReplayActivityBucket,
@@ -50,6 +58,7 @@ export type {
 // validateResponse, and the family schemas all come through here.
 export * from './schemas/index.js';
 
+import { withoutPartChanges, withoutPartCosts } from './partialCost.js';
 import { liveSnapshotSchema, overviewSnapshotSchema } from './schemas/index.js';
 import { validateResponse } from './schemas/index.js';
 import type { OverviewSnapshot } from '@seorak/types';
@@ -62,11 +71,17 @@ import type { LiveSnapshot } from './schemas/index.js';
  * enum catches remain inside the schema for additive values.
  */
 export function validateOverview(data: unknown): OverviewSnapshot {
-  return validateResponse(overviewSnapshotSchema, data, 'overview');
+  const overview = validateResponse(overviewSnapshotSchema, data, 'overview');
+  return {
+    ...overview,
+    live: withoutPartCosts(overview.live),
+    usage: withoutPartChanges(overview.usage),
+  };
 }
 
 /** Validate the fast `/live` head. Invalid data is a failed refresh, never an
  * empty ready board. */
 export function validateLive(data: unknown): LiveSnapshot {
-  return validateResponse(liveSnapshotSchema, data, 'live');
+  const board = validateResponse(liveSnapshotSchema, data, 'live');
+  return { ...board, live: withoutPartCosts(board.live) };
 }

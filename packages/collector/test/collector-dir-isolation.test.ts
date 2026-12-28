@@ -36,9 +36,9 @@ describe("every test file gets its own collector directory", () => {
   });
 
   it("routes the state files that were measured leaking into the real directory", () => {
-    // repo-salt and last-seen-version are the read-modify-write files whose
-    // CONTENT selects a branch, so a shared copy is a wrong-value failure rather
-    // than a slow one. events.jsonl is what a leaked async append lands in.
+    // Repo and file ids are derived from the CONTENT of repo-salt, so a shared
+    // copy is a wrong-value failure rather than a slow one. events.jsonl is what
+    // a leaked async append lands in.
     for (const path of [repoSaltPath(), eventsLogPath()]) {
       expect(path.startsWith(realCollectorDir)).toBe(false);
       expect(path.startsWith(collectorDir())).toBe(true);

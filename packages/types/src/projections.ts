@@ -1,3 +1,4 @@
+import { resolveCapabilities } from "./capabilities.ts";
 import type { Intervention } from "./intervention.ts";
 import { priceModelUsage } from "./pricing.ts";
 import type { SessionState } from "./session.ts";
@@ -80,6 +81,9 @@ export function sessionToSummary(state: SessionState): SessionSummary {
     agent: state.agent,
     status: state.status,
     ...(state.member ? { member: state.member } : {}),
+    ...(state.parentSessionId !== undefined ? { parentSessionId: state.parentSessionId } : {}),
+    ...(state.rootSessionId !== undefined ? { rootSessionId: state.rootSessionId } : {}),
+    ...(state.depth !== undefined ? { depth: state.depth } : {}),
     startedAt: state.startedAt,
     lastEventAt: state.lastEventAt,
     ...(state.endedAt ? { endedAt: state.endedAt } : {}),
@@ -101,6 +105,12 @@ export function sessionToSummary(state: SessionState): SessionSummary {
   };
 }
 
+/** When the session began, or went on after the last end it reported. The Live Activity and
+ *  `long_session` count from here, because a session can lie closed for days in between. */
+export function wentOnAt(state: SessionState): string {
+  return state.resumed?.at ?? state.startedAt;
+}
+
 /**
  * Project canonical session state into the live-ambient surface.
  * STATE-DRIVEN, not a metric stream: the headline is a warm state phrase (never a
@@ -116,7 +126,7 @@ export function sessionToLiveActivity(
 ): SeorakLiveActivitySnapshot {
   const elapsedSeconds = Math.max(
     0,
-    Math.floor((Date.parse(state.lastEventAt) - Date.parse(state.startedAt)) / 1000),
+    Math.floor((Date.parse(state.lastEventAt) - Date.parse(wentOnAt(state))) / 1000),
   );
   const dir = state.repoLabel || "session";
   const calls = state.toolCallCount;
@@ -287,13 +297,14 @@ function liveActivityStage(
  * coerce guards a legacy/corrupt `totalCostUsd` (null/stringified) from poisoning
  * the downstream sum with NaN.
  *
- * This reads `state.capabilities` DIRECTLY rather than going through
- * `resolveCapabilities`, for two reasons. It is shared by web and mobile, which
+ * This names `state.capabilities` HERE rather than behind a helper that takes the
+ * whole state, for two reasons. It is shared by web and mobile, which
  * both re-derive cost client-side from a raw SessionState, so the check has to work
  * with nothing but the row. And `projection-contract.test.ts` proves `capabilities`
  * is web-only by statically scanning which fields this function names: route the
- * read through a helper and that guard silently stops covering it. An ABSENT
- * capability set is not `cost: 'none'`; it is a legacy row, and it prices normally.
+ * read through such a helper and that guard silently stops covering it. An ABSENT
+ * capability set is not `cost: 'none'`; it is a legacy row, and it prices normally
+ * unless its agent is session-costed.
  */
 function costFor(state: SessionState): number | null {
   // null = this session CANNOT be priced (unknown); a numeric 0 = measured and
@@ -327,6 +338,21 @@ function costFor(state: SessionState): number | null {
   // per-call zeros: a live Codex session hits exactly this shape, and falling
   // through would publish a fabricated $0 to every consumer of live[].
   if (state.capabilities?.costScope === "session") return null;
+  // A session that declared no scope has the scope of its agent, and its zeros are
+  // the same zeros. A total above zero is measured, not a schema zero.
+  if (
+    !(state.totalCostUsd > 0) &&
+    resolveCapabilities(state.agent, state.capabilities).costScope === "session"
+  ) {
+    return null;
+  }
+  // Tokens that name no model have no price, so no dollars for them is not $0.
+  const tokens =
+    state.totalInputTokens +
+    state.totalOutputTokens +
+    state.totalCacheReadTokens +
+    state.totalCacheWriteTokens;
+  if (state.totalCostUsd === 0 && tokens > 0) return null;
   // A finite collector figure is a real measurement (0 included). A non-finite /
   // absent one is unknown, not $0.
   return Number.isFinite(state.totalCostUsd) ? state.totalCostUsd : null;

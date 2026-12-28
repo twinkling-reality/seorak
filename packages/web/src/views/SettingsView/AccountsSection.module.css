@@ -1,0 +1,503 @@
+/* Accounts settings panel: matches SettingsView + PrivateIntegrationsSection:
+ * open unboxed 680px measure, 1px hairline rules, Seorak OutlineActionButton,
+ * Seorak Toggle rows with glass-wash hover bleed, hairline-bottom inline rename,
+ * and borderless 5% accent-wash chips for inputs and commands. Zero outer cards,
+ * zero pill-badge soup, zero native checkboxes. */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  max-width: 680px;
+}
+
+.intro {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copy {
+  margin: 0;
+  max-width: 66ch;
+  color: var(--soft);
+  font-size: var(--text-base);
+  line-height: 1.55;
+}
+
+.copy strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.statusNote {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.statusError {
+  color: var(--danger);
+}
+
+/* Open hairline-separated section blocks */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--hairline);
+}
+
+.sectionFirst {
+  padding-top: 0;
+  border-top: none;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+
+.sectionHeadingGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.sectionDesc {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--soft);
+  max-width: 58ch;
+}
+
+.sectionActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Hairline-separated rows (identical rhythm to PrivateIntegrationsSection .list) */
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.item:first-child {
+  border-top: none;
+  padding-top: 4px;
+}
+
+.itemHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+
+.itemIdentity {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.profileName {
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+/* Single quiet mono evidence line under the profile name (no pill soup) */
+.metaLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  color: var(--soft);
+}
+
+.metaClean {
+  color: var(--status-clean);
+}
+
+.metaCaution {
+  color: var(--status-caution);
+}
+
+.metaBlocked {
+  color: var(--status-blocked);
+}
+
+.metaLive {
+  color: var(--live);
+  font-weight: 500;
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.textAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(16, 20, 28, 0.04);
+  transition:
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion);
+}
+
+:global([data-theme='dark']) .textAction {
+  background: #161c28;
+}
+
+.textAction:hover:not(:disabled),
+.textAction:focus-visible:not(:disabled) {
+  color: var(--lum-sky-ink);
+  background: color-mix(in srgb, var(--lum-sky) 28%, var(--surface-1));
+  border-color: var(--lum-sky-stroke);
+  outline: none;
+}
+
+:global([data-theme='dark']) .textAction:hover:not(:disabled),
+:global([data-theme='dark']) .textAction:focus-visible:not(:disabled) {
+  color: #f0fbff;
+  background: rgba(126, 219, 255, 0.18);
+  border-color: rgba(126, 219, 255, 0.48);
+}
+
+.textAction:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.textAction:disabled {
+  opacity: 0.52;
+  color: var(--soft);
+  cursor: default;
+}
+
+.textActionDanger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border-subtle));
+}
+
+.textActionDanger:hover:not(:disabled),
+.textActionDanger:focus-visible:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 56%, transparent);
+}
+
+/* Inline underline rename editor matching SettingsView .handleInputWrap */
+.renameRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 440px;
+}
+
+.renameInputWrap {
+  position: relative;
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.renameInputWrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--hairline);
+  pointer-events: none;
+  transition: background var(--motion-fast) var(--motion);
+}
+
+.renameInputWrap:focus-within::after {
+  background: color-mix(in srgb, var(--ink) 45%, var(--hairline));
+}
+
+.renameInput {
+  width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-family: var(--sans);
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+/* House glassTrigger modifier for copyable launch command */
+.launchLine {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.launchTrigger {
+  height: 28px;
+  max-width: 100%;
+  gap: 10px;
+  padding: 0 10px;
+}
+
+.launchCode {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launchCopyWord {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-action);
+  text-transform: uppercase;
+  color: var(--soft);
+  flex-shrink: 0;
+}
+
+.launchTrigger:hover .launchCopyWord {
+  color: var(--ink);
+}
+
+/* Full-row Seorak toggle switch (matches SettingsView .settingsRow) */
+.toggleRow {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 20px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.toggleRow::before {
+  content: '';
+  position: absolute;
+  inset: 0 -10px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  transition: background var(--motion-fast) var(--motion);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.toggleRow:hover:not(:disabled)::before {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-glass-fill-ctrl));
+}
+
+:global([data-theme='dark']) .toggleRow:hover:not(:disabled)::before {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-glass-fill-ctrl));
+}
+
+.toggleRow:focus-visible {
+  outline: none;
+}
+
+.toggleRow:focus-visible::before {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.toggleRow:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.toggleLabel {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.toggleMeta {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  color: var(--soft);
+}
+
+.toggleMetaCaution {
+  color: var(--status-caution);
+}
+
+.toggleMetaBlocked {
+  color: var(--status-blocked);
+}
+
+.toggleFooter {
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* Manual add form: house borderless 5% accent-wash chips (PrivateIntegrationsSection idiom) */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fieldLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.chipInput,
+.chipSelect {
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  outline: none;
+  transition: background var(--motion-fast) var(--motion);
+}
+
+.chipInput::placeholder {
+  color: var(--soft);
+}
+
+.chipInput:hover,
+.chipInput:focus-visible,
+.chipSelect:hover,
+.chipSelect:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.chipInput:focus-visible,
+.chipSelect:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.formFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.diagnosticRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--status-caution) 8%, transparent);
+}
+
+.diagnosticHint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+@media (max-width: 680px) {
+  .formGrid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -52,6 +52,8 @@ describe("daemonCadences — defaults, floors, ceilings", () => {
     codexPollMs: 30_000,
     compactSyncMs: 300_000,
     interventionSweepMs: 300_000,
+    machinePollMs: 15_000,
+    accountQuotaPollMs: 300_000,
   } as const;
 
   /** Variable → the key it resolves, and the floor below which it reads as the
@@ -67,6 +69,16 @@ describe("daemonCadences — defaults, floors, ceilings", () => {
       env: "SEORAK_INTERVENTION_SWEEP_MS",
       key: "interventionSweepMs",
       floor: 10_000,
+    },
+    {
+      env: "SEORAK_MACHINE_POLL_MS",
+      key: "machinePollMs",
+      floor: 5_000,
+    },
+    {
+      env: "SEORAK_ACCOUNT_QUOTA_POLL_MS",
+      key: "accountQuotaPollMs",
+      floor: 60_000,
     },
   ] as const;
 

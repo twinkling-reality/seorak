@@ -217,8 +217,15 @@ function structuredContent(
   result: Awaited<ReturnType<Client["callTool"]>>,
 ): Record<string, unknown> {
   const value = result.structuredContent;
-  if (value === undefined) throw new Error("missing MCP structuredContent");
-  return value;
+  if (
+    value === undefined ||
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    throw new Error("missing MCP structuredContent");
+  }
+  return value as Record<string, unknown>;
 }
 
 describe("local private MCP resource foundation", () => {
@@ -228,7 +235,7 @@ describe("local private MCP resource foundation", () => {
     const created = issue(dir);
     const principal = admittedPrincipal(dir, created.token);
     const now = new Date(FIXTURE_NOW);
-    const expectedPeriod = queryLocalPrivatePeriod(principal, 7, {
+    const expectedPeriod = await queryLocalPrivatePeriod(principal, 7, {
       directory: dir,
       now,
     });
@@ -246,11 +253,11 @@ describe("local private MCP resource foundation", () => {
       (item) => item.startedAt === claudeStartedAt,
     )?.sessionRef;
     if (sessionRef === undefined) throw new Error("fixture session was not listed");
-    const expectedOutcome = queryLocalPrivateOutcome(principal, sessionRef, {
+    const expectedOutcome = await queryLocalPrivateOutcome(principal, sessionRef, {
       directory: dir,
       now,
     });
-    const expectedReplay = queryLocalPrivateReplayLens(
+    const expectedReplay = await queryLocalPrivateReplayLens(
       principal,
       sessionRef,
       "session-detail",
@@ -1002,6 +1009,51 @@ describe("local private MCP resource foundation", () => {
     }
   });
 
+  it("audits an answer sent as an event stream like the same answer sent as JSON", async () => {
+    const dir = directory();
+    const server = resource(dir);
+    const audited = async (
+      ask: (token: string, name: "period_summary" | "get_session_outcome", args: Record<string, unknown>) => Request,
+    ) => {
+      const { token, credentialId } = issue(dir);
+      const types = [];
+      for (const [name, args] of [
+        ["period_summary", { rangeDays: 7 }],
+        ["period_summary", { rangeDays: 5 }],
+        ["get_session_outcome", { sessionRef: `ses_${"f".repeat(32)}` }],
+      ] as const) {
+        const response = await server.fetch(ask(token, name, args));
+        types.push(response.headers.get("content-type")?.split(";")[0]);
+      }
+      const database = openLocalHistory(dir);
+      try {
+        const rows = database
+          .prepare(
+            `SELECT operation, result, returned_count
+               FROM local_integration_query_audit
+              WHERE credential_id = ? ORDER BY audit_id ASC`,
+          )
+          .all(credentialId);
+        return { types: [...new Set(types)], rows };
+      } finally {
+        database.close();
+      }
+    };
+
+    const json = await audited(toolRequest);
+    const stream = await audited((token, name, args) =>
+      legacyRequest(token, "tools/call", { name, arguments: args }));
+
+    expect(json.types).toEqual(["application/json"]);
+    expect(stream.types).toEqual(["text/event-stream"]);
+    expect(json.rows).toEqual([
+      { operation: "period_summary", result: "ok", returned_count: expect.any(Number) },
+      { operation: "period_summary", result: "protocol_error", returned_count: null },
+      { operation: "get_session_outcome", result: "unavailable", returned_count: 0 },
+    ]);
+    expect(stream.rows).toEqual(json.rows);
+  });
+
   it("keeps every replay lens in the closed input schema", async () => {
     const dir = directory();
     const server = resource(dir);
@@ -1015,5 +1067,98 @@ describe("local private MCP resource foundation", () => {
       properties?: { lens?: { enum?: readonly string[] } };
     };
     expect(schema.properties?.lens?.enum).toEqual(INTEGRATION_REPLAY_LENSES);
+  });
+
+  it("serves preflight, verify_run, and repo_scoreboard with openWorldHint: false and exact audits", async () => {
+    const dir = directory();
+    append(dir, localHistoryFixture());
+    const server = resource(dir);
+    const created = issue(dir);
+
+    const client = new Client(
+      { name: "seorak-agent-workflow-client", version: "1.0.0" },
+      { versionNegotiation: { mode: { pin: MODERN_VERSION } } },
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(MCP_RESOURCE), {
+      authProvider: { token: async () => created.token },
+      fetch: (input, init) => server.fetch(new Request(input, init)),
+      onInsufficientScope: "throw",
+    });
+    try {
+      await client.connect(transport);
+      const listed = await client.listTools();
+      expect(listed.tools.map((t) => t.name)).toEqual(PRIVATE_MCP_TOOL_NAMES);
+      for (const toolName of ["preflight", "verify_run", "repo_scoreboard"]) {
+        const entry = listed.tools.find((t) => t.name === toolName);
+        expect(entry?.annotations).toMatchObject({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+      }
+
+      const sessions = structuredContent(
+        await client.callTool({ name: "list_sessions", arguments: { limit: 10 } }),
+      ) as { items: Array<{ sessionRef: string; projectRef: string }> };
+      const first = sessions.items[0]!;
+
+      const preflight = structuredContent(
+        await client.callTool({
+          name: "preflight",
+          arguments: { projectRef: first.projectRef },
+        }),
+      );
+      expect(preflight).toMatchObject({
+        apiVersion: "v1",
+        projectRef: first.projectRef,
+        preflight: { status: expect.stringMatching(/^(clear|caution|congested)$/) },
+      });
+
+      const verified = structuredContent(
+        await client.callTool({
+          name: "verify_run",
+          arguments: { sessionRef: first.sessionRef },
+        }),
+      );
+      expect(verified).toMatchObject({
+        apiVersion: "v1",
+        sessionRef: first.sessionRef,
+        receipt: { status: expect.any(String) },
+      });
+
+      const scoreboard = structuredContent(
+        await client.callTool({
+          name: "repo_scoreboard",
+          arguments: { rangeDays: 30, projectRef: first.projectRef },
+        }),
+      );
+      expect(scoreboard).toMatchObject({
+        apiVersion: "v1",
+        projectRef: first.projectRef,
+        scoreboard: { byAgent: expect.any(Array) },
+      });
+    } finally {
+      await client.close();
+    }
+
+    const database = openLocalHistory(dir);
+    try {
+      const audited = database
+        .prepare(
+          `SELECT operation, result FROM local_integration_query_audit
+            WHERE credential_id = ?
+            ORDER BY audit_id ASC`,
+        )
+        .all(created.credentialId);
+      expect(audited).toEqual([
+        { operation: "list_sessions", result: "ok" },
+        { operation: "preflight", result: "ok" },
+        { operation: "verify_run", result: "ok" },
+        { operation: "repo_scoreboard", result: "ok" },
+      ]);
+    } finally {
+      database.close();
+    }
   });
 });

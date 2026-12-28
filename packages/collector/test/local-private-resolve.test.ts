@@ -135,7 +135,7 @@ function session(
 const now = new Date(NOW);
 
 describe("resolve_session (collector)", () => {
-  it("resolves a known native id to the same summary and ref a session page shows", () => {
+  it("resolves a known native id to the same summary and ref a session page shows", async () => {
     const dir = directory();
     session(dir, CLAUDE_ID, { endedAt: "2026-08-09T11:00:00.000Z" });
     session(dir, CODEX_ID, { agent: "codex", startedAt: "2026-08-09T09:00:00.000Z" });
@@ -176,7 +176,7 @@ describe("resolve_session (collector)", () => {
     expect(again.session!.sessionRef).toBe(resolved.session!.sessionRef);
 
     // The ref is a working handle for every other sessionRef read.
-    const outcome = queryLocalPrivateOutcome(actor, resolved.session!.sessionRef, {
+    const outcome = await queryLocalPrivateOutcome(actor, resolved.session!.sessionRef, {
       directory: dir,
       now,
     });
@@ -230,41 +230,27 @@ describe("resolve_session (collector)", () => {
     expect(miss.freshness.generatedAt).toBe(now.toISOString());
   });
 
-  it("refuses a session outside the credential's project, as a sessionRef read does", () => {
-    const dir = directory();
-    session(dir, CLAUDE_ID, { repoId: REPO_B });
-    const actor = issue(dir, { repoId: REPO_A });
-
-    const refused = queryLocalPrivateResolveSession(
-      actor,
-      { agent: "claude-code", nativeSessionId: CLAUDE_ID },
-      { directory: dir, now },
-    );
-    expect(refused.session).toBeNull();
-    expect(refused.availability).toEqual({
-      state: "unavailable",
-      reason: "outside-credential-restriction",
-    });
-  });
-
-  it("refuses a session that straddles the credential's date window", () => {
+  it.each([
+    ["another project", { repoId: REPO_A }],
+    ["a day before the credential's dates", {
+      dataNotBefore: "2026-08-05T00:00:00.000Z",
+      dataNotAfter: "2026-08-10T00:00:00.000Z",
+    }],
+  ])("answers for a session of %s as for one that is not here", (_, restrictions) => {
     const dir = directory();
     session(dir, CLAUDE_ID, {
+      repoId: REPO_B,
       startedAt: "2026-08-01T10:00:00.000Z",
       endedAt: "2026-08-09T11:00:00.000Z",
     });
-    const actor = issue(dir, {
-      dataNotBefore: "2026-08-05T00:00:00.000Z",
-      dataNotAfter: "2026-08-10T00:00:00.000Z",
-    });
+    const actor = issue(dir, restrictions);
+    const resolve = (nativeSessionId: string) =>
+      queryLocalPrivateResolveSession(actor, { agent: "claude-code", nativeSessionId }, { directory: dir, now });
 
-    const refused = queryLocalPrivateResolveSession(
-      actor,
-      { agent: "claude-code", nativeSessionId: CLAUDE_ID },
-      { directory: dir, now },
-    );
-    expect(refused.session).toBeNull();
-    expect(refused.availability.reason).toBe("outside-credential-restriction");
+    const outside = resolve(CLAUDE_ID);
+    expect(outside.session).toBeNull();
+    expect(outside.availability).toEqual({ state: "unavailable", reason: "not-captured" });
+    expect(outside).toEqual(resolve(CODEX_ID));
   });
 
   it("never echoes or stores the native id it was asked about", () => {

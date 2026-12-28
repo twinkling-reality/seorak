@@ -32,6 +32,8 @@ export interface BrandMarkProps {
 export interface Brand {
   /** Product name, as chrome and accessible labels say it. */
   readonly name: string;
+  /** Short positioning line shown on the sign-in screen, or null/omitted when neutral. */
+  readonly tagline?: string | null;
   /** The wordless mark. Square, `currentColor`, no background tile. */
   readonly Mark: ComponentType<BrandMarkProps>;
   /** Copyright line, or null when this build claims none. */
@@ -88,6 +90,7 @@ export function NeutralMark({ size = 40, className }: BrandMarkProps): ReactNode
  */
 export const neutralBrand: Brand = {
   name: 'Dashboard',
+  tagline: null,
   Mark: NeutralMark,
   owner: null,
   legal: [],

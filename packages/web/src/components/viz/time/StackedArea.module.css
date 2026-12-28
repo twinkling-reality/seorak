@@ -57,9 +57,7 @@
   top: 8px;
   min-width: 180px;
   padding: 10px 12px;
-  background: var(--surface-frost, rgba(255, 255, 255, 0.96));
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
+  border-radius: 10px;
   pointer-events: none;
   font-family: var(--sans);
   font-size: var(--text-sm);

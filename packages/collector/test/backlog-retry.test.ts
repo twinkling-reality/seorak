@@ -17,7 +17,7 @@ function blocked(
   retriable: boolean,
   status?: number,
   retryAfterMs?: number,
-): DrainEventQueueResult {
+): Extract<DrainEventQueueResult, { blocked: true }> {
   return {
     acceptedEvents: 0,
     acceptedChunks: 0,

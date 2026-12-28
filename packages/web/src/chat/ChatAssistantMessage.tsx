@@ -1,5 +1,5 @@
 /**
- * ChatAssistantMessage — assistant turn layout + enter motion.
+ * ChatAssistantMessage - assistant turn layout + enter motion.
  *
  * Body and citations share one reveal system (chatMotion.module.css) so
  * streaming or multi-part answers can extend the same primitives later.

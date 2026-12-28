@@ -1,7 +1,9 @@
 import {
   INTEGRATION_API_VERSION,
-  INTEGRATION_SCOPES,
+  LOCAL_INTEGRATION_SCOPES,
+  LOCAL_ONLY_INTEGRATION_SCOPES,
   type IntegrationCredentialIssueResult,
+  type LocalIntegrationScope,
 } from "@seorak/types";
 import {
   createLocalIntegrationCredential,
@@ -65,8 +67,17 @@ function canonicalAudience(origin: string, path: "/api/v1" | "/mcp/private"): st
 export function issueLocalIntegrationCredential(
   origin: string,
   value: unknown,
-  options: { directory?: string; nowMs?: number } = {},
-): IntegrationCredentialIssueResult {
+  options: {
+    directory?: string;
+    nowMs?: number;
+    /**
+     * Whether the binding issuing this grant serves the local-only reads of
+     * LOCAL_ONLY_INTEGRATION_SCOPES. Only loopback does; absent means no, so a
+     * new caller cannot hand out a scope its binding will never honor.
+     */
+    localOnlyScopes?: boolean;
+  } = {},
+): IntegrationCredentialIssueResult<LocalIntegrationScope> {
   const input = record(value);
   if (
     !input ||
@@ -82,7 +93,7 @@ export function issueLocalIntegrationCredential(
     input.scopes.length === 0 ||
     input.scopes.some((scope) =>
       typeof scope !== "string" ||
-      !(INTEGRATION_SCOPES as readonly string[]).includes(scope)) ||
+      !(LOCAL_INTEGRATION_SCOPES as readonly string[]).includes(scope)) ||
     new Set(input.scopes).size !== input.scopes.length
   ) {
     invalid();
@@ -93,6 +104,17 @@ export function issueLocalIntegrationCredential(
   const mcpAudience = canonicalAudience(origin, "/mcp/private");
   if (input.audience !== apiAudience && input.audience !== mcpAudience) {
     invalid("integration credential audience invalid");
+  }
+  if (options.localOnlyScopes !== true) {
+    const localOnly = LOCAL_ONLY_INTEGRATION_SCOPES.find((scope) => scopes.includes(scope));
+    if (localOnly !== undefined) invalid(`${localOnly} is served on the loopback binding only`);
+  }
+  // limits:read, live:read, and repos:read each reach one HTTP read and no MCP
+  // tool, so an MCP grant carrying one would promise an access it can never use.
+  for (const httpOnly of ["limits:read", "live:read", "repos:read"] as const) {
+    if (input.audience === mcpAudience && scopes.includes(httpOnly)) {
+      invalid(`${httpOnly} is available to the private HTTP API only`);
+    }
   }
 
   const rateLimit = record(input.rateLimit);
@@ -145,10 +167,27 @@ export function issueLocalIntegrationCredential(
     }
   }
 
+  // A provider account's quota belongs to no project and cannot be cut to dates, so
+  // a restricted limits:read grant could only ever answer unavailable.
+  if (
+    scopes.includes("limits:read") &&
+    (repoId !== undefined || dataNotBefore !== undefined)
+  ) {
+    invalid("limits:read is account-wide and cannot be limited to a project or dates");
+  }
+  // The machine footprint and its resource ledger belong to the machine, not to a
+  // project or a date window, so these grants are only ever issued unrestricted.
+  if (repoId !== undefined || dataNotBefore !== undefined) {
+    const machineWide = LOCAL_ONLY_INTEGRATION_SCOPES.find((scope) => scopes.includes(scope));
+    if (machineWide !== undefined) {
+      invalid(`${machineWide} is machine-wide and cannot be limited to a project or dates`);
+    }
+  }
+
   try {
     const created = createLocalIntegrationCredential({
       audience: input.audience,
-      scopes: INTEGRATION_SCOPES.filter((scope) => scopes.includes(scope)),
+      scopes: LOCAL_INTEGRATION_SCOPES.filter((scope) => scopes.includes(scope)),
       expiresAt: input.expiresAt,
       ...(repoId === undefined ? {} : { repoId }),
       ...(dataNotBefore === undefined ? {} : { dataNotBefore }),

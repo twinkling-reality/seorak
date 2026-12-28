@@ -8,4 +8,6 @@ export const CAPTURE_PROMPTS: Record<keyof CaptureSettings, string> = {
   fileLabels: 'Show real file and folder names on your repos, basename only?',
   toolchain: 'Detect package manager and framework from lockfiles on your repos?',
   repoLabels: 'Show repo basenames on outcome breakdowns, not just salted ids?',
+  githubRepository:
+    "Share each repo's GitHub owner/name with integrations you grant repository names?",
 };

@@ -127,6 +127,7 @@ describe("sequential event queue drain", () => {
 
     const result = await drainEventQueue(options, deps);
     expect(result.blocked).toBe(true);
+    if (!result.blocked) throw new Error("expected blocked drain result");
     expect(result.status).toBe(500);
     expect(result.retriable).toBe(true);
     expect(offsets).toEqual([100]);

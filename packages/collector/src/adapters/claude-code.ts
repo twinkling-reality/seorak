@@ -10,19 +10,23 @@
  *       PostToolUse                  → "toolUse"
  *       PostToolUseFailure           → "toolUseFailure"
  *       SessionEnd                   → "end"
+ *       Stop                         → "turnEnd", turnOutcome "completed"
+ *       StopFailure                  → "turnEnd", turnOutcome "failed" (fires
+ *                                      INSTEAD of Stop when an API error ended
+ *                                      the turn; its error, error_details, and
+ *                                      last_assistant_message are never read)
  *       (anything else)              → "toolUse" if a tool_name is present, else
  *                                      best-effort; the builder still gates on
  *                                      session_id + tool_name.
- *   - errored = (hook_event_name === "PostToolUseFailure") — the ONLY use of the
- *     failure event, with ZERO output parsing (tool_error is CONTENT, never read).
+ *   - errored = (hook_event_name === "PostToolUseFailure").
  *   - the SessionEnd reason enum is mapped to the SessionEndEvent values here
  *     (recognized straight through, unknown → "other").
- *   - the Bash verification command is extracted from tool_input.command and the
- *     pass/fail is derived defensively from tool_response.exit_code / .success.
+ *   - the Bash verification command is extracted from tool_input.command, and how it
+ *     ended from which hook fired and the few fields that `bashEnd` names.
  *     The command string is carried on the canonical input ONLY so the builder's
  *     classifier can read it; it is classified then discarded, never emitted.
  *
- * CONTENT (tool_input/tool_response/tool_error and anything nested) is READ-ONLY
+ * CONTENT (tool_input/tool_response/error and anything nested) is READ-ONLY
  * here: nothing but the verification command/result is lifted onto the canonical
  * input, and even that is content-free by the time it reaches an event.
  */
@@ -48,7 +52,15 @@ export interface ClaudeCodeHookInput {
   session_id?: string;
   cwd?: string;
   tool_name?: string;
+  tool_use_id?: string;
+  duration_ms?: number;
+  trigger?: string;
+  /** SessionStart: startup, resume, clear, compact or fork. */
+  source?: string;
   transcript_path?: string;
+  /** Present when a subagent made the call. `transcript_path` names the main
+   *  agent's transcript even then. */
+  agent_id?: string;
   reason?: string;
   /** Notification hook: the notification kind (e.g. "permission_prompt",
    *  "idle_prompt"). METADATA. The sibling `message` is CONTENT and is NEVER read. */
@@ -57,13 +69,17 @@ export interface ClaudeCodeHookInput {
   tool_input?: Record<string, unknown>;
   /** CONTENT (PostToolUse tool result). READ-ONLY. */
   tool_response?: Record<string, unknown>;
-  /** CONTENT (PostToolUseFailure failure string). READ-ONLY — never read; errored
-   *  keys off hook_event_name, not this field. */
-  tool_error?: string;
   /** CONTENT (UserPromptSubmit prompt text — the densest content surface in the
    *  system). READ-ONLY and NEVER read: session.prompt is envelope-only, built
    *  from the phase alone. Declared so the boundary is explicit, not implicit. */
   prompt?: string;
+  /** CONTENT (Stop / StopFailure): the turn's last assistant message, and on
+   *  StopFailure the provider's error category and details. READ-ONLY and NEVER
+   *  read: the turn outcome keys off hook_event_name alone. */
+  last_assistant_message?: string;
+  /** CONTENT. Read on PostToolUseFailure of Bash alone, for the exit code it opens with. */
+  error?: string;
+  error_details?: string;
 }
 
 /**
@@ -105,20 +121,31 @@ function mapPhase(
       // The prompt TEXT (input.prompt) is CONTENT and is NEVER read; the builder
       // mints an envelope-only session.prompt from the phase alone.
       return "userPrompt";
+    case "Stop":
+    case "StopFailure":
+      // The outcome keys off which hook fired; neither payload is read.
+      return "turnEnd";
+    case "PreCompact":
+      return "compact";
     default:
       return undefined;
   }
 }
 
 /** Map the Claude Code notification_type to the closed enum the event carries.
- *  permission_prompt = blocked on tool approval (the clean needs-you signal);
- *  idle_prompt = waiting at the prompt; anything else → "other". The `message`
- *  string is CONTENT and is never read here. */
+ *  permission_prompt = blocked on the person (the clean needs-you signal): a tool to
+ *  approve, a question or a plan to answer, or what an MCP server asks through a form
+ *  or a page to open (the elicitation dialogs). idle_prompt = waiting at the prompt.
+ *  Anything else → "other", also agent_needs_input: the background session it speaks
+ *  of reports its own prompt. The `message` string is CONTENT and is never read here. */
 function mapNotificationType(
   raw: string | undefined,
 ): "permission_prompt" | "idle_prompt" | "other" {
   switch (raw) {
     case "permission_prompt":
+    case "elicitation_dialog":
+    case "elicitation_url_dialog":
+      return "permission_prompt";
     case "idle_prompt":
       return raw;
     default:
@@ -127,20 +154,30 @@ function mapNotificationType(
 }
 
 /**
- * Derive a Bash command's pass/fail defensively from the tool_response, matching
- * the old classifyBashVerification result logic: prefer exit_code (true result),
- * else `success`, else undefined (the builder then falls back to `errored`).
- * Returns undefined when no definitive result signal is present.
+ * How a Bash command ended. No version sends an exit code field (2.0.73 to 2.1.358):
+ *
+ *   PostToolUse         0, with three exceptions that `tool_response` names. The command
+ *                       went on in the background (`backgroundTaskId`, also after its time
+ *                       limit), it was interrupted, or it ended with 1 and its last program
+ *                       is one that says "nothing found" with that (`returnCodeInterpretation`:
+ *                       grep, diff, test).
+ *   PostToolUseFailure  the code opens `error`: "Exit code 2", then the output. Only that
+ *                       opening is matched, in memory, and nothing of the rest is read.
  */
-function deriveVerificationResult(
-  toolResponse: Record<string, unknown> | undefined,
-): boolean | undefined {
-  const resp = toolResponse ?? {};
-  const exitCode = (resp as { exit_code?: unknown }).exit_code;
-  const success = (resp as { success?: unknown }).success;
-  if (typeof exitCode === "number") return exitCode === 0;
-  if (typeof success === "boolean") return success;
-  return undefined;
+function bashEnd(
+  phase: "toolUse" | "toolUseFailure",
+  response: Record<string, unknown> | undefined,
+  error: unknown,
+): Pick<CanonicalInput, "commandEnd" | "errored" | "durationMs"> {
+  if (phase === "toolUseFailure") {
+    const code = typeof error === "string" ? /^Exit code (\d+)/.exec(error)?.[1] : undefined;
+    return { commandEnd: code === undefined ? "failed" : Number(code), errored: true };
+  }
+  if (response?.backgroundTaskId !== undefined) {
+    return { commandEnd: "unknown", errored: false, durationMs: null };
+  }
+  if (response?.interrupted === true) return { commandEnd: "unknown" };
+  return { commandEnd: response?.returnCodeInterpretation === undefined ? 0 : 1, errored: false };
 }
 
 /**
@@ -224,8 +261,9 @@ export function parseClaudeCodeHook(raw: unknown): CanonicalInput | undefined {
 
   const canonical: CanonicalInput = {
     phase,
-    // errored keys off the phase (PostToolUseFailure), ZERO output parsing.
-    errored: phase === "toolUseFailure",
+    ...(isBash && (phase === "toolUse" || phase === "toolUseFailure")
+      ? bashEnd(phase, input.tool_response, input.error)
+      : { errored: phase === "toolUseFailure" }),
   };
 
   // Assign optional fields ONLY when present, so exactOptionalPropertyTypes never
@@ -238,17 +276,41 @@ export function parseClaudeCodeHook(raw: unknown): CanonicalInput | undefined {
   // is still used locally below (isBash, deriveEditLines, deriveFileIdentity).
   if (input.tool_name !== undefined) canonical.toolName = sanitizeToolName(input.tool_name);
   if (input.transcript_path !== undefined) canonical.transcriptPath = input.transcript_path;
+  if (input.agent_id) canonical.subagentId = String(input.agent_id);
   // Already mapped to the SessionEndEvent enum so the builder is tool-agnostic.
   if (phase === "end") canonical.endReason = mapReason(input.reason);
   // Notification kind (enum only; the message text is never read).
   if (phase === "notification") {
     canonical.notificationType = mapNotificationType(input.notification_type);
   }
+  if (phase === "turnEnd") {
+    canonical.turnOutcome = input.hook_event_name === "StopFailure" ? "failed" : "completed";
+  }
+  if (phase === "start" && input.source === "compact") canonical.afterCompaction = true;
+  if (phase === "compact") {
+    if (input.trigger === "auto" || input.trigger === "manual") {
+      canonical.compactTrigger = input.trigger;
+    }
+  }
+  if (typeof input.tool_use_id === "string" && input.tool_use_id.length > 0) {
+    canonical.toolUseId = input.tool_use_id;
+  }
+  // A subagent that was started in the background: the call says so and returns at once.
+  if (input.tool_response?.isAsync === true) canonical.durationMs = null;
+  if (
+    canonical.durationMs !== null &&
+    typeof input.duration_ms === "number" &&
+    Number.isFinite(input.duration_ms) &&
+    input.duration_ms >= 0 &&
+    input.duration_ms <= 86_400_000
+  ) {
+    canonical.durationMs = Math.round(input.duration_ms);
+  }
 
   if (verificationCommand !== undefined) {
     canonical.verificationCommand = verificationCommand;
-    const result = deriveVerificationResult(input.tool_response);
-    if (result !== undefined) canonical.verificationResult = result;
+    // Every call runs as `eval '<command>' < /dev/null && pwd -P >| <file>`.
+    canonical.errexit = "ignored";
   }
 
   // Line delta — successful edit-tool calls only (a failed edit never applied,
@@ -270,6 +332,7 @@ export function parseClaudeCodeHook(raw: unknown): CanonicalInput | undefined {
       input.tool_name,
       input.tool_input,
       captureSettings().fileLabels,
+      input.cwd,
     );
     if (file !== undefined) canonical.file = file;
   }

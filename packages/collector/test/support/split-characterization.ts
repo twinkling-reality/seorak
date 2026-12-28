@@ -64,7 +64,7 @@ export function buildFixtures(root: string): string {
  * Run the whole scenario matrix and return the snapshot. Mutates process.env
  * (SEORAK_DIR and the momentum knobs), so it belongs in its own test file.
  */
-export function characterize(fixtureRoot: string, sandboxRoot: string): string {
+export async function characterize(fixtureRoot: string, sandboxRoot: string): Promise<string> {
   rmSync(sandboxRoot, { recursive: true, force: true });
   mkdirSync(sandboxRoot, { recursive: true });
   process.env.SEORAK_DIR = sandboxRoot;
@@ -174,7 +174,7 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
     const shas = execFileSync("git", ["log", "--format=%H"], { cwd: F("clean"), encoding: "utf8" })
       .trim()
       .split("\n");
-    const [tip, mid, root] = shas;
+    const [tip = "", mid = "", root = ""] = shas;
     call("commitsBetween(clean, root, tip)", () => git.commitsBetween(F("clean"), root, tip));
     call("commitsBetween(clean, tip, root)", () => git.commitsBetween(F("clean"), tip, root));
     call("commitsBetween(clean, mid, mid)", () => git.commitsBetween(F("clean"), mid, mid));
@@ -273,9 +273,16 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
   }
 
   sec("git: writeSessionStartGit + captureSessionDelta");
+  /** What hook-session-end.mjs does with a start. */
+  const endOf = (cwd: string, sessionId: string) => {
+    const start = git.readSessionStartGit(sessionId);
+    const counts = git.captureSessionDelta(cwd, start);
+    if (start) git.forgetSessionStartGit(sessionId, start);
+    return counts;
+  };
   // (a) no cursor at all -> uncommitted-only delta
   for (const r of REPOS) {
-    call(`captureSessionDelta(${r}) no-cursor`, () => git.captureSessionDelta(F(r), `nocursor-${r}`));
+    call(`captureSessionDelta(${r}) no-cursor`, () => endOf(F(r), `nocursor-${r}`));
   }
   // (b) cursor written, HEAD unmoved
   for (const r of REPOS) {
@@ -288,8 +295,8 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
         return null;
       }
     });
-    call(`captureSessionDelta(${r}) unmoved`, () => git.captureSessionDelta(F(r), sid));
-    // the cursor must be CLEARED by the delta read
+    call(`captureSessionDelta(${r}) unmoved`, () => endOf(F(r), sid));
+    // the start must be forgotten once the session ended
     call(`cursorFile(${r}) after delta`, () => {
       try {
         return JSON.parse(readSessionCursor("git", sid) ?? "");
@@ -313,12 +320,12 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
     ] as Array<[string, unknown]>) {
       const sid = `handwritten-${label}`;
       writeSessionCursor("git", sid, JSON.stringify(record));
-      call(`captureSessionDelta(clean)[${label}]`, () => git.captureSessionDelta(F("clean"), sid));
+      call(`captureSessionDelta(clean)[${label}]`, () => endOf(F("clean"), sid));
     }
     // an unparseable cursor
     const sid = "handwritten-corrupt";
     writeSessionCursor("git", sid, "{not json");
-    call("captureSessionDelta(clean)[corrupt]", () => git.captureSessionDelta(F("clean"), sid));
+    call("captureSessionDelta(clean)[corrupt]", () => endOf(F("clean"), sid));
   }
 
   // ════════════════════════════════════════════════════════════════════════════
@@ -421,7 +428,7 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
         [3650, 7],
         [1, 0],
         [0, 0],
-      ]) {
+      ] as const) {
         for (const [gl, globs] of [
           ["defaults", defaults],
           ["empty", []],
@@ -441,7 +448,7 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
   sec("git: blameAttributedLines + captureAttributedSurvival");
   {
     const surv = F("survival");
-    const [survivingSha, overwrittenSha, doomedSha] = readFileSync(
+    const [survivingSha = "", overwrittenSha = "", doomedSha = ""] = readFileSync(
       join(fixtureRoot, "survival-shas"),
       "utf8",
     )
@@ -466,12 +473,12 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
       ["bogusSha", byFile([["keep.ts", ["f".repeat(40)]]])],
     ];
     for (const [label, m] of CASES) {
-      call(`blameAttributedLines(survival, tip, ${label})`, () =>
+      await callAsync(`blameAttributedLines(survival, tip, ${label})`, () =>
         git.blameAttributedLines(surv, tip, m),
       );
       for (const branch of ["main", null, "no-such-branch", "detached"]) {
         for (const linesAuthored of [0, 1, 3, 1000]) {
-          call(
+          await callAsync(
             `captureAttributedSurvival(survival, ${JSON.stringify(branch)}, ${label}, authored=${linesAuthored})`,
             () => git.captureAttributedSurvival(surv, branch, m, linesAuthored),
           );
@@ -481,19 +488,19 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
     // The file cap: 101 files must resolve `unknown` without blaming anything.
     const over = new Map<string, Set<string>>();
     for (let i = 0; i < 101; i++) over.set(`f${i}.ts`, new Set([survivingSha]));
-    call("captureAttributedSurvival(survival, main, 101 files, authored=50)", () =>
+    await callAsync("captureAttributedSurvival(survival, main, 101 files, authored=50)", () =>
       git.captureAttributedSurvival(surv, "main", over, 50),
     );
     const atCap = new Map<string, Set<string>>();
     for (let i = 0; i < 100; i++) atCap.set(`f${i}.ts`, new Set([survivingSha]));
-    call("captureAttributedSurvival(survival, main, 100 files, authored=50)", () =>
+    await callAsync("captureAttributedSurvival(survival, main, 100 files, authored=50)", () =>
       git.captureAttributedSurvival(surv, "main", atCap, 50),
     );
     // Not a repo at all.
-    call("captureAttributedSurvival(plain-dir, main, retained, authored=3)", () =>
+    await callAsync("captureAttributedSurvival(plain-dir, main, retained, authored=3)", () =>
       git.captureAttributedSurvival(F("plain-dir"), "main", byFile([["keep.ts", [survivingSha]]]), 3),
     );
-    call("blameAttributedLines(plain-dir, tip, retained)", () =>
+    await callAsync("blameAttributedLines(plain-dir, tip, retained)", () =>
       git.blameAttributedLines(F("plain-dir"), tip, byFile([["keep.ts", [survivingSha]]])),
     );
   }
@@ -516,7 +523,7 @@ export function characterize(fixtureRoot: string, sandboxRoot: string): string {
    *  guard's observable behavior and is what a redaction audit reads. */
   function verdict(label: string, event: unknown): void {
     try {
-      emit.assertEmitSafe(event);
+      emit.assertEmitSafe(event as Parameters<typeof emit.assertEmitSafe>[0]);
       out.push(`${label} = ok`);
     } catch (e) {
       out.push(`${label} = ${(e as Error).name}: ${(e as Error).message}`);

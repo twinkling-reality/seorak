@@ -1,9 +1,16 @@
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { type EventBatch, type SessionEvent } from "@seorak/types";
-import { EVENT_BATCH_BYTE_LIMIT, EVENT_BATCH_EVENT_LIMIT, EVENT_BATCH_SCHEMA_VERSION, parseSessionEvent } from "@seorak/types/event-validation";
-import { journalEventRejection } from "./event-rejections.ts";
+import type { EventBatch, MachineCommandEvent, MachineLoadEvent, SessionEvent } from "@seorak/types";
+import { EVENT_BATCH_BYTE_LIMIT, EVENT_BATCH_EVENT_LIMIT, EVENT_BATCH_SCHEMA_VERSION, machineEventMatchesBatchDevice, parseSessionEvent } from "@seorak/types/event-validation";
+import {
+  dropStaleRejections,
+  forgetRejectionReplay,
+  journalEventRejection,
+  StaleRejectionReplayError,
+  type LocalEventRejectionReason,
+} from "./event-rejections.ts";
 import { readEventLogGeneration } from "./event-log.ts";
 import { eventsLogPath, offsetPath } from "./paths.ts";
 
@@ -16,6 +23,8 @@ import { eventsLogPath, offsetPath } from "./paths.ts";
  *   - The shipping cursor binds a generation to a BYTE position in events.jsonl.
  *     Valid events advance it only after a worker 2xx. Invalid complete records
  *     advance it only after a content-free rejection record has been fsynced.
+ *   - The cursor also holds a digest of the bytes before it. A log that was deleted,
+ *     replaced or cut since is read from the top, however long the one there now is.
  *   - The chunk reader consumes only COMPLETE lines: a hook that appended a
  *     partial JSON line (or a crash mid-append) leaves a trailing fragment that
  *     is not counted toward the next offset, so it is re-read intact.
@@ -27,6 +36,43 @@ interface ShippingCursor {
   version: 1;
   generation: number;
   offset: number;
+  /** What stands before `offset` (`digestBefore`). An earlier version of Seorak ignores it and
+   *  writes cursors without it, which are only held against the size of the log. */
+  digestBefore?: string;
+}
+
+const DIGESTED_BYTES = 4 * 1024;
+
+/**
+ * Tells the log that a cursor was taken from by the bytes right before it, which never change
+ * while the log only grows. Not by its inode number, which a new file can take over from a
+ * deleted one, and not by its creation time, which a copied or restored log does not keep.
+ * What was sent once must not be sent again without need: the live state of a hosted copy
+ * remembers only the latest events of a long session.
+ */
+async function digestBefore(handle: FileHandle, offset: number): Promise<string> {
+  const length = Math.min(offset, DIGESTED_BYTES);
+  const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, offset - length);
+  return createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex");
+}
+
+/** The offset to read from: the cursor's own, or 0 when the log was replaced or cut since. */
+async function offsetInLog(
+  handle: FileHandle,
+  size: number,
+  offset: number,
+  digest: string | undefined,
+): Promise<number> {
+  let why: string;
+  if (size < offset) {
+    why = `events log shrank below the read offset (${size} < ${offset})`;
+  } else if (digest !== undefined && digest !== (await digestBefore(handle, offset))) {
+    why = `events log was replaced since it was read up to ${offset}`;
+  } else {
+    return offset;
+  }
+  console.warn(`[seorak/collector] ${why}; re-reading from the top (offset reset to 0)`);
+  return 0;
 }
 
 async function readShippingCursor(
@@ -45,7 +91,12 @@ async function readShippingCursor(
     ) {
       return { version: 1, generation, offset: 0 };
     }
-    return { version: 1, generation, offset: value.offset! };
+    return {
+      version: 1,
+      generation,
+      offset: value.offset!,
+      ...(typeof value.digestBefore === "string" ? { digestBefore: value.digestBefore } : {}),
+    };
   } catch {
     return { version: 1, generation, offset: 0 };
   }
@@ -58,6 +109,7 @@ export async function readOffset(): Promise<number> {
 export async function writeOffset(
   offset: number,
   requestedGeneration?: number,
+  digest?: string,
 ): Promise<void> {
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new Error("event-log offset must be a non-negative safe integer");
@@ -75,7 +127,12 @@ export async function writeOffset(
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     tmp,
-    JSON.stringify({ version: 1, generation, offset } satisfies ShippingCursor),
+    JSON.stringify({
+      version: 1,
+      generation,
+      offset,
+      ...(digest === undefined ? {} : { digestBefore: digest }),
+    } satisfies ShippingCursor),
     { encoding: "utf8", mode: 0o600 },
   );
   await rename(tmp, path);
@@ -152,6 +209,8 @@ export interface EventLogChunk {
   /** Byte position after the last included or durably rejected complete line. */
   nextOffset: number;
   rejected: number;
+  /** To be stored with `nextOffset`: what stands before it in the log it was read from. */
+  digestBefore?: string | undefined;
 }
 
 function versionedBatch(
@@ -189,42 +248,74 @@ export async function readNextEventChunk(options: {
   deviceId: string;
 }): Promise<EventLogChunk> {
   const generation = await readEventLogGeneration();
-  let offset = (await readShippingCursor(generation)).offset;
+  const cursor = await readShippingCursor(generation);
+  let handle: FileHandle;
   try {
-    const handle = await open(eventsLogPath(), "r");
-    try {
-      const stat = await handle.stat();
-      if (stat.size < offset) {
-        console.warn(
-          `[seorak/collector] events log shrank below the read offset (${stat.size} < ${offset}); re-reading from the top (offset reset to 0)`,
-        );
-        offset = 0;
-      }
-    } finally {
-      await handle.close();
-    }
+    handle = await open(eventsLogPath(), "r");
   } catch {
     const empty = serializeBatch(options.collectorVersion, options.deviceId, []);
     return {
       ...empty,
       generation,
-      startOffset: offset,
-      nextOffset: offset,
+      startOffset: cursor.offset,
+      nextOffset: cursor.offset,
       rejected: 0,
     };
   }
+  try {
+    // Held open to the end: if the log is replaced meanwhile, the digest is of the old one,
+    // and the next read notices.
+    return await readChunkFrom(handle, cursor, options);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readChunkFrom(
+  handle: FileHandle,
+  cursor: ShippingCursor,
+  options: { collectorVersion: string; deviceId: string },
+): Promise<EventLogChunk> {
+  const { generation } = cursor;
+  const { size } = await handle.stat();
+  const offset = await offsetInLog(handle, size, cursor.offset, cursor.digestBefore);
+
+  if (offset !== cursor.offset) {
+    // A rejection is only recorded for a chunk that begins at the stored cursor. The
+    // cursor moves last, so that a crash in between repeats both.
+    await forgetRejectionReplay();
+    await writeOffset(offset, generation);
+  }
+
+  const refusedAt = new Set<number>();
+  const refuse = async (record: CompleteLogRecord, reason: LocalEventRejectionReason) => {
+    const rejection = {
+      generation,
+      chunkStartOffset: offset,
+      offset: record.startOffset,
+      nextOffset: record.nextOffset,
+      bytes: record.bytes,
+      reason,
+    };
+    try {
+      await journalEventRejection(rejection);
+    } catch (error) {
+      if (!(error instanceof StaleRejectionReplayError)) throw error;
+      // The digest cannot tell a log that was replaced before anything of it was sent.
+      // Its refused records can. Without this, delivery stood still for good.
+      await dropStaleRejections(rejection, refusedAt);
+      await journalEventRejection(rejection);
+    }
+    refusedAt.add(record.startOffset);
+  };
 
   const events: SessionEvent[] = [];
   let nextOffset = offset;
   let rejected = 0;
+  let deviceId = options.deviceId;
 
   for await (const record of completeLogRecords(offset)) {
-    let reason:
-      | "empty-record"
-      | "invalid-json"
-      | "invalid-event"
-      | "oversize-record"
-      | null = null;
+    let reason: LocalEventRejectionReason | null = null;
     let event: SessionEvent | null = null;
 
     if (record.raw === null) {
@@ -250,34 +341,27 @@ export async function readNextEventChunk(options: {
     }
 
     if (reason !== null) {
-      await journalEventRejection({
-        generation,
-        chunkStartOffset: offset,
-        offset: record.startOffset,
-        nextOffset: record.nextOffset,
-        bytes: record.bytes,
-        reason,
-      });
+      await refuse(record, reason);
       rejected += 1;
       nextOffset = record.nextOffset;
       if (rejected >= EVENT_BATCH_EVENT_LIMIT) break;
       continue;
     }
 
-    const candidate = serializeBatch(options.collectorVersion, options.deviceId, [
+    if (!machineEventMatchesBatchDevice(event!, deviceId)) {
+      // The id file was replaced while this row waited. The worker takes a machine row
+      // only from the device it names, so the row goes first in a batch of that device.
+      if (events.length > 0) break;
+      deviceId = (event as MachineLoadEvent | MachineCommandEvent).deviceId;
+    }
+
+    const candidate = serializeBatch(options.collectorVersion, deviceId, [
       ...events,
       event!,
     ]);
     if (Buffer.byteLength(candidate.body, "utf8") > EVENT_BATCH_BYTE_LIMIT) {
       if (events.length > 0) break;
-      await journalEventRejection({
-        generation,
-        chunkStartOffset: offset,
-        offset: record.startOffset,
-        nextOffset: record.nextOffset,
-        bytes: record.bytes,
-        reason: "oversize-record",
-      });
+      await refuse(record, "oversize-record");
       rejected += 1;
       nextOffset = record.nextOffset;
       if (rejected >= EVENT_BATCH_EVENT_LIMIT) break;
@@ -291,7 +375,7 @@ export async function readNextEventChunk(options: {
 
   const serialized = serializeBatch(
     options.collectorVersion,
-    options.deviceId,
+    deviceId,
     events,
   );
   return {
@@ -300,6 +384,7 @@ export async function readNextEventChunk(options: {
     startOffset: offset,
     nextOffset,
     rejected,
+    digestBefore: await digestBefore(handle, nextOffset),
   };
 }
 
@@ -311,36 +396,28 @@ export async function readNextEventChunk(options: {
  */
 export async function readEventsFrom(
   offset: number,
-): Promise<{ events: SessionEvent[]; nextOffset: number }> {
+  digest?: string,
+): Promise<{ events: SessionEvent[]; nextOffset: number; digestBefore?: string }> {
   let handle;
   try {
     handle = await open(eventsLogPath(), "r");
-  } catch {
+  } catch (error) {
+    // A log that is there and cannot be opened is not an empty one. Whoever takes it for
+    // that credits the next commits without the edits in it.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return { events: [], nextOffset: offset };
   }
   try {
     const stat = await handle.stat();
-    if (stat.size < offset) {
-      // The log shrank below the ledger cursor: it was truncated or recreated.
-      // Rebuild the idempotent local attribution fold from the top.
-      console.warn(
-        `[seorak/collector] events log shrank below the read offset (${stat.size} < ${offset}); re-reading from the top (offset reset to 0)`,
-      );
-      offset = 0;
-    }
+    offset = await offsetInLog(handle, stat.size, offset, digest);
     if (stat.size <= offset) return { events: [], nextOffset: offset };
-    const buf = Buffer.alloc(stat.size - offset);
-    await handle.read(buf, 0, buf.length, offset);
-    const text = buf.toString("utf8");
-    const lines = text.split("\n");
-    // split() always returns N+1 elements: a trailing "" when text ends with "\n",
-    // or a partial line when it doesn't. Either way, the last element is not a
-    // complete consumed line — drop it.
-    const completeLines = lines.slice(0, -1);
-    const consumedBytes = completeLines.reduce(
-      (sum, line) => sum + Buffer.byteLength(line, "utf8") + 1,
-      0,
+    const { buffer, bytesRead } = await handle.read(
+      Buffer.alloc(stat.size - offset), 0, stat.size - offset, offset,
     );
+    // Up to the last line that is complete. In bytes: decoded, a line that was cut inside a
+    // character is longer than it is in the log.
+    const consumedBytes = buffer.subarray(0, bytesRead).lastIndexOf(0x0a) + 1;
+    const completeLines = buffer.toString("utf8", 0, consumedBytes).split("\n");
     const events: SessionEvent[] = [];
     for (const line of completeLines) {
       if (!line.trim()) continue;
@@ -355,7 +432,8 @@ export async function readEventsFrom(
         console.warn("[seorak/collector] attribution ledger skipped invalid JSON");
       }
     }
-    return { events, nextOffset: offset + consumedBytes };
+    const nextOffset = offset + consumedBytes;
+    return { events, nextOffset, digestBefore: await digestBefore(handle, nextOffset) };
   } finally {
     await handle.close();
   }

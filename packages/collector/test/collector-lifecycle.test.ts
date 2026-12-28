@@ -23,6 +23,7 @@ import {
   assertCollectorCanInitialize,
   beginCollectorPurge,
   claimCollectorState,
+  collectorCaptureState,
   collectorCaptureRevoked,
   daemonLeaseStatus,
   hookCaptureLeaseStatus,
@@ -114,6 +115,14 @@ describe("collector lifecycle path safety", () => {
     expect(() => planCollectorPurge(resolved, nestedEnvironment)).toThrow(
       /unsafe collector state path/,
     );
+  });
+
+  it("claims a custom target in which a killed setup left only the start of its own record", () => {
+    const state = join(root, "custom");
+    mkdirSync(state);
+    writeFileSync(join(state, ".seorak-state.json.1cea2192-12c0-4e93-b8a0-5e39ad611843.tmp"), "");
+    claimCollectorState(paths(state), environment);
+    expect(existsSync(paths(state).owner)).toBe(true);
   });
 
   it("refuses an unowned non-empty custom target", () => {
@@ -250,11 +259,14 @@ describe("transactional collector purge", () => {
     writeFileSync(join(state, "must-survive"), "late directory");
 
     expect(() => purgeCollectorStateDirectory(resolved, environment)).toThrow(
-      /state identity changed/,
+      `there was no collector data when this purge began, and ${resolved.stateDir} was made since. A purge deletes only what it found, so look into that folder and delete it by hand`,
     );
     expect(readFileSync(join(state, "must-survive"), "utf8")).toBe(
       "late directory",
     );
+    rmSync(state, { recursive: true });
+    purgeCollectorStateDirectory(resolved, environment);
+    expect(collectorCaptureState(state, environment)).toBe("purged");
   });
 
   it("refuses a state-directory identity swap after revocation", () => {
@@ -542,8 +554,60 @@ describe("transactional collector purge", () => {
 
     releaseHook!();
     expect(hookCaptureLeaseStatus(resolved)).toBe("clear");
+    expect(existsSync(resolved.hookLeases)).toBe(false);
     purgeCollectorStateDirectory(resolved, environment);
     expect(existsSync(state)).toBe(false);
+  });
+
+  it("removes stale hook leases and removes the empty hookLeases directory", () => {
+    const resolved = paths(join(root, "state"));
+    mkdirSync(resolved.hookLeases, { recursive: true });
+    const staleLease = join(resolved.hookLeases, "dead-hook.json");
+    writeFileSync(
+      staleLease,
+      JSON.stringify({ pid: 2_147_483_647, token: "dead-hook" }),
+    );
+
+    expect(hookCaptureLeaseStatus(resolved)).toBe("clear");
+    expect(existsSync(staleLease)).toBe(false);
+    expect(existsSync(resolved.hookLeases)).toBe(false);
+  });
+
+  it("keeps the hookLeases directory intact when a non-lease file remains beside a stale lease", () => {
+    const resolved = paths(join(root, "state"));
+    mkdirSync(resolved.hookLeases, { recursive: true });
+    const staleLease = join(resolved.hookLeases, "dead-hook.json");
+    const extraFile = join(resolved.hookLeases, "keep.txt");
+    writeFileSync(
+      staleLease,
+      JSON.stringify({ pid: 2_147_483_647, token: "dead-hook" }),
+    );
+    writeFileSync(extraFile, "keep");
+
+    expect(hookCaptureLeaseStatus(resolved)).toBe("clear");
+    expect(existsSync(staleLease)).toBe(false);
+    expect(existsSync(resolved.hookLeases)).toBe(true);
+    expect(readFileSync(extraFile, "utf8")).toBe("keep");
+  });
+
+  it("removes stale hook leases while keeping a live lease and hookLeases directory intact", () => {
+    const resolved = paths(join(root, "state"));
+    mkdirSync(resolved.hookLeases, { recursive: true });
+    const staleLease = join(resolved.hookLeases, "dead-hook.json");
+    const liveLease = join(resolved.hookLeases, "live-hook.json");
+    writeFileSync(
+      staleLease,
+      JSON.stringify({ pid: 2_147_483_647, token: "dead-hook" }),
+    );
+    writeFileSync(
+      liveLease,
+      JSON.stringify({ pid: process.pid, token: "live-hook" }),
+    );
+
+    expect(hookCaptureLeaseStatus(resolved)).toBe("live");
+    expect(existsSync(staleLease)).toBe(false);
+    expect(existsSync(liveLease)).toBe(true);
+    expect(existsSync(resolved.hookLeases)).toBe(true);
   });
 });
 

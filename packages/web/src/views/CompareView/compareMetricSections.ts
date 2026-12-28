@@ -11,10 +11,10 @@ export type CompareSectionId =
 
 export const COMPARE_SECTION_LABELS: Record<CompareSectionId, string> = {
   context: 'Context',
-  volume: 'Volume and economics',
+  volume: 'Volume and Economics',
   outcomes: 'Outcomes',
-  'work-shape': 'Work shape',
-  cadence: 'Cadence and git',
+  'work-shape': 'Work Shape',
+  cadence: 'Cadence and Git',
   attention: 'Attention',
 };
 

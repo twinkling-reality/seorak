@@ -1,12 +1,13 @@
 import clsx from 'clsx';
 import { DEFAULT_CAPTURE_SETTINGS, type CaptureSettings } from '@seorak/types';
 import { fetchCaptureSettings, updateCaptureSettings } from '../../lib/api.js';
+import { currentDataPlane } from '../../lib/dataPlane.js';
 import { useSettingsSection } from '../../hooks/useSettingsSection.js';
 import { CAPTURE_PROMPTS } from './captureSettingsCopy.js';
 import styles from './SettingsView.module.css';
 
 /*
- * Capture settings — live toggles round-tripped through the worker (PUT /settings)
+ * Capture settings — live toggles round-tripped through the plane (PUT /settings)
  * and enforced on the collector's local cache. Each row is a plain-English sentence
  * paired with its switch so the control is obvious.
  *
@@ -17,7 +18,7 @@ import styles from './SettingsView.module.css';
  *   - loading: status line only (no disabled switches that imply editability)
  *   - ready: sentence + toggle rows, active unless readOnly
  *   - demo: defaults in-memory, toggles flip locally (no worker PUT)
- *   - unavailable (worker missing): one reason line, no toggles
+ *   - unavailable (plane missing): one reason line, no toggles
  *   - readOnly (401 on write): toggles stay visible but disabled, key hint shown
  */
 
@@ -30,17 +31,25 @@ const TOGGLE_ROWS: ToggleRowDef[] = [
   { key: 'gitMomentum' },
   { key: 'fileSignals' },
   { key: 'fileLabels' },
+  { key: 'toolchain' },
+  { key: 'repoLabels' },
+  { key: 'githubRepository' },
 ];
 
 interface Props {
+  initialData?: CaptureSettings | null;
   onSettingsChange?: (settings: CaptureSettings) => void;
 }
 
-export default function CaptureSection({ onSettingsChange }: Props) {
+export default function CaptureSection({ initialData = null, onSettingsChange }: Props) {
+  const isLocalPlane = currentDataPlane()?.descriptor.authority === 'local';
   const { state, applyChange } = useSettingsSection<CaptureSettings>({
     load: fetchCaptureSettings,
+    initialData,
     demoData: DEFAULT_CAPTURE_SETTINGS,
-    unavailableReason: 'Worker unreachable. Capture controls need a running worker.',
+    unavailableReason: isLocalPlane
+      ? 'Local collector unreachable. Capture controls need a running Seorak collector.'
+      : 'Worker unreachable. Capture controls need a running worker.',
     readOnlyNote:
       "This access token can read this worker, but it can't change capture settings. Sign in with the worker's owner token to make changes here.",
     logLabel: 'capture settings',
@@ -56,7 +65,9 @@ export default function CaptureSection({ onSettingsChange }: Props) {
       // Revert only this switch, so a second toggle made while this one was in
       // flight keeps its optimistic value.
       rollback: (latest) => ({ ...latest, [key]: !next }),
-      savedNote: 'Saved. Your collector picks this up within a few minutes.',
+      savedNote: isLocalPlane
+        ? 'Saved to your local collector.'
+        : 'Saved. Your collector picks this up within a few minutes.',
     });
   }
 

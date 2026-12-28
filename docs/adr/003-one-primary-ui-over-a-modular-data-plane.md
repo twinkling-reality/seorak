@@ -375,9 +375,159 @@ moving the DECLARATION rather than the module holding it — which it must be,
 since the point of the type edge is that no implementation is needed. So the
 closure is bounded, and this is the number the extraction is actually held to:
 
-**Value closure: 20 modules, 7,693 lines.** Seventeen scoped (6,375 lines — 4a's
-6,006 pure lines plus the 369-line D1 tail of `tools.ts`, `usage.ts`, and
-`outcomes.ts` that a split leaves behind) plus three the slices never named:
+**Value closure: 27 modules, 10,942 lines.** Seventeen scoped (7,466 lines, with the
+D1 tail of `tools.ts`, `usage.ts`, and `outcomes.ts` that a split leaves behind)
+plus ten the slices never named:
+
+Restated 2026-12-23 to 2026-12-25, in 72 steps, from 8,186 and 6,811 to
+10,942 value-closure lines and 7,466 scoped lines. Now 27 modules by value, 17 of
+them scoped, 5 type-only and 51 gate-visible, where there were 20, 17, 5 and 37. The newest
+step stands first, each with the counts after it:
+
+| Step | Value lines | Scoped lines | By value | Gate-visible | Where |
+|---|---|---|---|---|---|
+| Periods that priced their cache writes otherwise | 10,942 | 7,466 | 27 | 51 | `cacheWriteTimesFromBuckets` in `eventlog/usage.ts`, asked for each project in `overviewProjects.ts` |
+| The time a cache write is kept | 10,898 | 7,422 | 27 | 51 | `cache_write_1h_tokens` in `eventlog/rollupGrain.ts`, `WRITE_TIME_ROWS` in `eventlog/rollupStore.ts`, `usageOfBucket` for `eventlog/usage.ts` and `eventlog/tools.ts` |
+| Merged projects on the live board | 10,842 | 7,407 | 27 | 51 | `canonicalizeStates` in `overviewWindow.ts` |
+| At least in the token budget alert | 10,831 | 7,396 | 27 | 51 | `partOfTokens` in `intervention.ts` |
+| Calls beside a running total | 10,829 | 7,394 | 27 | 51 | `reduceKvStates` in `overviewKvRollups.ts` |
+| When recording began | 10,828 | 7,393 | 27 | 51 | `RECORD_START_SQL` in `eventlog/rows.ts` |
+| A credential of one project | 10,805 | 7,393 | 27 | 51 | `cardsWith` in `eventlog/usageCounting.ts`: what the checks of a card go without is not told to `byRepo` |
+| Alerts on a cost that is a part | 10,794 | 7,393 | 27 | 51 | `partOfCost` in `intervention.ts` |
+| Growth of a running total in a state | 10,790 | 7,389 | 27 | 51 | `withTotalUsed` and `markOf` in `sessionUsage.ts`, `marks` of `reduceKvStates` in `overviewKvRollups.ts` |
+| The marks of a period | 10,647 | 7,380 | 27 | 51 | `daysOfGap` in `eventlog/usageCounting.ts`, for `partialMarksOf` in `eventlog/usagePartial.ts` |
+| Sessions that started more than once | 10,640 | 7,380 | 27 | 51 | `firstStarts` in `eventlog/rows.ts`, which `developerModel.ts` had to itself |
+| Periods of whole dates | 10,621 | 7,378 | 27 | 51 | `hourlyPeriod` in `overviewWindow.ts`, and the end of the period before, which its readers now take from the window |
+| The rule for a period of whole dates | 10,582 | 7,345 | 27 | 51 | `calendarPeriod` in `day-calendar.ts`, which no hosted answer asks for yet |
+| Days in a time zone | 10,564 | 7,345 | 27 | 51 | `eventlog/days.ts` and `day-calendar.ts` entered by value: every series by day asks them for the date of an event or an hour. `eventlog/midnight.ts` became visible through `overviewReads.ts` |
+| Tokens and start of a call worked out once | 10,371 | 7,323 | 25 | 48 | `fetchUsageWindowTotals` in `eventlog/rows.ts` |
+| No tally below the first row | 10,366 | 7,323 | 25 | 48 | `correctUsageChunk` in `eventlog/rollupStore.ts` |
+| Days of an agent with unnamed tokens | 10,365 | 7,323 | 25 | 48 | `usage.ts` and `current-window.ts`: they count, only their price is unknown |
+| States that an older worker wrote | 10,367 | 7,325 | 25 | 48 | `withCallsAsked` in `sessionUsage.ts` asks for unread usage too |
+| Allowances of calls that were not read | 10,364 | 7,325 | 25 | 48 | `usageWindowTotalsFromRows` in `eventlog/usage.ts` |
+| Calls whose usage could not be read | 10,354 | 7,322 | 25 | 48 | `unread` of `foldToolCallRows` in `eventlog/rollupGrain.ts`, `doubtsZero` in `eventlog/usage.ts` |
+| End reasons of the window | 10,297 | 7,312 | 25 | 48 | `overviewKvRollups.ts`, `resident.ts` and `developer-model.ts`: a session has one when it ended in the window and did not go on |
+| Days of a restarted session | 10,292 | 7,307 | 25 | 48 | `overviewWindow.ts`, `overviewEventLog.ts`: a session that ever ran a tool counts on each day it starts again, as on the cards |
+| Tokens of teams and solo runs | 10,289 | 7,304 | 25 | 48 | `performanceSnapshot.ts` and `session-inputs.ts`: the tokens of the window, as on the cards, and not of whole sessions |
+| The runs of a limited credential | 10,284 | 7,299 | 25 | 48 | `overview.ts` and its reads: a run that is not wholly inside a credential's dates is left out |
+| Order of equal times | 10,275 | 7,290 | 25 | 48 | `overview.ts`, `overviewKvRollups.ts`, `overviewProjects.ts`: projects by id and ended runs by session id, as `newestFirst` of the local plane |
+| No comparison before the record began | 10,272 | 7,287 | 25 | 48 | `withoutPriorPeriod` in `overviewPriorCarrier.ts`, as `assembly.ts` of the local plane has it |
+| Calls and tokens of the window | 10,256 | 7,287 | 25 | 48 | `callsBySession` in `overviewKvRollups.ts`: what a session did before the window is not in it |
+| The period before of one project | 10,243 | 7,274 | 25 | 48 | `priorSessionRepoOf` in `overviewProjects.ts`: the runs that were over before this period |
+| Kinds that one line proves passed | 10,208 | 7,239 | 25 | 48 | `hasPassingCheck` in `capabilityGates.ts`, asked by `evaluateStaleVerification` in `intervention.ts` |
+| The daily trend of one project | 10,200 | 7,231 | 25 | 48 | `overviewProjects.ts` counts the agents priced by session in it, `costBySessionDay` in `eventlog/sessionTokens.ts` |
+| What a session spent before the window | 10,186 | 7,217 | 25 | 48 | `spentEarlier` in `overviewKvRollups.ts` leaves that spend out, and `sessionsWithCallsBefore` in `eventlog/rows.ts` is the seek that finds it |
+| A window without older usage | 10,159 | 7,208 | 25 | 48 | `reduceKvStates` in `overviewKvRollups.ts`: usage miscounted before a window leaves none out of it |
+| Days whose calls wait for their reply | 10,156 | 7,205 | 25 | 48 | `perCallRowsOf` in `capabilityGates.ts`, the days of `tokensByDayFromBuckets` in `eventlog/usage.ts` |
+| Alerts before corrections of older hours | 10,141 | 7,190 | 25 | 48 | `mayCorrect` of `maintainRollups` in `eventlog/rollupStore.ts` |
+| Cards of projects without a session | 10,137 | 7,190 | 25 | 48 | `addProjectsOfWork` in `overviewProjects.ts`, the empty card in `overviewKvRollups.ts`, its name and time in `eventlog/outcomes.ts` and `eventlog/payload.ts` |
+| The pass rate of checks | 10,051 | 7,104 | 25 | 48 | `ratableCheckRowsOf` in `capabilityGates.ts`: the checks of agents that report both ends of one |
+| Usage that an older version counted | 10,037 | 7,090 | 25 | 48 | `eventlog/usageCounting.ts` and `sessionUsage.ts` entered by value, because every reader asks which stored usage counts, and `eventlog/versionBump.ts`, split from `eventlog/version.ts` so that this edge does not reach the observability and credential modules |
+| The furthest check of each window | 8,565 | 6,761 | 22 | 46 | `furthestChecks` in `eventlog/outcomes.ts` |
+| Sessions that did nothing | 8,564 | 6,760 | 22 | 46 | `branchWorkTypeMixFromRows` in `eventlog/repoContext.ts` |
+| Starts filed by the newest | 8,563 | 6,759 | 22 | 46 | `hourlyDistributionFromRows` in `eventlog/activity.ts` |
+| Line survival of older sessions | 8,561 | 6,757 | 22 | 46 | `lineSurvivalOf` in `eventlog/payload.ts` |
+| A tool call with damaged models | 8,559 | 6,755 | 22 | 46 | `hasReadableModels` in `eventlog/payload.ts` |
+| The marks of retention, read with the starts | 8,534 | 6,730 | 22 | 46 | from `eventlog/rollupStore.ts` to `eventlog/rows.ts` |
+| `windowedCost` removed | 8,535 | 6,730 | 22 | 46 | `eventlog/usage.ts` |
+| The period before, added up | 8,561 | 6,756 | 22 | 46 | `eventlog/rollupStore.ts`, which returns that period without its hours |
+| Shipping of one project by session | 8,508 | 6,756 | 22 | 46 | `shipRatesByRepo` in `eventlog/outcomes.ts` |
+| The project of a one-shot verdict | 8,505 | 6,753 | 22 | 46 | `oneShotRatesByRepo` in `eventlog/outcomes.ts` |
+| Commits before the first day of a credential | 8,501 | 6,749 | 22 | 46 | `commitsLandedIn` in `eventlog/landedCommits.ts` |
+| The failed checks in an alert | 8,497 | 6,749 | 22 | 46 | `evaluateStaleVerification` in `intervention.ts` |
+| Commits counted once | 8,495 | 6,747 | 22 | 46 | `eventlog/landedCommits.ts` entered by value through `eventlog/outcomes.ts`, `sessionDeltaCommitsOf` left `eventlog/payload.ts` |
+| A purge during a fold | 8,390 | 6,817 | 21 | 45 | `writeBuckets` in `eventlog/rollupStore.ts`, and `eventlog/agentFirstStarts.ts` |
+| The first start of each agent | 8,361 | 6,817 | 21 | 45 | `eventlog/agentFirstStarts.ts` entered by value through `eventlog/rollupStore.ts` and `eventlog/rows.ts` |
+| Rows sorted once | 8,222 | 6,817 | 20 | 44 | `byStoredOrder` in `eventlog/rows.ts` |
+| A prior period that retention cut | 8,211 | 6,817 | 20 | 44 | `overviewProjects.ts` and `overviewWindow.ts`; `eventlog/retention.ts` and `eventlog/tokenBaselines.ts` became visible |
+| The retention marks in the tail read | 8,189 | 6,795 | 20 | 42 | `readRollupWindowAndMeta` in `eventlog/rollupStore.ts` |
+| One read of the window | 8,165 | 6,795 | 20 | 42 | `readRollupWindow` in `eventlog/rollupStore.ts` |
+| The result of a check | 8,149 | 6,795 | 20 | 42 | `checkResult` in `eventlog/payload.ts` |
+| When a local day begins | 8,137 | 6,783 | 20 | 42 | the day helpers of `time.ts` left for `day-calendar.ts`, which the scoped layer does not reach |
+| Two folds of the same rows | 8,203 | 6,783 | 20 | 42 | `writeBuckets` and `maintainRollups` in `eventlog/rollupStore.ts` |
+| Rowids used again | 8,171 | 6,783 | 20 | 42 | `prepareHighWaterForAppend` in `eventlog/rollupStore.ts` |
+| A plan that cannot be read | 8,158 | 6,783 | 20 | 42 | `unavailable.ts` became visible through `entitlements.ts` |
+| Observable checks | 8,158 | 6,783 | 20 | 41 | `showsPassingChecks` in `capabilityGates.ts` |
+| A session's undeclared cost scope | 8,153 | 6,778 | 20 | 41 | a comment in `overviewKvRollups.ts` |
+| Retry loops kept at ingest | 8,151 | 6,776 | 20 | 41 | `toolCallOf` left `eventlog/payload.ts`: `eventlog/stuckLoop.ts` folds each call at ingest |
+| Verifiable runs | 8,171 | 6,796 | 20 | 41 | `countsInCleanRate` in `capabilityGates.ts` |
+| Open failures | 8,150 | 6,775 | 20 | 41 | `hasEditsAfterCheck` and the `stale_verification` sentence in `intervention.ts` |
+| Recovery of checks | 8,127 | 6,752 | 20 | 41 | `eventlog/checkRecovery.ts` became visible through `eventlog/performance.ts` |
+| Waits by kind | 8,127 | 6,752 | 20 | 40 | `eventlog/performanceMath.ts` became visible through `eventlog/waitKinds.ts` |
+| Session time in a module of its own | 8,127 | 6,752 | 20 | 39 | `eventlog/waitKinds.ts` became visible through `eventlog/performance.ts` |
+| Names of renamed projects | 8,127 | 6,752 | 20 | 38 | `canonicalizeStates` in `overviewWindow.ts`, and `overviewKvRollups.ts` |
+| Unreferenced exports | 8,123 | 6,748 | 20 | 38 | six exports of `eventlog/codebase.ts`, `eventlog/repoContext.ts`, `eventlog/tools.ts` and `eventlog/usage.ts` |
+| Shared credential primitives | 8,186 | 6,811 | 20 | 38 | `utils/credentialPrimitives.ts` became visible through the three credential modules |
+
+Since 2026-12-24 `projection-parity:check` compares 60 members by value. A project row
+is compared member by member instead of declared whole for the cron status it carries.
+The script names each member it leaves out and marks the ones on which the two planes
+disagree. It repeats the comparison in four time zones, over weeks with a change of the
+clock, and there compares `dayList` as well. Over the same weeks it compares whole dates
+and their `period`, with nothing in the part of an hour that only one plane counts.
+
+Restated 2026-12-20 (Project % & token-budget watches), from 8,092 and 6,717 to
+8,186 value-closure lines and 6,811 scoped lines (+94 pure lines in
+`intervention.ts` for `evaluateTokenBudget`, `evaluateProjectSpendShare`, and
+threshold env seeding). No module entered or left (still 20 modules by value, 17
+scoped, 5 type-only, 37 gate-visible).
+
+Restated 2026-12-20 (Performance projections + `machine_memory` + `session.compact`),
+from 8,051 and 6,676 to 8,092 value-closure lines and 6,717 scoped lines (+41 pure
+lines in `intervention.ts` for `machine_memory`). `eventlog/performance.ts` entered
+the gate-visible closure via the type-only `overviewReads.ts` / `eventlog/store.ts`
+boundary, moving the gate-visible count from 36 to 37 while the value closure and
+type-only boundary remained unchanged (still 20 modules by value, 17 scoped,
+5 type-only, 37 gate-visible), and `projection-parity:check` expanded to 58 members
+compared by value.
+
+Restated 2026-12-01 (Wave v2.1), from 7,896 and 6,521. The 155-line delta inside
+the scoped set comes from `intervention.ts` gaining pure `evaluateFileCollision`,
+`evaluateStaleVerification`, `staleVerificationEdits` resolution, and byte-exact
+`full_machine` parity guards, plus `eventlog/payload.ts` and `eventlog/outcomes.ts`
+collapsing `3d`, `7d`, and `30d` `session.linesurvival` events to the single
+highest-matured rung per session. In the same wave, `local-projection.ts` closed
+`outcomes.oneShotRate`, `tools.agentOutcomes`, and `tools.agentOutcomesUnusable`,
+moving all three from `DECLARED` into `COMPARED` in `projection-parity:check`
+(53 members compared by value; `LOCAL_OVERVIEW_HONEST_EMPTY_FIELDS` reduced to
+`usage.portfolio.repos[].baseline` alone). Still 20 modules by value, 17 scoped,
+5 type-only, 36 gate-visible.
+
+Restated 2026-12-01, from 7,858 and 6,483. The 38-line delta is the ADR 010
+run-verification, contention, and cross-agent rescue integration: 14 pure lines
+in `overviewProjects.ts` (populating per-project `ProjectIntegrityRollup`) plus
+24 lines in `eventlog/outcomes.ts`'s D1 tail (widening `shipRatesByRepo` to
+carry `session.integrity` payloads alongside `session.delta` in the same indexed
+scan, for zero extra D1 statements). `eventlog/integrity.ts` itself sits under
+`overviewEventLog.ts` rather than under any scoped slice and is covered directly
+by `projection-parity:check` against `local-integrity-projection.ts`, so no
+module entered or left: still 20 by value, 17 scoped, 5 type-only, 36
+gate-visible.
+
+Restated 2026-11-24, from 7,715 and 6,397. The 143-line delta is the ADR 009
+whole-machine integration: 86 pure lines inside the scoped set (`intervention.ts`
+gaining `evaluateFullMachine`, `notificationAvailability.ts` taking observer
+evidence alongside resident session capabilities, and `sessionToSummary`
+carrying `startedIntoFullMachine` in the KV rollups) plus 57 lines in
+`eventlog/rows.ts` (`fetchMachineScan` and `fetchMachineRows`). `eventlog/machine.ts`
+itself sits under `overviewEventLog.ts` rather than under any scoped slice and is
+covered directly by `projection-parity:check` against `local-machine-projection.ts`,
+so no module entered or left: still 20 by value, 17 scoped, 5 type-only, 36
+gate-visible.
+
+Restated 2026-09-30, from 7,693 and 6,375. The 22-line delta is one scoped
+module: `eventlog/quota.ts`, whose latest-wins reducer now breaks an exact tie on
+`at` by the larger event id, drops a reading older than its own window (which a
+lagging capture clock can otherwise pass off as live), and accepts rows carrying
+only the three columns it reads, so the usage-limit read fetches no more. The collector gained its own copy of that reducer
+for the private usage-limit read, and the carrier scan it shares with the
+overview has no ORDER BY, so without a stated tie-break the two copies could pick
+different winners from the same rows. This is decision B's standing duty paid
+rather than option C: the copy stays in the collector, and
+`private-query-parity:check` drives both through identical quota rows. No module
+entered or left, so still 20 by value, 17 scoped, 5 type-only, 36 gate-visible.
+The addition is pure, so the D1 tail stays 369 and 4a's pure lines go 6,006 to
+6,028.
 
 Restated 2026-08-21, from 7,557 and 6,239. The 136-line delta is five scoped
 modules, and all of it is one rule arriving in the places that were missing it:
@@ -432,15 +582,22 @@ was weighed against and are left at what was measured then.
 
 | Reached by value | Lines | D1 | By, and for what |
 |---|---:|---|---|
-| `eventlog/rollupStore.ts` | 861 | yes | `overviewWindow.ts`, for the one constant `WINDOW_ROW_BUDGET` |
-| `eventlog/rows.ts` | 315 | yes | `tools.ts` and `usage.ts`, for `fetchToolCallRows`, `fetchSessionStartRows`, and `USAGE_ALLOWANCE_WINDOWS` |
-| `time.ts` | 142 | no | `momentum.ts` and `outcomes.ts`, for `DAY_MS` |
+| `day-calendar.ts` | 157 | no | `eventlog/days.ts`, for the date of a time in a zone |
+| `eventlog/agentFirstStarts.ts` | 114 | yes | `rollupStore.ts`, whose maintenance keeps the pointers, and `rows.ts`, which reads them |
+| `eventlog/days.ts` | 14 | no | `usage.ts` and `usageCounting.ts`, for the day of an event and of an hour |
+| `eventlog/landedCommits.ts` | 179 | yes | `outcomes.ts`, for which commits a `session.delta` adds |
+| `eventlog/rollupStore.ts` | 1623 | yes | `overviewWindow.ts`, for the one constant `WINDOW_ROW_BUDGET` |
+| `eventlog/rows.ts` | 460 | yes | `tools.ts` and `usage.ts`, for `fetchToolCallRows`, `fetchSessionStartRows`, and `USAGE_ALLOWANCE_WINDOWS` |
+| `eventlog/usageCounting.ts` | 441 | yes | `usage.ts`, `rollupGrain.ts`, `overviewProjects.ts` and three of these, for which stored usage counts |
+| `eventlog/versionBump.ts` | 40 | yes | `rollupStore.ts`, for the statement that raises the version of the overview |
+| `sessionUsage.ts` | 180 | yes | `overviewWindow.ts`, for whether the totals of a stored session may be shown |
+| `time.ts` | 76 | no | `momentum.ts` and `outcomes.ts`, for `DAY_MS` |
 
-`time.ts` is the only one that can move whole. The other two are D1 modules that
-have to be split for a constant and a fetcher pair, and neither split is in any
-slice.
+`day-calendar.ts`, `eventlog/days.ts` and `time.ts` can move whole. The other seven are D1 modules that
+have to be split, two of them for a constant and a fetcher pair, and no such split is
+in any slice.
 
-**Type-only reached: 5 modules, 1,079 lines to open.** Section 4a listed six;
+**Type-only reached: 5 modules, 1,486 lines to open.** Section 4a listed six;
 this lists five because `eventlog/rows.ts` is reached by a value edge as well and
 is charged once, above. Every one carries D1 code, which is why "mostly type
 edges" is not the reassurance it sounds like — each is a D1 module that must be
@@ -448,11 +605,11 @@ split so a declaration can leave it:
 
 | Reached by type only | Lines | Declarations owed |
 |---|---:|---|
-| `eventlog/sessionTokens.ts` | 323 | `CarrierRow`, `ModelUsage`, `SessionTokensScan` |
-| `overviewReads.ts` | 256 | `OverviewEventLogRows`, which is eight `Awaited<ReturnType<typeof …>>` members over eight D1 fetchers and has to be restated structurally |
-| `eventlog/store.ts` | 233 | `EventRow` |
-| `eventlog/developerModel.ts` | 161 | `SessionStartRowWithPayload`, plus the FUNCTION `endReasonsByHourFromRows` itself, because `overviewProjects.ts` names its `ReturnType<typeof …>`. The function is pure and resident in a D1 module, which is the sharpest case in the table: a type edge that only a code move can pay |
-| `eventlog/stuckLoop.ts` | 106 | `StuckLoopRuns` |
+| `eventlog/sessionTokens.ts` | 582 | `CarrierRow`, `ModelUsage`, `SessionTokensScan` |
+| `overviewReads.ts` | 342 | `OverviewEventLogRows`, which is eight `Awaited<ReturnType<typeof …>>` members over eight D1 fetchers and has to be restated structurally |
+| `eventlog/store.ts` | 179 | `EventRow` |
+| `eventlog/developerModel.ts` | 130 | `SessionStartRowWithPayload`, plus the FUNCTION `endReasonsByHourFromRows` itself, because `overviewProjects.ts` names its `ReturnType<typeof …>`. The function is pure and resident in a D1 module, which is the sharpest case in the table: a type edge that only a code move can pay |
+| `eventlog/stuckLoop.ts` | 253 | `StuckLoopRuns` |
 
 **How closed the slice list actually is.** Thirteen of the seventeen scoped
 modules have at least one edge leaving the list. The maximal subset that is
@@ -912,6 +1069,9 @@ thirteen over three days, with the local plane wrong in every one.
    session's running ones. 0.42598 against 0.42638. **Local fixed**, gated on the
    cache capability with the carrier's presence overriding a stale declaration,
    exactly as `reduceKvStates` does.
+   *Since 2026-12-24 both planes count only the calls and tokens of the window in 2
+   and 3, for the sessions of 1.* The whole life of a long session made "tool calls
+   in 7d" larger than the calls of those 7 days.
 4. **`usage.cost.costPartial` was a different fact wearing the same name.** The
    type scopes it to "a session that COULD price its work was excluded from
    `totalUsd`"; the local plane set it whenever any model went unpriced.
@@ -1144,6 +1304,18 @@ consumer and the contract, and one of them found the WORKER's own type doc stale
    **Local fixed**, split into a resident total and a window total, with
    `dailyTrends` deliberately left on the window leg because it is an event-log
    series like the delta.
+
+   **Points 2 and 3 hold in part since.** Both planes now count what a running
+   total GREW by. One that is sent again unchanged grew by nothing, so it brings no
+   session back and carries no money, and the reason to keep the money of such a row
+   out of the headline has gone. A session belongs to a period when a start or a call
+   of it lies there, or when its running total grew there: a thread that is only
+   asked goes on without a call. So the headline, the sessions, the project and agent
+   rows, the days and the current leg of the delta are one sum. What stays of point 2
+   is that `last_event_at`, the status and the live board move on lifecycle events
+   alone. The scoreboard follows the same rule. One case is left on the hosted
+   plane: the state of an ended thread is deleted after 90 days without an event, so
+   what it uses later is in the days and in the delta, and in no session.
 4. **`codebase.filesInPlay` scanned the session, not the window** — task 2 above.
 5. **`outcomes.bySession` listed end RECORDS, not ended sessions.** This one the
    gate CANNOT check (the member is declared), and it is 4g's `endedCount` fix

@@ -1,0 +1,178 @@
+/* Ambient Instrument styles for FleetEconomicsSection (AgentsView).
+ * Hairline dividers, monochrome share bars, semantic warn only for collisions,
+ * explicit denominators everywhere, zero card boxes. */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 20px;
+  border-top: 1px solid var(--divider);
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.meta {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--soft);
+}
+
+.empty {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--soft);
+}
+
+.kpiStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.kpiCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.kpiLabel {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-stat);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.kpiValue {
+  font-family: var(--mono);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiSub {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  color: var(--muted);
+}
+
+.toneWarn {
+  color: var(--warn);
+}
+
+.shareList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 24px;
+}
+
+.shareItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shareHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+
+.shareName {
+  color: var(--muted);
+}
+
+.shareVal {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.shareTrack {
+  width: 100%;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--viz-floor);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.shareFill {
+  height: 100%;
+  background: var(--viz-fill);
+  opacity: 0.72;
+}
+
+.shareDenom {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  color: var(--soft);
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+
+.table th {
+  padding: 8px 10px 8px 0;
+  text-align: left;
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: var(--tracking-table);
+  text-transform: uppercase;
+  color: var(--soft);
+  border-bottom: 1px solid var(--divider);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 9px 10px 9px 0;
+  color: var(--ink);
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
+}
+
+.numCol {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.denom {
+  margin-left: 6px;
+  font-size: var(--text-2xs);
+  color: var(--soft);
+}

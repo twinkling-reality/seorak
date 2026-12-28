@@ -1,5 +1,5 @@
-/* Bars-over-days chart for a discrete per-day count. Single series uses
- * --viz-series (validated blue); axis + peak labels stay muted mono ink. */
+/* Luminous bars-over-days chart with vertical gradient fills, staggered
+ * spring rise, and floating refractive glass tooltip. */
 
 .wrap {
   position: relative;
@@ -15,17 +15,42 @@
   touch-action: pan-y;
 }
 
-/* Bars carry the value by height on a common baseline; the hover state darkens
- * to ink so the read-out bar is unambiguous without relying on color alone. */
+.guideLine {
+  stroke: var(--hairline);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.baseLine {
+  stroke: var(--border-default);
+  stroke-width: 1;
+}
+
+.hoverColumn {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+}
+
+.barGroup {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: dayBarRise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--bar-delay, 0ms);
+  transition: opacity 160ms var(--motion);
+}
+
+.barDimmed {
+  opacity: 0.34;
+}
+
 .bar {
-  transition: fill 0.12s ease;
+  transition: filter 160ms var(--motion);
 }
 
 .barHover {
-  fill: var(--ink) !important;
+  filter: saturate(1.12) brightness(1.04);
 }
 
-/* Endpoint date anchors + peak value label: recessive mono, muted ink. */
 .axisDate,
 .peakLabel {
   font-family: var(--mono);
@@ -36,23 +61,23 @@
 
 .peakLabel {
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
   fill: var(--ink);
+  animation: dayPeakIn 340ms var(--motion) 260ms both;
 }
 
 .tooltip {
   position: absolute;
-  top: -4px;
+  top: -2px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 72px;
-  padding: 6px 8px;
-  background: var(--surface-frost, rgba(255, 255, 255, 0.96));
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
+  min-width: 82px;
+  padding: 6px 10px;
+  border-radius: 10px;
   pointer-events: none;
   transform: translateX(-50%);
-  z-index: 2;
+  z-index: 3;
 }
 
 .tooltipDate {
@@ -66,6 +91,36 @@
 .tooltipValue {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
   font-size: var(--text-sm);
   color: var(--ink);
+}
+
+@keyframes dayBarRise {
+  from {
+    opacity: 0;
+    transform: scaleY(0.06);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes dayPeakIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .barGroup,
+  .peakLabel {
+    animation: none !important;
+  }
 }

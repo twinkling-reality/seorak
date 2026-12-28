@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 
 import { DetailView, type DetailTabDef } from '../../../components/DetailView/index.js';
 import RangePills from '../../../components/RangePills/RangePills.jsx';
@@ -12,6 +12,10 @@ import { formatScope, type RangeDays } from '../overview-utils.js';
 
 import { SessionsPanel } from './panels/SessionsPanel.js';
 import { InterventionPanel } from './panels/InterventionPanel.js';
+
+const VerificationPanel = lazy(() =>
+  import('./panels/VerificationPanel.js').then((m) => ({ default: m.VerificationPanel })),
+);
 
 /* OutcomesDetailView — "how did the work end", bound to OverviewSnapshot.
  *
@@ -29,7 +33,7 @@ import { InterventionPanel } from './panels/InterventionPanel.js';
  * period aggregates, so no delta pill is shown (a permanent placeholder would
  * imply "not yet" when the truth is "never"). */
 
-const OUTCOMES_TABS = ['sessions', 'watch'] as const;
+const OUTCOMES_TABS = ['sessions', 'verification', 'watch'] as const;
 type OutcomesTab = (typeof OUTCOMES_TABS)[number];
 
 function isOutcomesTab(value: string | null | undefined): value is OutcomesTab {
@@ -65,6 +69,11 @@ export default function OutcomesDetailView({
   const { activeTab } = tabControl;
 
   const { endedCount } = overview.outcomes;
+  const { sessionsEvaluated, cleanCount } = overview.integrity;
+  const verificationValue =
+    sessionsEvaluated > 0
+      ? `${Math.round((cleanCount / sessionsEvaluated) * 100)}% clean`
+      : '--';
 
   const tabs: Array<DetailTabDef<OutcomesTab>> = [
     {
@@ -72,6 +81,11 @@ export default function OutcomesDetailView({
       // Names what the number counts; the bare participle "Ended" read as "55 ended".
       label: 'Sessions ended',
       value: endedCount > 0 ? fmtCount(endedCount) : '--',
+    },
+    {
+      id: 'verification',
+      label: 'Run verification',
+      value: verificationValue,
     },
     {
       id: 'watch',
@@ -103,6 +117,11 @@ export default function OutcomesDetailView({
       tablistLabel="Outcomes sections"
     >
       {activeTab === 'sessions' && <SessionsPanel overview={overview} />}
+      {activeTab === 'verification' && (
+        <Suspense fallback={null}>
+          <VerificationPanel overview={overview} />
+        </Suspense>
+      )}
       {activeTab === 'watch' && (
         <InterventionPanel
           overview={overview}

@@ -9,15 +9,10 @@
   "roots": [
     "packages/web/public/assets",
     "packages/web/public/fonts",
+    "packages/web/src/marketing/pages/home/mountain/assets",
     "packages/control-plane/public/fonts"
   ],
-  "outOfScope": [
-    {
-      "path": "apps/mobile/assets/agents",
-      "why": "Six Claude Code and Codex brand-mark PNGs with no attribution or notice anywhere. ADR 005 section 6 flags them for the same qualified legal review as the typeface, and precondition P2 addresses them to outside counsel. They are named here rather than omitted so a reader can see they are known and unresolved, not overlooked. They are outside `roots` and this gate does not judge them.",
-      "owner": "precondition P2, outside counsel"
-    }
-  ],
+  "outOfScope": [],
   "collections": [
     {
       "id": "figtree-web",
@@ -82,6 +77,22 @@
       "digest": "sha256:03c59e8d7cb8bfd8777dc6ac709eef7f37a8565317b53cf2346a98aacd706d0f",
       "why": "The marketing site ambient bed, named in TRACK_SOURCES by packages/web/src/marketing/audio/engine.ts. Served from fixed URLs rather than imported through the bundler because the <audio> element resolves them as plain hrefs, and because the engine must be able to find them absent and degrade to interface ticks.",
       "verification": "NOT byte-identical to upstream, and the entry says so rather than implying a fetch would reproduce it. These two files are an 84-second seamless loop cut from the 3-minute original by packages/web/scripts/make-loop.mjs, which finds the loop point by waveform correlation, then encoded to AAC and MP3. The 3-minute source is not vendored; like the hero figure art, the heavy original stays out of the repository. What is verifiable here is the licence, recorded at packages/web/LICENSES/Pixabay-ambient-570708.txt, and the digest over the two shipped files."
+    },
+    {
+      "id": "seoraksan-terrain",
+      "root": "packages/web/src/marketing/pages/home/mountain/assets/terrain",
+      "upstream": "https://registry.opendata.aws/copernicus-dem/",
+      "version": "Copernicus DEM GLO-30, tile N38 E128, from the copernicus-dem-30m public bucket",
+      "license": "Copernicus WorldDEM-30 licence",
+      "licenseUrl": "https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf",
+      "syncedOn": "2026-12-24",
+      "verifiedAgainstUpstreamOn": "2026-12-24",
+      "resync": "python3 packages/web/src/marketing/pages/home/mountain/bake-terrain.py <tile.tif> packages/web/src/marketing/pages/home/mountain/assets/terrain/seoraksan-heights.png",
+      "notices": "packages/web/THIRD_PARTY_NOTICES.md",
+      "fileCount": 1,
+      "digest": "sha256:ce7c25b89bdc1db17e855ec7f0a4a7e7618c2d38897dd593dc0fcb524c52c2e0",
+      "why": "The height field of Seoraksan that the home page's scene draws as points. The licence allows adaptation and redistribution on condition that the source and liability notice travels with the data, so the home page's footer carries the notice as well as the notices file.",
+      "verification": "NOT byte-identical to upstream. The file is a rotated crop of the tile, resampled to 440 by 344 and quantised to 2 metres by bake-terrain.py, which names the tile's address in its header. The 1-degree tile is not vendored. What is verifiable offline is the digest over the shipped file."
     }
   ],
   "original": [
@@ -108,6 +119,38 @@
     {
       "path": "packages/web/public/assets/og-image.png",
       "why": "Seorak brand, rendered from og-image.svg."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-light.png",
+      "why": "Original Seorak product capture rendered directly from local /dashboard?demo in light mode."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-light.mp4",
+      "why": "Original Seorak product walkthrough recorded directly from local /dashboard?demo in light mode."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-light.webm",
+      "why": "Original Seorak product walkthrough recorded directly from local /dashboard?demo in light mode."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-dark.png",
+      "why": "Original Seorak product capture rendered directly from local /dashboard?demo in dark mode."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-dark.mp4",
+      "why": "Original Seorak product walkthrough recorded directly from local /dashboard?demo in dark mode."
+    },
+    {
+      "path": "packages/web/public/assets/hero/dashboard-dark.webm",
+      "why": "Original Seorak product walkthrough recorded directly from local /dashboard?demo in dark mode."
+    },
+    {
+      "path": "packages/web/src/marketing/pages/home/mountain/assets/seoraksan-still-light.webp",
+      "why": "Seorak's own home scene, captured from its canvas in light mode. The mountain in it is drawn from the seoraksan-terrain collection."
+    },
+    {
+      "path": "packages/web/src/marketing/pages/home/mountain/assets/seoraksan-still-dark.webp",
+      "why": "Seorak's own home scene, captured from its canvas in dark mode. The mountain in it is drawn from the seoraksan-terrain collection."
     }
   ],
   "removed": [
@@ -116,6 +159,12 @@
       "on": "2026-08-04",
       "by": "ADR 005 stage B7",
       "why": "ADR 005 required them re-synced from a pinned simple-icons version or replaced by a text glyph. B7 measured every file against upstream and the re-sync is not achievable: simple-icons carries no `visualstudiocode`, `aider`, `amazonq`, `continue`, `zed`, or `codex` at v15.0.0 or at master, only five of the thirteen were simple-icons content at all, and two were third-party marks from a source nobody recorded. src/lib/toolMeta.ts now renders the letter fallback for every tool. The per-file measurement is in packages/web/THIRD_PARTY_NOTICES.md. This entry exists so the next reader finds the finding rather than an absence."
+    },
+    {
+      "what": "Six AI-tool brand-mark PNGs formerly at apps/mobile/assets/agents/*.png",
+      "on": "2026-12-02",
+      "by": "Wave v2.1 (precondition P2 cleared on the ADR 005 stage B7 precedent)",
+      "why": "apps/mobile/assets/agents carried claude-code.png and codex.png at 1x, 2x, and 3x with no recorded upstream provenance or trademark permission, leaving precondition P2 gating the App Store app. Following B7's precedent, all six PNGs were deleted and apps/mobile/src/components/ui/AgentMark.tsx now renders deterministic two-letter monograms from @seorak/types across all six shipped agents and external open-ingest orchestrators."
     }
   ]
 }

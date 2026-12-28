@@ -45,6 +45,13 @@ export interface CaptureSettings {
    *  toggle; `session.start`, `git.momentum`, and `session.delta` carry the
    *  basename regardless. */
   repoLabels: boolean;
+  /** The GitHub `owner/name` of a session's repository on `session.start`, read
+   *  on-machine from a literal github.com origin remote. Default OFF: it is the
+   *  owner's opt-in to let an integration holding `repos:read` tell which GitHub
+   *  repository a project is. Never a URL, a host, a path, or a credential, and
+   *  never a non-GitHub remote. The projects read checks this toggle itself, so
+   *  turning it off also withdraws names the cell already holds. */
+  githubRepository: boolean;
 }
 
 export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
@@ -54,6 +61,7 @@ export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   toolchain: true,
   fileLabels: false,
   repoLabels: false,
+  githubRepository: false,
 };
 
 /** Coerce an unknown (stored row, request body, fetched JSON) into a full
@@ -72,5 +80,6 @@ export function coerceCaptureSettings(raw: unknown): CaptureSettings {
     toolchain: field("toolchain"),
     fileLabels: field("fileLabels"),
     repoLabels: field("repoLabels"),
+    githubRepository: field("githubRepository"),
   };
 }

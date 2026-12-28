@@ -17,6 +17,8 @@ export interface LaunchdStopResult {
 export interface LaunchdInspection {
   state: "loaded" | "absent" | "unknown";
   error: string | null;
+  /** The process of a loaded service, null when it has none, undefined when launchctl does not say. */
+  pid?: number | null | undefined;
 }
 
 /**
@@ -58,6 +60,14 @@ function defaultSleepMs(ms: number): void {
   spawnSync("sleep", [String(seconds)], { encoding: "utf8" });
 }
 
+/** Of `launchctl print`. The service's own lines are indented once, those of its parts deeper. */
+function servicePid(printed: string): number | null | undefined {
+  const pid = /^\tpid = (\d+)$/m.exec(printed);
+  if (pid !== null) return Number(pid[1]);
+  const state = /^\tstate = (.+)$/m.exec(printed);
+  return state === null || state[1] === "running" ? undefined : null;
+}
+
 /** A nonzero launchctl status is absence only with an exact not-found diagnostic. */
 export function inspectLaunchdService(
   label: string = LAUNCHD_LABEL,
@@ -69,7 +79,9 @@ export function inspectLaunchdService(
   const result = target
     ? spawn("launchctl", ["print", target], { encoding: "utf8" })
     : spawn("launchctl", ["list", label], { encoding: "utf8" });
-  if (result.status === 0) return { state: "loaded", error: null };
+  if (result.status === 0) {
+    return { state: "loaded", error: null, pid: servicePid(result.stdout ?? "") };
+  }
   const detail = `${result.stderr ?? ""}\n${result.stdout ?? ""}`.trim();
   if (explicitlyMissingService(detail, label)) {
     return { state: "absent", error: null };
@@ -127,7 +139,7 @@ export function stopLaunchdService(
     return { stopped: true, attempted: false, error: null };
   }
 
-  const nowMs = timing.nowMs ?? Date.now;
+  const nowMs = timing.nowMs ?? (() => performance.now());
   const sleepMs = timing.sleepMs ?? defaultSleepMs;
   const settleDeadlineMs =
     timing.settleDeadlineMs ?? LAUNCHD_STOP_SETTLE_DEADLINE_MS;

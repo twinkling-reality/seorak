@@ -9,8 +9,8 @@
 //   /agents         → cross-tool agent compare (Claude vs Codex)
 //   /replay         → replay / keyframes (D1 event log is live; honest-empty per session until moments accrue)
 //   /model          → developer model / introspection (slow loop; honest-empty until projection ships)
+//   /footprint      → what agent work left on this machine, and its fixes (ADR 011)
 //   /settings       → settings view
-//   /demo           → demo scenario catalog (dev / ?demo only)
 
 import { useEffect, useSyncExternalStore } from 'react';
 
@@ -21,8 +21,8 @@ export type DashboardView =
   | 'agents'
   | 'replay'
   | 'model'
-  | 'settings'
-  | 'demo';
+  | 'footprint'
+  | 'settings';
 
 export interface Route {
   view: DashboardView | 'not-found';
@@ -85,8 +85,8 @@ export function parseLocation(): Route {
   if (route === 'agents') return { view: 'agents', projectId: null };
   if (route === 'replay') return { view: 'replay', projectId: null };
   if (route === 'model') return { view: 'model', projectId: null };
+  if (route === 'footprint') return { view: 'footprint', projectId: null };
   if (route === 'settings') return { view: 'settings', projectId: null };
-  if (route === 'demo') return { view: 'demo', projectId: null };
   return { view: 'not-found', projectId: null };
 }
 
@@ -112,8 +112,8 @@ export function navigate(view: DashboardView, projectId?: string | null) {
   else if (view === 'agents') path = '/dashboard/agents';
   else if (view === 'replay') path = '/dashboard/replay';
   else if (view === 'model') path = '/dashboard/model';
+  else if (view === 'footprint') path = '/dashboard/footprint';
   else if (view === 'settings') path = '/dashboard/settings';
-  else if (view === 'demo') path = '/dashboard/demo';
   else path = '/dashboard';
   path += demoQuery();
 
@@ -161,13 +161,73 @@ export function navigateToCompare(options: CompareNavigation = {}): void {
   }
 }
 
-/** Navigate to Replay, optionally focused on one project + selected session. */
-export function navigateToReplay(sessionId?: string | null, projectId?: string | null): void {
+/** Navigate to Replay, optionally focused on one project, selected session, window range, and account. */
+export function navigateToReplay(
+  sessionId?: string | null,
+  projectId?: string | null,
+  rangeDays?: 1 | 7 | 30 | 90 | null,
+  accountRef?: string | null,
+): void {
   const params = new URLSearchParams(demoQuery());
   if (projectId) params.set('projects', projectId);
   if (sessionId) params.set('sessions', sessionId);
+  if (accountRef) params.set('account', accountRef);
+  const currentRange = new URLSearchParams(window.location.search).get('range');
+  const resolvedRange =
+    rangeDays != null
+      ? rangeDays === 1
+        ? null
+        : String(rangeDays)
+      : currentRange && ['7', '30', '90'].includes(currentRange)
+        ? currentRange
+        : null;
+  if (resolvedRange) params.set('range', resolvedRange);
   const query = params.toString();
   const path = `/dashboard/replay${query ? `?${query}` : ''}`;
+  if (window.location.pathname + window.location.search !== path) {
+    window.history.pushState(null, '', path);
+    emit();
+  }
+}
+
+/** Navigate to Footprint, optionally filtered to one session or project. */
+export function navigateToFootprint(options?: {
+  sessionId?: string | null;
+  project?: string | null;
+}): void {
+  const params = new URLSearchParams(demoQuery());
+  if (options?.sessionId) params.set('session', options.sessionId);
+  if (options?.project) params.set('project', options.project);
+  const query = params.toString();
+  const path = `/dashboard/footprint${query ? `?${query}` : ''}`;
+  if (window.location.pathname + window.location.search !== path) {
+    window.history.pushState(null, '', path);
+    emit();
+  }
+}
+
+/** Navigate to Settings, optionally deep-linking a specific section tab. */
+export function navigateToSettings(section?: string | null): void {
+  const params = new URLSearchParams(demoQuery());
+  if (section) params.set('section', section);
+  const query = params.toString();
+  const path = `/dashboard/settings${query ? `?${query}` : ''}`;
+  if (window.location.pathname + window.location.search !== path) {
+    window.history.pushState(null, '', path);
+    emit();
+  }
+}
+
+/** Navigate to Developer Model, optionally scoped to one repo or window range. */
+export function navigateToModel(options?: {
+  repoId?: string | null;
+  range?: 7 | 30 | 90 | null;
+}): void {
+  const params = new URLSearchParams(demoQuery());
+  if (options?.repoId) params.set('repoId', options.repoId);
+  if (options?.range) params.set('range', String(options.range));
+  const query = params.toString();
+  const path = `/dashboard/model${query ? `?${query}` : ''}`;
   if (window.location.pathname + window.location.search !== path) {
     window.history.pushState(null, '', path);
     emit();

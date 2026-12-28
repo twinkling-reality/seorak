@@ -1,40 +1,126 @@
 .projectSquircle {
-  display: inline-block;
+  --mark-bg: color-mix(in srgb, hsl(var(--mark-hue, 210), 88%, 54%) 20%, #ffffff);
+  --mark-border: color-mix(in srgb, hsl(var(--mark-hue, 210), 78%, 46%) 38%, transparent);
+  --mark-fg: hsl(var(--mark-hue, 210), 82%, 38%);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
   vertical-align: middle;
-  background: var(--project-squircle-gradient);
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  border: 1px solid var(--mark-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 1px 2px color-mix(in srgb, hsl(var(--mark-hue, 210), 70%, 35%) 12%, transparent);
+  overflow: hidden;
+  transition:
+    transform var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion);
+}
+
+:global([data-theme='dark']) .projectSquircle {
+  --mark-bg: color-mix(in srgb, hsl(var(--mark-hue, 210), 86%, 58%) 20%, #121722);
+  --mark-border: color-mix(in srgb, hsl(var(--mark-hue, 210), 88%, 68%) 42%, transparent);
+  --mark-fg: hsl(var(--mark-hue, 210), 92%, 74%);
+  box-shadow:
+    inset 0 1px 0 rgba(241, 244, 248, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.unscoped {
+  --mark-bg: var(--surface-2);
+  --mark-border: var(--border-default);
+  --mark-fg: var(--muted);
+}
+
+:global([data-theme='dark']) .unscoped {
+  --mark-bg: var(--surface-2);
+  --mark-border: var(--border-default);
+  --mark-fg: var(--muted);
+}
+
+.monogram {
+  display: block;
+  font-family: var(--mono);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  user-select: none;
+  transition: opacity var(--motion-fast) var(--motion);
+}
+
+.monogramHidden {
+  opacity: 0;
+}
+
+.hasIcon {
+  --mark-bg: var(--surface-1);
+  --mark-border: var(--border-default);
+}
+
+:global([data-theme='dark']) .hasIcon {
+  --mark-bg: #181e2a;
+  --mark-border: rgba(241, 244, 248, 0.14);
+}
+
+.iconImage {
+  position: absolute;
+  inset: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  object-fit: contain;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--motion);
+}
+
+.iconImageReady {
+  opacity: 1;
 }
 
 .sizeXs {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 5px;
+  font-size: 7.5px;
 }
 
 .sizeSm {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
+  width: 19px;
+  height: 19px;
+  border-radius: 5.5px;
+  font-size: 8.5px;
 }
 
 .sizeMd {
   width: 22px;
   height: 22px;
-  border-radius: 7px;
-  transition:
-    transform var(--motion-base) var(--motion),
-    box-shadow var(--motion-base) var(--motion);
+  border-radius: 6.5px;
+  font-size: 9.5px;
 }
 
 .active {
-  transform: scale(1.06);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 12%, transparent);
+  transform: scale(1.04);
+  border-color: color-mix(in srgb, var(--mark-fg) 62%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 0 0 1.5px color-mix(in srgb, var(--mark-fg) 26%, transparent);
+}
+
+:global([data-theme='dark']) .active {
+  box-shadow:
+    inset 0 1px 0 rgba(241, 244, 248, 0.14),
+    0 0 0 1.5px color-mix(in srgb, var(--mark-fg) 36%, transparent);
 }
 
 .identity {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
 }
 
@@ -43,31 +129,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: 500;
   color: var(--ink);
   letter-spacing: -0.01em;
 }
 
-/* Inline-in-prose identity. The name is normal inline text so it sits on the
- * SURROUNDING prose baseline (not trapped in a flex box that drops below it) and
- * gets a natural word-space after it. The squircle is an inline-block, em-sized
- * so it scales with the prose. white-space: nowrap keeps the squircle and name
- * from breaking across a wrap. */
 .inline {
   white-space: nowrap;
 }
 
 .inlineSquircle {
-  display: inline-block;
-  width: 0.8em;
-  height: 0.8em;
-  border-radius: 0.26em;
-  margin-right: 0.2em;
-  /* Center the mark on the text's x-height midpoint (baseline + half x-height).
-   * Font-metric based, so it tracks the word's optical middle at any size
-   * without a magic pixel nudge. */
-  vertical-align: middle;
+  width: 1.05em;
+  height: 1.05em;
+  border-radius: 0.3em;
+  margin-right: 0.32em;
+  vertical-align: -0.16em;
 }
 
 .inlineLabel {

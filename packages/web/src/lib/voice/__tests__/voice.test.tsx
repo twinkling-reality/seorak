@@ -54,7 +54,7 @@ describe('count', () => {
     expect(count(0, 'session')).toBe('0 sessions');
   });
   it('groups thousands', () => {
-    expect(count(1234, 'edit')).toBe('1,234 edits');
+    expect(count(1234, 'edit')).toBe(`${(1234).toLocaleString()} edits`);
   });
 });
 
@@ -89,7 +89,7 @@ describe('countMetric', () => {
   it('renders a marked count with an agreeing noun', () => {
     expect(text(countMetric(1, 'session'))).toBe('1 session');
     expect(text(countMetric(3, 'session'))).toBe('3 sessions');
-    expect(text(countMetric(1234, 'edit'))).toBe('1,234 edits');
+    expect(text(countMetric(1234, 'edit'))).toBe(`${(1234).toLocaleString()} edits`);
   });
 });
 

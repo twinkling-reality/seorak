@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -9,8 +10,9 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { cmdRecoveryDownload } from "../src/cli/connect.ts";
 import { downloadRecoveryBundle } from "../src/recovery-download.ts";
 
 const directories: string[] = [];
@@ -164,6 +166,128 @@ describe("customer recovery download", () => {
     expect(existsSync(join(outputDir, "bundle.json"))).toBe(false);
   });
 
+  it("goes on after an object that is gone or altered, and names each one at the end", async () => {
+    const outputDir = scratch();
+    const ids = ["a-1", "a-2", "a-3", "a-4"];
+
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir,
+      fetchImpl: cell({
+        archives: ids.map((id) => pointer(id, ARCHIVE_ONE)),
+        objects: { "a-2": ARCHIVE_ONE, "a-3": ARCHIVE_TWO, "a-4": ARCHIVE_ONE },
+      }),
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "incomplete",
+      partialPath: outputDir,
+      missingArchives: [
+        { archiveId: "a-1", why: "the cell no longer holds it" },
+        { archiveId: "a-3", why: "it did not match the digest the listing named" },
+      ],
+    });
+    expect(result.ok === false && result.detail).toContain("2 of 4 archives");
+    expect(readdirSync(join(outputDir, "archives"))).toEqual(["a-2.bin", "a-4.bin"]);
+    expect(existsSync(join(outputDir, "bundle.json"))).toBe(false);
+  });
+
+  it("names what was missing so far when a later archive stops the download", async () => {
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: scratch(),
+      fetchImpl: cell({ objects: {}, status: (path) => (path.endsWith("/a-2") ? 503 : null) }),
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "archive-unavailable",
+      missingArchives: [{ archiveId: "a-1" }],
+    });
+  });
+
+  it("waits as long as the cell asks when it answers 429, and goes on", async () => {
+    // Sixty requests a minute from one address, as the worker allows.
+    let left = 60;
+    const waits: number[] = [];
+    const ids = Array.from({ length: 150 }, (_, index) => `a-${index}`);
+    const served = cell({
+      archives: ids.map((id) => pointer(id, ARCHIVE_ONE)),
+      objects: Object.fromEntries(ids.map((id) => [id, ARCHIVE_ONE])),
+    });
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: scratch(),
+      fetchImpl: async (...request) => {
+        if (left === 0) return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+        left -= 1;
+        return served(...request);
+      },
+      wait: async (ms) => {
+        waits.push(ms);
+        left = 60;
+      },
+    });
+    expect(result).toMatchObject({ ok: true, counts: { archives: 150 } });
+    expect(waits).toEqual([60_000, 60_000]);
+  });
+
+  it.each([
+    ["a 429 that never ends", () => new Response(null, { status: 429, headers: { "Retry-After": "5" } }), [5_000, 5_000, 5_000]],
+    ["a 429 that asks for a day", () => new Response(null, { status: 429, headers: { "Retry-After": "86400" } }), []],
+    ["a server error", () => new Response(null, { status: 500 }), [500, 2_000]],
+    ["a body that breaks off", () => new Response(new ReadableStream({ start: (stream) => stream.error(new Error("reset")) })), [500, 2_000]],
+  ])("gives up after a few tries at %s", async (_name, answer, expected) => {
+    const waits: number[] = [];
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: scratch(),
+      fetchImpl: async () => answer(),
+      wait: async (ms) => void waits.push(ms),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "cell-unreachable" });
+    expect(waits).toEqual(expected);
+  });
+
+  it("asks again after one server error and one broken connection", async () => {
+    let failures = 2;
+    const served = cell();
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: scratch(),
+      fetchImpl: async (...request) => {
+        if (String(request[0]).endsWith("/a-1") && failures > 0) {
+          failures -= 1;
+          if (failures === 1) throw new Error("reset");
+          return new Response(null, { status: 503 });
+        }
+        return served(...request);
+      },
+      wait: async () => {},
+    });
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("says an archive could not be reached when its bytes break off", async () => {
+    const answers = cell();
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: scratch(),
+      fetchImpl: (async (input: string | URL | Request) => {
+        if (!String(input).endsWith("/a-1")) return answers(input);
+        const body = new ReadableStream({ start: (controller) => controller.error(new TypeError("terminated")) });
+        return new Response(body, { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(result).toMatchObject({ ok: false, reason: "archive-unavailable" });
+  });
+
   it("refuses ciphertext that does not match the digest the listing named", async () => {
     const outputDir = scratch();
 
@@ -179,8 +303,11 @@ describe("customer recovery download", () => {
       }),
     });
 
-    expect(result).toMatchObject({ ok: false, reason: "incomplete" });
-    expect(result.ok === false && result.detail).toContain("digest");
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "incomplete",
+      missingArchives: [{ archiveId: "a-1", why: expect.stringContaining("digest") }],
+    });
     expect(existsSync(join(outputDir, "bundle.json"))).toBe(false);
   });
 
@@ -232,6 +359,49 @@ describe("customer recovery download", () => {
     expect(result.ok === false && result.detail).toContain("unavailable");
   });
 
+  it("writes nothing outside of its folder when a listing names an archive that way", async () => {
+    const outputDir = scratch();
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir,
+      fetchImpl: cell({ archives: [{ ...pointer("a-1", ARCHIVE_ONE), archiveId: "../../outside" }] }),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "incomplete" });
+    expect(readdirSync(join(outputDir, ".."))).toEqual(["bundle"]);
+  });
+
+  it.each([
+    ["is a file", (file: string) => file],
+    ["is below a file", (file: string) => join(file, "bundle")],
+  ])("says so when the output %s", async (_name, target) => {
+    const file = scratch();
+    writeFileSync(file, "taken");
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir: target(file),
+      fetchImpl: cell(),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "output-unusable", partialPath: null });
+    expect(readFileSync(file, "utf8")).toBe("taken");
+  });
+
+  it("says so when the output folder disappears on the way", async () => {
+    const outputDir = scratch();
+    const served = cell();
+    const result = await downloadRecoveryBundle({
+      cellUrl: "http://127.0.0.1:8787",
+      token: "grant-token",
+      outputDir,
+      fetchImpl: async (...request) => {
+        if (String(request[0]).endsWith("/a-1")) rmSync(outputDir, { recursive: true });
+        return served(...request);
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: "output-unusable" });
+  });
+
   it("refuses to assemble into a directory that already holds files", async () => {
     // Overwriting in place could leave one download's objects beside another's
     // manifest, and the receipt would describe neither.
@@ -247,5 +417,20 @@ describe("customer recovery download", () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: "output-not-empty" });
+  });
+
+  it("prints the missing archives and does not end as a success", async () => {
+    vi.stubEnv("SEORAK_RECOVERY_TOKEN", "grant-token");
+    vi.stubGlobal("fetch", cell({ objects: { "a-1": ARCHIVE_ONE } }));
+    const lines: string[] = [];
+    const print = vi.spyOn(console, "error").mockImplementation((line) => void lines.push(String(line)));
+    try {
+      expect(await cmdRecoveryDownload({ cell: "http://127.0.0.1:8787", output: scratch() })).toBe(1);
+      expect(lines).toContain("  missing archive a-2: the cell no longer holds it");
+    } finally {
+      print.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

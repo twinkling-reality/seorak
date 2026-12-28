@@ -355,7 +355,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
         },
       ],
       "multi": false,
-      "project": "chinmeister",
+      "project": "billing-api",
       "repoId": "r-2",
     },
   ],
@@ -796,7 +796,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       {
         "citations": [
           "seorak saw Claude Code and Codex",
-          "chinmeister saw Claude Code",
+          "billing-api saw Claude Code",
         ],
         "detail": "1 project ran more than one tool this window; the rest stayed single-tool.",
         "id": "projects",
@@ -830,7 +830,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       },
       {
         "citations": [
-          "Claude Code ran in seorak and chinmeister",
+          "Claude Code ran in seorak and billing-api",
           "Codex ran in seorak",
         ],
         "detail": "Which repos each tool saw this window. This is where you already reach for each one, not a ranking.",
@@ -1198,7 +1198,7 @@ You use them differently. ",
         },
       ],
       "multi": false,
-      "project": "chinmeister",
+      "project": "billing-api",
       "repoId": "r-2",
     },
   ],
@@ -2284,7 +2284,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       {
         "citations": [
           "seorak saw Claude Code and Codex",
-          "chinmeister saw Claude Code",
+          "billing-api saw Claude Code",
         ],
         "detail": "1 project ran more than one tool this window; the rest stayed single-tool.",
         "id": "projects",
@@ -2321,7 +2321,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       },
       {
         "citations": [
-          "Claude Code ran in seorak and chinmeister",
+          "Claude Code ran in seorak and billing-api",
           "Codex ran in seorak",
         ],
         "detail": "Which repos each tool saw this window. This is where you already reach for each one, not a ranking.",
@@ -2720,7 +2720,7 @@ You use them differently. ",
         },
       ],
       "multi": false,
-      "project": "chinmeister",
+      "project": "billing-api",
       "repoId": "r-2",
     },
   ],
@@ -3186,7 +3186,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       {
         "citations": [
           "seorak saw Claude Code and Codex",
-          "chinmeister saw Claude Code",
+          "billing-api saw Claude Code",
         ],
         "detail": "1 project ran more than one tool this window; the rest stayed single-tool.",
         "id": "projects",
@@ -3220,7 +3220,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       },
       {
         "citations": [
-          "Claude Code ran in seorak and chinmeister",
+          "Claude Code ran in seorak and billing-api",
           "Codex ran in seorak",
         ],
         "detail": "Which repos each tool saw this window. This is where you already reach for each one, not a ranking.",
@@ -3701,7 +3701,7 @@ You use them differently. ",
         },
       ],
       "multi": false,
-      "project": "chinmeister",
+      "project": "billing-api",
       "repoId": "r-2",
     },
   ],
@@ -4535,7 +4535,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
           "tone": "cannot",
         },
         {
-          "text": "no result data",
+          "text": "observable, not captured yet",
           "tone": "cannot",
         },
       ],
@@ -4554,8 +4554,8 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
           "tone": "cannot",
         },
         {
-          "text": "no result data",
-          "tone": "cannot",
+          "text": "pass and fail runs",
+          "tone": "can",
         },
       ],
       "hint": "Test, build, typecheck, lint pass rates. Success-only results would pin a fabricated 100%, so the rate stays off until both legs exist.",
@@ -4592,8 +4592,8 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
           "tone": "cannot",
         },
         {
-          "text": "inferred from idle",
-          "tone": "cannot",
+          "text": "measured end",
+          "tone": "can",
         },
       ],
       "hint": "Measured end vs an idle-horizon estimate from the sweep that closes quiet sessions.",
@@ -4989,7 +4989,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       {
         "citations": [
           "seorak saw Claude Code and Codex",
-          "chinmeister saw Claude Code",
+          "billing-api saw Claude Code",
         ],
         "detail": "1 project ran more than one tool this window; the rest stayed single-tool.",
         "id": "projects",
@@ -5014,7 +5014,7 @@ exports[`agents verdict output, pinned over a fixture matrix > is unchanged for:
       },
       {
         "citations": [
-          "Claude Code ran in seorak and chinmeister",
+          "Claude Code ran in seorak and billing-api",
           "Codex ran in seorak",
         ],
         "detail": "Which repos each tool saw this window. This is where you already reach for each one, not a ranking.",
@@ -5398,7 +5398,7 @@ You use them differently. ",
         },
       ],
       "multi": false,
-      "project": "chinmeister",
+      "project": "billing-api",
       "repoId": "r-2",
     },
   ],

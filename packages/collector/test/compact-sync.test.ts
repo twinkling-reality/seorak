@@ -1,7 +1,7 @@
-import { lstatSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   ENTITLEMENT_SCHEMA_VERSION,
   hostedCapabilitiesForAuthority,
@@ -17,14 +17,23 @@ import {
 } from "../src/compact-sync.ts";
 import { appendLocalEvent, localHistoryCounts } from "../src/local-store.ts";
 import {
+  acknowledgeLocalSyncCandidate,
   buildLocalSyncCandidate,
   readLocalManagedSyncState,
 } from "../src/local-sync-store.ts";
 import { localArchiveKeyPath } from "../src/paths.ts";
 
+const directories: string[] = [];
+
 function directory(): string {
-  return mkdtempSync(join(tmpdir(), "seorak-compact-sync-"));
+  const dir = mkdtempSync(join(tmpdir(), "seorak-compact-sync-"));
+  directories.push(dir);
+  return dir;
 }
+
+afterEach(() => {
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 function event(kind: "start" | "end"): SessionEvent {
   return kind === "start"
@@ -114,17 +123,20 @@ const dataPlane = {
 };
 
 describe("collector compact sync", () => {
-  it("keeps legacy delivery available only before compact activation", async () => {
-    const dir = directory();
-    const result = await drainManagedCompactSync({
+  it.each<[string, () => Response]>([
+    ["no answer", () => { throw new Error("offline"); }],
+    ["a 503", () => json({ error: "owner cell unavailable" }, 503)],
+    ["a 429", () => json({}, 429)],
+    ["a 403", () => json({}, 403)],
+    ["a body that breaks off", () => new Response(new ReadableStream({ start: (stream) => stream.error(new Error("reset")) }))],
+  ])("sends no raw events when its question about compact sync gets %s", async (_name, answer) => {
+    const drained = await drainManagedCompactSync({
       workerUrl: "https://worker.test",
       installationId: "install-1",
-      directory: dir,
-      fetchImpl: async () => {
-        throw new Error("offline");
-      },
+      directory: directory(),
+      fetchImpl: async () => answer(),
     });
-    expect(result).toEqual({ kind: "legacy" });
+    expect(drained).toMatchObject({ kind: "unanswered", result: { blocked: true, retriable: true } });
   });
 
   it("reads its entitlement with the READ key, not the ingest key", async () => {
@@ -357,6 +369,108 @@ describe("collector compact sync", () => {
     ]);
   });
 
+  it("sends the hour of an end again, one lower, when the session goes on in a later hour", () => {
+    const dir = directory();
+    const nowMs = Date.parse("2026-08-01T16:00:00.000Z");
+    const upload = (sequence: number) => {
+      const candidate = buildLocalSyncCandidate({ directory: dir, nowMs })!;
+      const batch = buildCompactSyncBatch(candidate, {
+        installationId: "install-1",
+        sequence,
+        previousBatchSha256: sequence === 1 ? null : "0".repeat(64),
+        directory: dir,
+      });
+      acknowledgeLocalSyncCandidate(candidate, dir);
+      return new Map(batch.hours.map((hour) => [hour.hour.slice(11, 13), hour]));
+    };
+    const endAt = event("end").at;
+    const endHour = endAt.slice(11, 13);
+    for (const one of [event("start"), event("end")]) appendLocalEvent(one, dir, nowMs);
+    const first = upload(1).get(endHour)!;
+    expect(first.sessionsEnded).toBe(1);
+
+    // Late, from before the end: the session stays ended in that hour.
+    const early = new Date(Date.parse(endAt) - 1_000).toISOString();
+    appendLocalEvent({ ...event("start"), eventId: "event-early", at: early } as SessionEvent, dir, nowMs);
+    const late = upload(2).get(endHour)!;
+    expect(late.sessionsEnded).toBe(1);
+
+    appendLocalEvent({ ...event("start"), eventId: "event-on", at: "2026-08-01T14:30:00.000Z" } as SessionEvent, dir, nowMs);
+    const on = upload(3);
+    expect(on.get(endHour)).toMatchObject({ sessionsEnded: 0, sessionsStarted: first.sessionsStarted });
+    expect(on.get(endHour)!.revision).toBeGreaterThan(late.revision);
+
+    appendLocalEvent({ ...event("end"), eventId: "event-end-on", at: "2026-08-01T14:40:00.000Z" } as SessionEvent, dir, nowMs);
+    const again = upload(4);
+    expect(again.get("14")).toMatchObject({ sessionsEnded: 1 });
+    expect(again.has(endHour)).toBe(false);
+
+    // A second end without anything between them moves the end to its own hour.
+    appendLocalEvent({ ...event("end"), eventId: "event-end-last", at: "2026-08-01T15:05:00.000Z" } as SessionEvent, dir, nowMs);
+    const moved = upload(5);
+    expect([moved.get("14")?.sessionsEnded, moved.get("15")?.sessionsEnded]).toEqual([0, 1]);
+  });
+
+  it("sends the hour of a start again, one lower, when an earlier start arrives late", () => {
+    const dir = directory();
+    const nowMs = Date.parse("2026-08-01T16:00:00.000Z");
+    const upload = (sequence: number) => {
+      const candidate = buildLocalSyncCandidate({ directory: dir, nowMs })!;
+      const batch = buildCompactSyncBatch(candidate, {
+        installationId: "install-1",
+        sequence,
+        previousBatchSha256: sequence === 1 ? null : "0".repeat(64),
+        directory: dir,
+      });
+      acknowledgeLocalSyncCandidate(candidate, dir);
+      return new Map(batch.hours.map((hour) => [hour.hour.slice(11, 13), hour]));
+    };
+    const start = (eventId: string, at: string) =>
+      appendLocalEvent({ ...event("start"), eventId, at } as SessionEvent, dir, nowMs);
+    start("start-1", "2026-08-01T12:00:00.000Z");
+    appendLocalEvent(event("end"), dir, nowMs);
+    const first = upload(1).get("12")!;
+    expect(first).toMatchObject({ sessionsStarted: 1, sessionsEnded: 1 });
+
+    start("start-early", "2026-08-01T10:30:00.000Z");
+    const moved = upload(2);
+    expect(moved.get("10")).toMatchObject({ sessionsStarted: 1, sessionsEnded: 0 });
+    expect(moved.get("12")).toMatchObject({ sessionsStarted: 0, sessionsEnded: 1 });
+    expect(moved.get("12")!.revision).toBeGreaterThan(first.revision);
+
+    // Later than the first start, so the start stays where it is and no other hour changes.
+    start("start-between", "2026-08-01T11:30:00.000Z");
+    const between = upload(3);
+    expect([...between.keys()]).toEqual(["11"]);
+    expect(between.get("11")).toMatchObject({ sessionsStarted: 0 });
+  });
+
+  it("ships a session that was resumed after its end as open, in a batch the contract accepts", () => {
+    const dir = directory();
+    const resumed: SessionEvent = {
+      ...event("start"),
+      eventId: "event-resume",
+      at: "2026-08-01T12:30:00.000Z",
+    } as SessionEvent;
+    for (const one of [event("start"), event("end"), resumed]) appendLocalEvent(one, dir);
+    const candidate = buildLocalSyncCandidate({ directory: dir, nowMs: TEST_NOW_MS })!;
+    const batch = buildCompactSyncBatch(candidate, {
+      installationId: "install-1",
+      sequence: 1,
+      previousBatchSha256: null,
+      createdAt: "2026-08-01T12:35:00.000Z",
+      directory: dir,
+    });
+    expect(batch.sessions).toEqual([
+      expect.objectContaining({ status: "active", endedAt: null, lastEventAt: "2026-08-01T12:30:00.000Z" }),
+    ]);
+    expect(batch.liveTransitions.map((transition) => transition.kind)).toEqual([
+      "session_started",
+      "completed",
+      "session_started",
+    ]);
+  });
+
   it("acknowledges only the compatibility mirror while SQLite remains permanent", async () => {
     const dir = directory();
     appendLocalEvent(event("start"), dir);
@@ -369,5 +483,103 @@ describe("collector compact sync", () => {
       offset: Buffer.byteLength(raw),
     });
     expect(localHistoryCounts(dir).events).toBe(1);
+  });
+
+  it("caches /sync/health and /sync/v1/data-plane across 250ms flushes within the 5-minute TTL", async () => {
+    const dir = directory();
+    appendLocalEvent(event("start"), dir, TEST_NOW_MS);
+    const paths: string[] = [];
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      paths.push(path);
+      if (path === "/sync/health") return json(health);
+      if (path === "/entitlements") return json(entitlement("pro"));
+      if (path === "/sync/v1/data-plane") return json(dataPlane);
+      const uploaded = JSON.parse(String(init?.body)) as CompactSyncBatch;
+      return json({
+        protocolVersion: 1,
+        accepted: true,
+        installationId: uploaded.installationId,
+        sequence: uploaded.sequence,
+        batchId: uploaded.batchId,
+        batchSha256: uploaded.batchSha256,
+        receivedAt: new Date(TEST_NOW_MS).toISOString(),
+        entitlementRevision: 1,
+      });
+    };
+
+    // First flush: checks health, entitlement, data-plane, and uploads the batch.
+    await drainManagedCompactSync({
+      workerUrl: "https://worker.test",
+      installationId: "install-1",
+      directory: dir,
+      nowMs: TEST_NOW_MS,
+      fetchImpl,
+    });
+    expect(paths).toEqual([
+      "/sync/health",
+      "/entitlements",
+      "/sync/v1/data-plane",
+      "/sync/v1/batches",
+    ]);
+
+    // Subsequent 250ms flushes with no new due work issue zero HTTP requests.
+    paths.length = 0;
+    for (let tick = 1; tick <= 10; tick += 1) {
+      await drainManagedCompactSync({
+        workerUrl: "https://worker.test",
+        installationId: "install-1",
+        directory: dir,
+        nowMs: TEST_NOW_MS + tick * 250,
+        fetchImpl,
+      });
+    }
+    expect(paths).toEqual([]);
+
+    // Also caches 404 /sync/health on legacy/self-hosted workers across rapid flushes.
+    const legacyDir = directory();
+    let healthProbes = 0;
+    const legacyFetch: typeof fetch = async () => {
+      healthProbes += 1;
+      return json({ error: "not found" }, 404);
+    };
+    for (let tick = 0; tick < 5; tick += 1) {
+      const res = await drainManagedCompactSync({
+        workerUrl: "https://legacy-worker.test",
+        installationId: "install-1",
+        directory: legacyDir,
+        nowMs: TEST_NOW_MS + tick * 250,
+        fetchImpl: legacyFetch,
+      });
+      expect(res).toEqual({ kind: "legacy" });
+    }
+    expect(healthProbes).toBe(1);
+  });
+
+  it("batches up to 64 dirty sessions in one candidate for multi-agent scale", () => {
+    const dir = directory();
+    for (let i = 0; i < 100; i += 1) {
+      appendLocalEvent(
+        {
+          kind: "session.start",
+          eventId: `start-${i}`,
+          sessionId: `session-${String(i).padStart(3, "0")}`,
+          at: "2026-08-01T12:00:00.000Z",
+          repoId: "a".repeat(64),
+          repoLabel: "seorak",
+          agent: "claude-code",
+          agentVersion: "1.0.0",
+        },
+        dir,
+        TEST_NOW_MS,
+      );
+    }
+    const candidate = buildLocalSyncCandidate({
+      directory: dir,
+      nowMs: TEST_NOW_MS,
+    });
+    expect(candidate).not.toBeNull();
+    expect(candidate!.sessions).toHaveLength(64);
+    expect(candidate!.transitions).toHaveLength(64);
   });
 });

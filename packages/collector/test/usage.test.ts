@@ -23,15 +23,22 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ToolCallEvent } from "@seorak/types";
 import { parseClaudeCodeHook } from "../src/adapters/claude-code.ts";
+import { checkEmittable } from "../src/append.ts";
 import { assertEmitSafe } from "../src/emit.ts";
 import { toSessionEnd, toToolCall } from "../src/hooks.ts";
 import { sessionCursorDatabasePath } from "../src/paths.ts";
+import { readTranscriptSessionCursor } from "../src/session-cursors.ts";
 import { consumeUsageSince } from "../src/usage.ts";
 
 /** Parse a raw Claude Code hook payload into the canonical input the builders now
  *  consume (the per-tool parsing moved behind the adapter seam). */
-const cc = (raw: Record<string, unknown>) => parseClaudeCodeHook(raw);
+const cc = (raw: Record<string, unknown>) => {
+  const parsed = parseClaudeCodeHook(raw);
+  if (parsed === undefined) throw new Error("expected valid Claude Code hook payload");
+  return parsed;
+};
 
 // One priced (claude-sonnet-4-x → in the PRICES table) and one UNPRICED (gpt-5)
 // assistant row. priced cost = 1000*3 + 200*15 = 6000 µ-units → $0.006.
@@ -208,6 +215,107 @@ describe("consumeUsageSince — per-model buckets + unpriced split", () => {
       expect(bucket!.costUsd).toBeGreaterThan(0);
     }
   });
+
+  it("names each model as the event schema takes it, and none for a row without tokens", () => {
+    const row = (uuid: string, model: string, inputTokens: number) =>
+      JSON.stringify({
+        type: "assistant",
+        uuid,
+        message: { model, usage: { input_tokens: inputTokens, output_tokens: 0 } },
+      });
+    writeFileSync(
+      transcriptPath,
+      [
+        row("n1", "claude-sonnet-4-6", 1000),
+        // Claude Code writes this row when an API error ends the turn.
+        row("n2", "<synthetic>", 0),
+        row("n3", "gpt-oss:20b", 300),
+        row("n4", "anthropic/claude-sonnet-4-6", 2000),
+        row("n5", "a model with spaces", 40),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const event = toToolCall(cc({
+      session_id: "sess-names",
+      tool_name: "Read",
+      hook_event_name: "PostToolUse",
+      transcript_path: transcriptPath,
+    }))!;
+    expect(() => checkEmittable(event)).not.toThrow();
+    expect(event).toMatchObject({
+      inputTokens: 3340,
+      models: [
+        { model: "claude-sonnet-4-6", inputTokens: 3000 },
+        { model: "gpt-oss-20b", inputTokens: 300, costUsd: 0 },
+        { model: "unknown", inputTokens: 40, costUsd: 0 },
+      ],
+    });
+  });
+
+  it("tracks lastByteOffset across UTF-8 rows and falls back cleanly on file rewrite or truncation", () => {
+    const row1 = JSON.stringify({
+      type: "assistant",
+      uuid: "utf8-1",
+      text: "café — résumé 🚀",
+      message: {
+        model: "claude-sonnet-4-6",
+        usage: { input_tokens: 100, output_tokens: 10 },
+      },
+    });
+    const row2 = JSON.stringify({
+      type: "assistant",
+      uuid: "utf8-2",
+      text: "日本語テスト",
+      message: {
+        model: "claude-sonnet-4-6",
+        usage: { input_tokens: 200, output_tokens: 20 },
+      },
+    });
+    writeFileSync(transcriptPath, `${row1}\n${row2}\n`, "utf8");
+
+    const first = consumeUsageSince("sess-offset", transcriptPath);
+    expect(first.delta.inputTokens).toBe(300);
+    const savedCursor = readTranscriptSessionCursor("sess-offset");
+    expect(savedCursor).toEqual({
+      uuid: "utf8-2",
+      lastByteOffset: Buffer.byteLength(`${row1}\n`, "utf8"),
+    });
+
+    // Append a third row; reading from lastByteOffset collects only row3.
+    const row3 = JSON.stringify({
+      type: "assistant",
+      uuid: "utf8-3",
+      message: {
+        model: "claude-sonnet-4-6",
+        usage: { input_tokens: 50, output_tokens: 5 },
+      },
+    });
+    appendFileSync(transcriptPath, `${row3}\n`, "utf8");
+    const second = consumeUsageSince("sess-offset", transcriptPath);
+    expect(second.delta.inputTokens).toBe(50);
+    expect(readTranscriptSessionCursor("sess-offset")).toEqual({
+      uuid: "utf8-3",
+      lastByteOffset: Buffer.byteLength(`${row1}\n${row2}\n`, "utf8"),
+    });
+
+    // Rewrite the transcript so utf8-3 shifts to byte 0 and a new utf8-4 follows.
+    // The offset anchor check detects the mismatch and falls back to byte 0.
+    const row4 = JSON.stringify({
+      type: "assistant",
+      uuid: "utf8-4",
+      message: {
+        model: "claude-sonnet-4-6",
+        usage: { input_tokens: 75, output_tokens: 7 },
+      },
+    });
+    writeFileSync(transcriptPath, `${row3}\n${row4}\n`, "utf8");
+    const afterRewrite = consumeUsageSince("sess-offset", transcriptPath);
+    expect(afterRewrite.delta.inputTokens).toBe(75);
+    expect(readTranscriptSessionCursor("sess-offset")).toEqual({
+      uuid: "utf8-4",
+      lastByteOffset: Buffer.byteLength(`${row3}\n`, "utf8"),
+    });
+  });
 });
 
 describe("toToolCall — emits only the 4 allowlisted per-model keys, no content leak", () => {
@@ -217,12 +325,12 @@ describe("toToolCall — emits only the 4 allowlisted per-model keys, no content
       tool_name: "Read",
       hook_event_name: "PostToolUse",
       transcript_path: transcriptPath,
-    })) as any;
+    })) as ToolCallEvent;
 
     expect(event).toBeDefined();
     expect(Array.isArray(event.models)).toBe(true);
     expect(event.models).toHaveLength(2);
-    for (const m of event.models) {
+    for (const m of event.models!) {
       // The 6 allowlisted per-model accounting keys (cache tokens added for option-C
       // worker repricing); nothing else (no internal `priced` flag, no content).
       expect(Object.keys(m).sort()).toEqual([
@@ -234,10 +342,10 @@ describe("toToolCall — emits only the 4 allowlisted per-model keys, no content
         "outputTokens",
       ]);
     }
-    const gpt = event.models.find((m: any) => m.model === "gpt-5");
-    expect(gpt.costUsd).toBe(0); // unpriced → 0 on the wire → null at the worker
+    const gpt = event.models!.find((m) => m.model === "gpt-5");
+    expect(gpt!.costUsd).toBe(0); // unpriced → 0 on the wire → null at the worker
     // The internal `priced` flag must NOT ride on the wire.
-    expect(event.models[0]).not.toHaveProperty("priced");
+    expect(event.models![0]).not.toHaveProperty("priced");
     expect(() => assertEmitSafe(event)).not.toThrow();
   });
 
@@ -247,7 +355,7 @@ describe("toToolCall — emits only the 4 allowlisted per-model keys, no content
       tool_name: "Read",
       hook_event_name: "PostToolUse",
       transcript_path: join(dir, "nope.jsonl"),
-    })) as any;
+    })) as ToolCallEvent;
     expect(event).toBeDefined();
     expect(event.models).toBeUndefined();
   });

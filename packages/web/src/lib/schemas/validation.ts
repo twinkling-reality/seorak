@@ -6,7 +6,7 @@ import { type z } from 'zod';
  * explicit cold-load error.
  */
 export function validateResponse<T>(
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  schema: z.ZodType<T>,
   data: unknown,
   label: string,
 ): T {

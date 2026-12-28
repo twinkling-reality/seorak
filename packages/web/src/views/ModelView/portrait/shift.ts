@@ -138,7 +138,7 @@ function daypartShift(
     insight: {
       id: 'shift-daypart',
       facet: 'rhythm',
-      linkedTerm: `${was} developer`,
+      linkedTerm: `${was} window`,
       label: 'What changed',
       hoverLines: [
         `${count(prior.sessions)} of ${count(prior.total)} session starts were in the ${was} then.`,
@@ -175,7 +175,7 @@ function daypartShift(
     segments: [
       {
         type: 'text',
-        text: `${capitalize(priorWindowWord(snapshot.scope.rangeDays))}, you were ${article(was)} `,
+        text: `${capitalize(priorWindowWord(snapshot.scope.rangeDays))}, your sessions ran in ${article(was)} `,
       },
       { type: 'insight', insightId: 'shift-daypart' },
       { type: 'text', text: '. ' },
@@ -188,29 +188,25 @@ function focusShift(snapshot: DeveloperModelSnapshot): Candidate | null {
   // project in view, "your focus moved" is a statement about the picker.
   if (snapshot.scope.repoId !== null) return null;
 
-  const now = snapshot.focus.projectFocus[0];
-  const was = snapshot.accrual?.projectFocus[0];
+  const nowList = snapshot.focus.projectFocus.filter((p) => p.project.trim().length > 0);
+  const wasList = (snapshot.accrual?.projectFocus ?? []).filter((p) => p.project.trim().length > 0);
+  const now = nowList[0];
+  const was = wasList[0];
   if (!now || !was || now.repoId === was.repoId) return null;
 
-  // The same separation the daypart shift needs, for the same reason: the gate was
-  // "the two leaders are different repos", so a prior window of seorak 12 / feather
-  // 11 against a current feather 12 / seorak 11 was reported as a change in what
-  // the reader cares about. Ties are worse — the worker sorts focus entries by
-  // session count alone, so equal counts resolve by rollup order and the announced
-  // move could be pure ordering.
-  const nowTotal = snapshot.focus.projectFocus.reduce((t, p) => t + p.sessions, 0);
-  const wasTotal = snapshot.accrual!.projectFocus.reduce((t, p) => t + p.sessions, 0);
-  const nowIn = (repoId: string, list: typeof snapshot.focus.projectFocus, total: number) =>
+  const nowTotal = nowList.reduce((t, p) => t + p.sessions, 0);
+  const wasTotal = wasList.reduce((t, p) => t + p.sessions, 0);
+  const nowIn = (repoId: string, list: typeof nowList, total: number) =>
     total > 0 ? (list.find((p) => p.repoId === repoId)?.sessions ?? 0) / total : 0;
   const thenGap =
-    nowIn(was.repoId, snapshot.accrual!.projectFocus, wasTotal) -
-    nowIn(now.repoId, snapshot.accrual!.projectFocus, wasTotal);
+    nowIn(was.repoId, wasList, wasTotal) -
+    nowIn(now.repoId, wasList, wasTotal);
   const nowGap =
-    nowIn(now.repoId, snapshot.focus.projectFocus, nowTotal) -
-    nowIn(was.repoId, snapshot.focus.projectFocus, nowTotal);
+    nowIn(now.repoId, nowList, nowTotal) -
+    nowIn(was.repoId, nowList, nowTotal);
   if (thenGap < SHIFT_MARGIN || nowGap < SHIFT_MARGIN) return null;
 
-  const wasNowSessions = snapshot.focus.projectFocus.find((p) => p.repoId === was.repoId)?.sessions ?? 0;
+  const wasNowSessions = nowList.find((p) => p.repoId === was.repoId)?.sessions ?? 0;
   return {
     insight: {
       id: 'shift-focus',

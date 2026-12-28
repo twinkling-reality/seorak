@@ -2,7 +2,9 @@ import type { ReplayActivityBucket, ReplaySession, SessionSummary } from '../../
 import { formatRelativeTime } from '../../lib/relativeTime.js';
 import { projectAccent, projectGradient } from '../../lib/projectGradient.js';
 import { repoIdFor } from './replaySessionHelpers.js';
-import type { ReplayTimeline } from './replayTimeline.js';
+import type { ReplayTimeline, SessionLane } from './replayTimeline.js';
+
+export type { SessionLane };
 
 /** Above this many series, overlaid lines stop being readable and lanes win. */
 export const LANE_MODE_SERIES_THRESHOLD = 5;
@@ -29,15 +31,6 @@ function hashHue(repoId: string): number {
 export function throughputIndex(bucket: ReplayActivityBucket): number {
   return bucket.costUsd + bucket.toolCallCount * 0.002 + bucket.tokensTotal / 120_000;
 }
-
-export type SessionLane = {
-  sessionId: string;
-  replay: ReplaySession | null;
-  session: SessionSummary | null;
-  isLoading?: boolean;
-  error?: string | null;
-  index: number;
-};
 
 export type ChartSeries = {
   key: string;

@@ -40,8 +40,22 @@ export default function ChurnBar({
   const netSign = net >= 0 ? '+' : '−';
 
   const rows: Array<{ key: string; label: string; sign: string; value: number; pct: number; tone: string }> = [
-    { key: 'added', label: 'added', sign: '+', value: added, pct: addedPct, tone: 'var(--ink)' },
-    { key: 'removed', label: 'removed', sign: '−', value: removed, pct: removedPct, tone: 'var(--soft)' },
+    {
+      key: 'added',
+      label: 'added',
+      sign: '+',
+      value: added,
+      pct: addedPct,
+      tone: 'var(--ink)',
+    },
+    {
+      key: 'removed',
+      label: 'removed',
+      sign: '−',
+      value: removed,
+      pct: removedPct,
+      tone: 'var(--soft)',
+    },
   ];
 
   return (

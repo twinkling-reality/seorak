@@ -1,7 +1,9 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -9,15 +11,21 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { run, runForegroundDaemon } from "../src/cli.ts";
+import { ACCOUNTS_USAGE } from "../src/accounts-cli.ts";
+import { run } from "../src/cli.ts";
+import { runForegroundDaemon } from "../src/cli/lifecycle.ts";
+import { INIT_FLAGS, OPEN_FLAGS, parseArgs, SESSION_FLAGS, START_FLAGS } from "../src/cli/args.ts";
+import { HELP } from "../src/cli/help.ts";
 import {
   claimCollectorState,
   resolveCollectorLifecyclePaths,
 } from "../src/collector-lifecycle.ts";
+import { ACTIONS_LAUNCHD_LABEL, LAUNCHD_LABEL } from "../src/paths.ts";
+import type { ensureCollectorRuntime } from "../src/runtime-install.ts";
 
-const runtime = vi.hoisted(() => ({ ensure: vi.fn() }));
+const runtime = vi.hoisted(() => ({ ensure: vi.fn<typeof ensureCollectorRuntime>() }));
 
 vi.mock("../src/runtime-install.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime-install.ts")>()),
@@ -31,7 +39,7 @@ beforeEach(() => {
     packageRoot: new URL("..", import.meta.url).pathname,
     binDir: new URL("../bin", import.meta.url).pathname,
     installed: false,
-    sourceCheckout: true,
+    origin: "source",
   }));
 });
 
@@ -39,6 +47,25 @@ afterEach(() => {
   vi.restoreAllMocks();
   runtime.ensure.mockReset();
 });
+
+/** Each command in these synopses with its flags. `a|b` is a choice, `[a]` may be left out. */
+function commandsIn(synopses: RegExpMatchArray[]): Map<string, Set<string>> {
+  const commands = new Map<string, Set<string>>();
+  for (const [, text = ""] of synopses) {
+    const words = /^(?: \[?[a-z][a-z|-]*\]?(?!\S))*/.exec(text.replaceAll(" | ", "|"))?.[0] ?? "";
+    const flags = text.match(/--[a-z][a-z-]*/g) ?? [];
+    let names = ["seorak"];
+    for (const word of words.split(" ").slice(1)) {
+      const choices = word.replace(/[[\]]/g, "").split("|");
+      const longer = names.flatMap((name) => choices.map((choice) => `${name} ${choice}`));
+      names = word.startsWith("[") ? [...names, ...longer] : longer;
+    }
+    for (const name of names) {
+      commands.set(name, new Set([...(commands.get(name) ?? []), ...flags]));
+    }
+  }
+  return commands;
+}
 
 describe("CLI command contract", () => {
   it("runs the foreground daemon rather than stopping after module load", async () => {
@@ -88,6 +115,8 @@ describe("CLI command contract", () => {
       const firstSettings = readFileSync(settings, "utf8");
       expect(log.mock.calls.flat().join("\n")).toContain("seorak setup");
       expect(log.mock.calls.flat().join("\n")).toContain("✅ capturing");
+      // The empty home has no Gemini CLI, Cursor or OpenCode, and setup bound nothing for them.
+      expect(log.mock.calls.flat().join("\n")).not.toMatch(/capturing .*(?:Gemini CLI|Cursor|OpenCode)/);
 
       log.mockClear();
       await expect(run(["setup", "--no-service"])).resolves.toBe(0);
@@ -135,7 +164,7 @@ describe("CLI command contract", () => {
         packageRoot: join(state, "package"),
         binDir: new URL("../bin", import.meta.url).pathname,
         installed: false,
-        sourceCheckout: true,
+        origin: "source",
       };
     });
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -174,15 +203,125 @@ describe("CLI command contract", () => {
     expect(log.mock.calls.flat().join("\n")).toContain("seorak status");
   });
 
-  it("advertises only commands the current terminal session implements", async () => {
+  it.each([[["--version"]], [["-v"]], [["--json", "-v"]]])("prints the version for %j", async (argv) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await expect(run(argv)).resolves.toBe(0);
+    expect(log.mock.calls.flat().join("\n")).toMatch(/^seorak \d+\.\d+\.\d+/);
+  });
+
+  it("advertises only commands the current direct-SQLite CLI implements", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await expect(run(["help"])).resolves.toBe(0);
     const output = log.mock.calls.flat().join("\n");
-    expect(output).toContain("/range <7|30|90>");
-    expect(output).toContain("/view [paragraph|list|projects]");
-    expect(output).not.toMatch(/\/(?:add|remove|layout)\b/);
+    expect(output).toContain("seorak open [--print]");
+    expect(output).toContain("seorak fleet");
+    expect(output).toContain("seorak preflight");
+    expect(output).toContain("seorak verify");
+    expect(output).not.toMatch(/\/(?:range|view|add|remove|layout)\b/);
     expect(output).toContain("uninstall --purge [--dry-run]");
+  });
+
+  it("finds every command and flag of the README's code blocks in `seorak help`", () => {
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const blocks = [...readme.matchAll(/^```(?:bash|sh|shell|console)\n(.*?)^```/gms)];
+    const printed = commandsIn(
+      blocks.flatMap(([, block = ""]) => [
+        ...block.matchAll(/^(?:[A-Z][A-Z0-9_]*=\S* )*(?:npx )?seorak(?![\w-])([^#\n]*)/gm),
+      ]),
+    );
+    const listed = commandsIn([...`${HELP}\n${ACCOUNTS_USAGE}`.matchAll(/^ {2}seorak(.*)$/gm)]);
+    const unlisted = [...printed].flatMap(([name, flags]) => {
+      const known = listed.get(name);
+      if (known === undefined) return [name];
+      return [...flags].filter((flag) => !known.has(flag)).map((flag) => `${name} ${flag}`);
+    });
+
+    expect(printed.size).toBeGreaterThan(0);
+    expect(unlisted).toEqual([]);
+  });
+
+  it("prints every flag that a command takes, and no other, in `seorak help`", async () => {
+    const home = mkdtempSync(join(tmpdir(), "seorak-flags-home-"));
+    vi.stubEnv("HOME", home); // Hooks of a Seorak on this machine would refuse the command.
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    });
+    // A command refuses the first flag that it does not take, before it does
+    // anything. So of `--days=1 --bogus=1` it names --days only where it is unknown.
+    const listed = commandsIn([...`${HELP}\n${ACCOUNTS_USAGE}`.matchAll(/^ {2}seorak(.*)$/gm)]);
+    // The candidates come from the code too: help cannot show what it leaves out.
+    const sources = ["cli", "cli-tools", "mcp-setup"].flatMap((folder) =>
+      readdirSync(new URL(`../src/${folder}/`, import.meta.url)).map((file) => `${folder}/${file}`),
+    );
+    const read = ["accounts-cli.ts", "capacity-cli.ts", "reclaim-cli.ts", "status.ts", ...sources]
+      .map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8"))
+      .flatMap((text) => [...text.matchAll(/\bflags(?:\.([a-z]+)\b(?!\()|\["([a-z-]+)"\])/g)])
+      .map(([, plain, quoted]) => `--${plain ?? quoted}`);
+    const everyFlag = new Set([...[...listed.values()].flatMap((flags) => [...flags]), ...read]);
+    // `--version` and `--help` answer whatever else is there. The other two are
+    // older names of --print and --dir.
+    for (const name of ["--version", "--help", "--h", "--no-open", "--config-dir"]) everyFlag.delete(name);
+    // Commands that end before their flags without these words.
+    const words = new Map([["seorak ask", ["cost"]], ["seorak local replay", ["s1"]]]);
+    const written: string[] = [];
+    const note = (text: unknown) => void written.push(String(text));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(note);
+    vi.spyOn(process.stderr, "write").mockImplementation((text) => (note(text), true));
+
+    const wrong: string[] = [];
+    for (const [name, printed] of listed) {
+      if (name.startsWith("seorak init")) continue; // `init [options]`: those of setup
+      for (const flag of everyFlag) {
+        written.length = 0;
+        const argv = [...name.split(" ").slice(1), ...(words.get(name) ?? []), `${flag}=1`, "--bogus=1"];
+        expect(await run(argv), argv.join(" ")).toBe(1);
+        const takes = !new RegExp(`unknown .*${flag}(?![\\w-])`).test(written[0] ?? "");
+        if (takes !== printed.has(flag)) wrong.push(`${name} ${takes ? "takes" : "does not take"} ${flag}`);
+      }
+    }
+    expect(listed.size).toBeGreaterThan(40);
+    expect(wrong).toEqual([]);
+  });
+
+  it("gives a flag the word after it only where the help prints a value", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await run(["accounts", "unknown"]); // prints the usage that `seorak help` leaves out
+    const synopses = `${HELP}\n${log.mock.calls.flat().join("\n")}`.match(/^ {2}seorak.*$/gm) ?? [];
+    const printed = synopses.flatMap((line) => [...line.matchAll(/--([a-z][a-z-]*)( \[?[^\s|[-])?/g)]);
+    const withValue = new Set(printed.filter(([, , value]) => value).map(([, name = ""]) => name));
+    const onOff = new Set([
+      ...printed.filter(([, , value]) => !value).map(([, name = ""]) => name),
+      ...[INIT_FLAGS, START_FLAGS, SESSION_FLAGS, OPEN_FLAGS].flatMap((spec) => [...(spec.boolean ?? [])]),
+    ]);
+    onOff.delete("version"); // `seorak --version` prints it whatever word follows
+    const keepsTheWord = (name: string) => parseArgs(["ask", `--${name}`, "cost"]).extraPositionals[0] === "cost";
+
+    expect([...withValue].filter((name) => onOff.has(name))).toEqual([]);
+    expect([...onOff].filter((name) => !keepsTheWord(name))).toEqual([]);
+    expect([...withValue].filter(keepsTheWord)).toEqual([]);
+    // A value written with `=` still reaches the command, which refuses it.
+    expect([...onOff].filter((name) => parseArgs([`--${name}=yes`]).flags[name] !== "yes")).toEqual([]);
+  });
+
+  it.each(["--all", "--deterministic"])("answers the same question with %s before it or after it", async (flag) => {
+    const home = mkdtempSync(join(tmpdir(), "seorak-ask-home-"));
+    vi.stubEnv("HOME", home); // Hooks of a Seorak on this machine would refuse the command.
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await expect(run(["ask", "cost", flag])).resolves.toBe(0);
+    const answer = log.mock.calls.flat();
+    log.mockClear();
+
+    await expect(run(["ask", flag, "cost"])).resolves.toBe(0);
+    expect(log.mock.calls.flat()).toEqual(answer);
   });
 
   it.each([
@@ -207,19 +346,46 @@ describe("CLI command contract", () => {
 
   it("validates and previews purge without mutating service, hooks, lifecycle, or state", async () => {
     const sandbox = mkdtempSync(join(tmpdir(), "seorak-uninstall-dry-"));
+    const home = join(sandbox, "home");
+    const bin = join(sandbox, "bin");
     const state = join(sandbox, "state");
     const control = join(sandbox, "control");
     const settings = join(sandbox, "settings.json");
+    const launchctlLog = join(sandbox, "launchctl.log");
+    const fakeLaunchctl = join(bin, "launchctl");
+    mkdirSync(home);
+    mkdirSync(bin);
+    writeFileSync(
+      fakeLaunchctl,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> ${JSON.stringify(launchctlLog)}`,
+        'if [ "$1" = "print" ] || [ "$1" = "list" ]; then',
+        '  label="${2##*/}"',
+        '  printf \'Could not find service "%s"\\n\' "$label" >&2',
+        "  exit 113",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeLaunchctl, 0o755);
+
     const lifecycle = resolveCollectorLifecyclePaths(state, {
+      homeDir: home,
       controlDir: control,
     });
-    claimCollectorState(lifecycle, { controlDir: control });
+    claimCollectorState(lifecycle, { homeDir: home, controlDir: control });
     writeFileSync(join(state, "events.jsonl"), "retained\n");
     writeFileSync(settings, "{}\n");
 
+    const previousHome = process.env.HOME;
+    const previousPath = process.env.PATH;
     const previousDir = process.env.SEORAK_DIR;
     const previousControl = process.env.SEORAK_CONTROL_DIR;
     const previousSettings = process.env.SEORAK_SETTINGS;
+    process.env.HOME = home;
+    process.env.PATH = previousPath ? `${bin}:${previousPath}` : bin;
     process.env.SEORAK_DIR = state;
     process.env.SEORAK_CONTROL_DIR = control;
     process.env.SEORAK_SETTINGS = settings;
@@ -231,10 +397,29 @@ describe("CLI command contract", () => {
       expect(readFileSync(join(state, "events.jsonl"), "utf8")).toBe("retained\n");
       expect(existsSync(lifecycle.lifecycle)).toBe(false);
       expect(readFileSync(settings, "utf8")).toBe("{}\n");
-      expect(log.mock.calls.flat().join("\n")).toContain(
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain(
         `would permanently purge collector data at ${lifecycle.stateDir}`,
       );
+      expect(output).toContain(`no loaded ${LAUNCHD_LABEL} service`);
+      expect(output).toContain(`no loaded ${ACTIONS_LAUNCHD_LABEL} service`);
+      if (process.platform === "darwin") {
+        const uid = process.getuid?.();
+        const expected = (label: string) =>
+          uid === undefined ? `list ${label}` : `print gui/${uid}/${label}`;
+        expect(existsSync(launchctlLog)).toBe(true);
+        expect(readFileSync(launchctlLog, "utf8").trim().split("\n")).toEqual([
+          expected(LAUNCHD_LABEL),
+          expected(ACTIONS_LAUNCHD_LABEL),
+        ]);
+      } else {
+        expect(existsSync(launchctlLog)).toBe(false);
+      }
     } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
       if (previousDir === undefined) delete process.env.SEORAK_DIR;
       else process.env.SEORAK_DIR = previousDir;
       if (previousControl === undefined) delete process.env.SEORAK_CONTROL_DIR;
@@ -323,10 +508,6 @@ describe("CLI command contract", () => {
 
   it("keeps code and authoritative surface docs free of the retired path", () => {
     const cli = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8");
-    const shell = readFileSync(
-      new URL("../src/terminal/shell.ts", import.meta.url),
-      "utf8",
-    );
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
     const surfaces = readFileSync(
       new URL("../../../docs/specs/surfaces.md", import.meta.url),
@@ -346,7 +527,7 @@ describe("CLI command contract", () => {
       );
     }
     expect(cli).not.toMatch(/export\s*\{\s*dashboardDeepLink\s*\}/);
-    for (const source of [cli, shell, readme, surfaces]) {
+    for (const source of [cli, readme, surfaces]) {
       expect(source).not.toContain("seorak stats");
     }
     expect(readme).toContain("seorak --once");

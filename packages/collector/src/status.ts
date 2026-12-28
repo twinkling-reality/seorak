@@ -12,44 +12,97 @@
  *   - Three glyph tiers, one meaning each: ✓ a passing critical check, ✘ a
  *     failing critical check (these decide the exit code), • informational.
  *   - Every ✘ carries its remedy in the same line.
- *   - Exit 0 iff hooks (bound, valid JSON, no stale paths) + service (mac) +
- *     worker reads + worker ingest authority + daemon-not-wedged all hold.
+ *   - Exit 0 iff no line carries ✘. `ok` at the end of `buildStatusReport` lists
+ *     every condition: besides hooks, service, worker and daemon also shipping,
+ *     capture gaps, settings and history that cannot be used, and an old daemon.
  *     Heartbeat-absent, events-log staleness, and the codex line never fail the
  *     exit code; they are reported for the eye, not for CI.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { collectorVersion } from "./terminal/news-store.ts";
-import { platform } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { collectorVersion } from "./package-layout.ts";
+import { homedir, platform } from "node:os";
 import {
   bearerHeader,
   parseEventIngestErrorResponse,
   seorakRoutes,
+  type AccountProfileAgent,
 } from "@seorak/types";
+import type { ManagedSyncCoverage, ManagedSyncErrorReason } from "@seorak/types/data-plane";
+import { readAccountProfiles } from "./accounts/read.ts";
+import { antigravityRoots, antigravityTailEnabled } from "./antigravity-tailer.ts";
 import {
   readCaptureFailure,
   type CaptureFailureRead,
+  type CaptureFailureReason,
 } from "./capture-failure.ts";
-import { codexSessionsRoot, codexTailEnabled } from "./codex-tailer.ts";
+import {
+  CODEX_EXTRA_DIRS_ENV,
+  codexRootEntries,
+  codexTailEnabled,
+  expandCodexRootEntry,
+  unknownCodexItems,
+} from "./codex-tailer.ts";
+import { realPath } from "./accounts/hook-files.ts";
+import { shellQuoteIfNeeded } from "./accounts/types.ts";
+import {
+  collectorCaptureState,
+  daemonLeaseTakenAtMs,
+  resolveCollectorLifecyclePaths,
+} from "./collector-lifecycle.ts";
 import { loadSavedConnection } from "./connection.ts";
 import { hookCaptureEnabled } from "./hook-capture.ts";
 import {
   readCurrentEventRejections,
   type CurrentEventRejections,
 } from "./event-rejections.ts";
-import { SEORAK_EVENTS, defaultSettingsPath, presentEvents, seorakHookPaths } from "./install.ts";
+import {
+  CURSOR_SEORAK_EVENTS,
+  GEMINI_SEORAK_EVENTS,
+  defaultCursorHooksPath,
+  defaultGeminiSettingsPath,
+  defaultSettingsPath,
+  presentCursorEvents,
+  presentEvents,
+  claudeCodeVersionFor,
+  defaultHookFiles,
+  hookFileProblem,
+  inspectProfileHooks,
+  presentGeminiEvents,
+  profileHookFiles,
+  seorakHookPaths,
+  settingsRemedy,
+} from "./install.ts";
 import { BINARY_INVOCATION, currentCollectorInvocation } from "./invocation.ts";
+import { parseJsonText } from "./json-text.ts";
 import { launchdServiceLoaded, servicedDaemonProgram } from "./launchd.ts";
-import { LAUNCHD_LABEL, eventsLogPath, heartbeatPath, launchAgentPlistPath } from "./paths.ts";
+import { openCodeDatabasePath, openCodeTailEnabled } from "./opencode-tailer.ts";
+import {
+  ACTIONS_LAUNCHD_LABEL,
+  LAUNCHD_LABEL,
+  actionsLaunchAgentPlistPath,
+  collectorDir,
+  eventsLogPath,
+  heartbeatPath,
+  launchAgentPlistPath,
+  localHistoryDatabasePath,
+} from "./paths.ts";
+import { readBeat } from "./heartbeat.ts";
+import { creditFilesOnHold, owedRecords, unwritableCreditFiles } from "./repo-sweep.ts";
 import {
   readShippingStatus,
   type ShippingStatusRead,
 } from "./shipping-status.ts";
-import { DEFAULT_LOCAL_PLANE_PORT } from "./local-plane.ts";
+import { localHistoryLacksWal, localHistoryState, NEWER_HISTORY } from "./local-store/schema.ts";
+import { daemonRuns } from "./other-install.ts";
+import { DEFAULT_LOCAL_PLANE_PORT } from "./local-plane-defaults.ts";
+import { skippedRepositoriesNote } from "./resources/skipped.ts";
+import { unusableSettingsFiles, type UnusableSettingsFile } from "./local-plane/settings.ts";
 import {
   hasWorkerConnection,
   resolveIngestToken,
   resolveTargets,
+  servicePlistEnv,
 } from "./worker-url.ts";
 
 /** The port the daemon serves the loopback plane on, so status names the same
@@ -80,12 +133,13 @@ export interface HookCheck {
 }
 
 /**
- * evaluateHooks — PURE. Given a parsed settings object (or null), report which of
- * the six Seorak events are present. ok only when all six are bound — a 5/6 file
- * (e.g. missing PostToolUseFailure) reports ok=false and names the gap.
+ * evaluateHooks: PURE. Given a parsed settings object (or null), report which of
+ * the Seorak events are present. ok only when every one is bound: a file that
+ * misses one (e.g. PostToolUseFailure) reports ok=false and names the gap. One
+ * that this version of Claude Code does not know is not missing.
  */
-export function evaluateHooks(settings: unknown): HookCheck {
-  const { present, missing } = presentEvents(settings ?? {});
+export function evaluateHooks(settings: unknown, claudeCodeVersion: string | null = null): HookCheck {
+  const { present, missing } = presentEvents(settings ?? {}, claudeCodeVersion);
   return { ok: missing.length === 0, present, missing };
 }
 
@@ -115,6 +169,8 @@ export interface EventsLogCheck {
   present: boolean;
   fresh: boolean;
   ageMs: number | null;
+  /** Set when something that is not a file stands where the log belongs. */
+  blockedPath?: string;
 }
 
 /**
@@ -138,6 +194,10 @@ export interface HeartbeatCheck {
   present: boolean;
   fresh: boolean;
   ageMs: number | null;
+  /** How much of an older log the daemon has imported, while it does so. */
+  importedPercent?: number;
+  /** The daemon could not open the port of the dashboard, so nothing of Seorak answers there. */
+  dashboardIsDown?: boolean;
 }
 
 /**
@@ -175,7 +235,7 @@ export type CaptureSwitch = "on" | "off";
 /**
  * evaluateCaptureSwitch: PURE. `SEORAK_CAPTURE=0` makes every installed hook
  * exit having recorded nothing, which looks identical to a broken install: the
- * hooks line still reads 6/6 bound, the events log just stops growing. So the
+ * hooks line still says all are bound, the events log just stops growing. So the
  * checklist says it out loud, the same way it says the Codex tailer is off.
  *
  * Reported for the eye, never for the exit code: refusing to capture is a thing
@@ -192,6 +252,9 @@ export function evaluateCaptureSwitch(enabled: boolean): CaptureSwitch {
   return enabled ? "on" : "off";
 }
 
+/** What `collectorCaptureState` found in the record that a purge keeps. */
+export type CaptureState = ReturnType<typeof collectorCaptureState>;
+
 export type CodexState = "tailing" | "off" | "no-root";
 
 /** evaluateCodex — PURE. The tailer is invisible plumbing (default on, kill
@@ -200,6 +263,94 @@ export type CodexState = "tailing" | "off" | "no-root";
 export function evaluateCodex(enabled: boolean, rootExists: boolean): CodexState {
   if (!enabled) return "off";
   return rootExists ? "tailing" : "no-root";
+}
+
+export interface AntigravityCheck {
+  state: CodexState;
+  roots: string[];
+}
+
+export function evaluateAntigravity(
+  enabled: boolean,
+  detectedRoots: readonly string[],
+): AntigravityCheck {
+  if (!enabled) return { state: "off", roots: [...detectedRoots] };
+  return {
+    state: detectedRoots.length > 0 ? "tailing" : "no-root",
+    roots: [...detectedRoots],
+  };
+}
+
+export function evaluateOpenCode(enabled: boolean, dbExists: boolean): CodexState {
+  if (!enabled) return "off";
+  return dbExists ? "tailing" : "no-root";
+}
+
+export interface SecondaryHookAgentCheck {
+  state: "not-detected" | "invalid-json" | "bound" | "unbound";
+  present: string[];
+  missing: string[];
+  settingsPath: string;
+}
+
+export function evaluateGeminiHooks(
+  dirExists: boolean,
+  settings: Record<string, unknown> | null,
+  settingsPath: string,
+): SecondaryHookAgentCheck {
+  if (!dirExists) {
+    return {
+      state: "not-detected",
+      present: [],
+      missing: [...GEMINI_SEORAK_EVENTS],
+      settingsPath,
+    };
+  }
+  if (settings === null) {
+    return {
+      state: "invalid-json",
+      present: [],
+      missing: [...GEMINI_SEORAK_EVENTS],
+      settingsPath,
+    };
+  }
+  const { present, missing } = presentGeminiEvents(settings);
+  return {
+    state: missing.length === 0 ? "bound" : "unbound",
+    present,
+    missing,
+    settingsPath,
+  };
+}
+
+export function evaluateCursorHooks(
+  dirExists: boolean,
+  config: Record<string, unknown> | null,
+  settingsPath: string,
+): SecondaryHookAgentCheck {
+  if (!dirExists) {
+    return {
+      state: "not-detected",
+      present: [],
+      missing: [...CURSOR_SEORAK_EVENTS],
+      settingsPath,
+    };
+  }
+  if (config === null) {
+    return {
+      state: "invalid-json",
+      present: [],
+      missing: [...CURSOR_SEORAK_EVENTS],
+      settingsPath,
+    };
+  }
+  const { present, missing } = presentCursorEvents(config);
+  return {
+    state: missing.length === 0 ? "bound" : "unbound",
+    present,
+    missing,
+    settingsPath,
+  };
 }
 
 export interface WorkerProbe {
@@ -226,6 +377,12 @@ export function formatAge(ms: number): string {
 // The probe (impure, fetch injectable for tests)
 // ---------------------------------------------------------------------------
 
+/** Whether a data plane wrote this 501, and not some other server at the address. */
+async function namesUnservedSurface(res: Response): Promise<boolean> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  return body?.error === "surface unavailable on this data plane";
+}
+
 /** Probe <workerUrl>/live with the SAME auth the board sends, so status
  *  proves the actual read path. /live (the KV head the session polls every 3s)
  *  rather than /overview: it exercises the same read gate but answers in
@@ -248,7 +405,10 @@ export async function probeWorker(
         signal: controller.signal,
         headers: bearerHeader(token),
       });
-      if (res.ok) return { ok: true, status: res.status, authRejected: false };
+      // A managed home that holds summaries has no live view. It says so only to a key it knows.
+      if (res.ok || (res.status === 501 && (await namesUnservedSurface(res)))) {
+        return { ok: true, status: res.status, authRejected: false };
+      }
       return { ok: false, status: res.status, authRejected: res.status === 401 || res.status === 403 };
     } finally {
       clearTimeout(timer);
@@ -323,6 +483,8 @@ export interface StatusReportInput {
   settingsPath: string;
   /** false when the settings file exists but is not parseable JSON. */
   settingsValid: boolean;
+  /** What to do with that file. */
+  settingsRemedy?: string;
   hooks: HookCheck;
   /** Bound Seorak scripts whose file no longer exists (moved checkout). */
   staleHookPaths: Array<{ event: string; path: string }>;
@@ -330,23 +492,67 @@ export interface StatusReportInput {
    * Bound Seorak scripts that exist but belong to a DIFFERENT install than the
    * one the service runs. Version-scoped runtime directories made this possible:
    * the previous version's hook scripts are still on disk after an upgrade, so
-   * an existence check alone reports a healthy 6/6 while capture is split across
+   * an existence check alone reports all of them healthy while capture is split across
    * two builds. Optional so a caller built before this field keeps compiling.
    */
   skewedHookPaths?: Array<{ event: string; path: string }>;
+  /**
+   * Bound hooks that cannot run, or not to their end, in any settings file:
+   * the default ones and those of the connected accounts. Optional so a caller
+   * built before this field keeps compiling.
+   */
+  hookProblems?: readonly HookProblem[];
+  /** Connected accounts that lack hooks of their agent. */
+  unboundAccounts?: readonly UnboundAccount[];
   /**
    * Whether `SEORAK_CAPTURE` leaves the installed hooks free to record in this
    * environment. Optional so a caller built before this field keeps compiling,
    * and absent reads as "on", which prints nothing.
    */
   captureSwitch?: CaptureSwitch;
+  /**
+   * Whether a purge keeps the hooks from recording, which leaves no other trace:
+   * they end quietly. Optional so a caller built before this field keeps
+   * compiling, and absent reads as "active", which prints nothing.
+   */
+  captureState?: CaptureState;
+  /**
+   * The state folder, when SQLite keeps the history there without a write-ahead
+   * log. Optional so a caller built before this field keeps compiling.
+   */
+  folderWithoutWal?: string | null;
+  /** Whether a newer Seorak upgraded the history. Optional for the same reason. */
+  historyIsNewer?: boolean;
+  /** Settings files the collector cannot use. Optional for the same reason. */
+  unusableSettings?: UnusableSettingsFile[];
+  /** Files that the credit for commits waits for. Optional for the same reason. */
+  unreadableCredit?: string[];
+  /** The same for a file that a newer version wrote. */
+  newerCredit?: string[];
+  /** And that nothing can be written to, or in. */
+  unwritableCredit?: string[];
+  /** How many sessions have credit that waits for those. */
+  waitingCredit?: number;
   service: ServiceCheck;
+  /** On-demand reclaim runner LaunchAgent (`app.seorak.actions`); optional for callers built before U7f. */
+  actionsService?: ServiceCheck;
+  actionsLabel?: string;
+  /** What the last resource scan could not look into (resources/skipped.ts). Optional for the same reason. */
+  skippedRepositories?: string | null;
   /** Optional so a caller built before this field keeps compiling; absent simply
    *  prints no runtime line. */
   runtime?: RuntimeCheck;
   platformName: string;
   label: string;
   heartbeat: HeartbeatCheck;
+  /** Whether the daemon holds its lease now. The heartbeat file outlives it. */
+  daemonRuns?: boolean;
+  /** The daemon took its lease so recently that an old heartbeat is that of the one before. */
+  daemonStarting?: boolean;
+  /** The files of the service were replaced after its daemon started. */
+  daemonOutdated?: boolean;
+  /** Whether there is a local history yet. */
+  hasHistory?: boolean;
   /**
    * Whether this install was explicitly pointed at a worker. A local-only
    * install is a HEALTHY install, not an incomplete one: Free is complete from
@@ -367,17 +573,78 @@ export interface StatusReportInput {
   /** Where the primary dashboard reads from on this machine. */
   localPlaneUrl: string;
   shipping: ShippingStatusRead;
+  /** What the managed copy covers, when managed sync delivers. Null when unreadable. */
+  managedCoverage?: Pick<ManagedSyncCoverage, "state" | "backlog" | "lastError"> | null | undefined;
+  /** The connected home is not the one that holds the managed copy of this computer. */
+  syncsWithAnotherHome?: boolean;
+  /** The archive key, when it is damaged and managed sync stopped at it. */
+  damagedArchiveKey?: string | null;
+  /** When a new archive key was made though archives had been sent with another. */
+  archiveKeyReplacedAt?: string | null;
   rejections: CurrentEventRejections;
   captureFailure: CaptureFailureRead;
   events: EventsLogCheck;
   codex: CodexState;
   codexRoot: string;
+  /** Each extra Codex root entry (SEORAK_CODEX_EXTRA_DIRS, as the daemon runs
+   *  with it) and how many concrete roots it names right now. Absent or empty
+   *  when the setting is not set. */
+  codexExtras?: readonly { entry: string; roots: number }[];
+  /** Kinds of transcript items that this build does not know, with their number of rows. */
+  codexUnknownItems?: Readonly<Record<string, number>>;
+  antigravity?: AntigravityCheck;
+  geminiCli?: SecondaryHookAgentCheck;
+  cursor?: SecondaryHookAgentCheck;
+  opencode?: CodexState;
+  opencodeDbPath?: string;
+}
+
+export interface UnboundAccount {
+  account: string;
+  bound: number;
+  expected: number;
+  /** The folder of the profile when it was deleted. Setup does not make it again. */
+  deletedDir?: string;
+}
+
+export interface HookProblem {
+  agent: AccountProfileAgent;
+  /** The label of the connected account, null for the agent's default settings. */
+  account: string | null;
+  problem: string;
 }
 
 export interface StatusReport {
   lines: string[];
   ok: boolean;
 }
+
+const CAPTURE_FAILURE_COPY: Record<
+  CaptureFailureReason,
+  { gap: string; remedy: string }
+> = {
+  "event-log-lock-timeout": {
+    gap: "were not recorded after event-log contention",
+    remedy: "Fix the competing writer",
+  },
+  "hook-lease-failed": {
+    gap: "were not recorded because the hook could not register with the collector",
+    remedy: "Check the permissions and free space of the collector and lifecycle directories",
+  },
+  // The history commits first, so a hook can still fail with its event stored.
+  "hook-failed": {
+    gap: "may be missing from the history or the event log because a hook failed",
+    remedy: "Check the hook's error output, and the permissions and free space of the collector directory",
+  },
+};
+
+/** What does not work while the collector cannot use a settings file, by its name. */
+const UNUSABLE_SETTINGS_COPY: Record<string, string> = {
+  "capture.json":
+    "hooks run with every capture switch off, and the dashboard cannot save settings",
+  "chat-config.json":
+    "Ask answers without your model, and the dashboard cannot save its settings",
+};
 
 /**
  * buildStatusReport — PURE. Assembles the full checklist (including the verdict
@@ -386,7 +653,7 @@ export interface StatusReport {
  */
 export function buildStatusReport(input: StatusReportInput): StatusReport {
   const lines: string[] = [];
-  const totalEvents = SEORAK_EVENTS.length;
+  const totalEvents = input.hooks.present.length + input.hooks.missing.length;
   // Every remedy below has to name a command this reader can type. An npx
   // on-ramp installs nothing on PATH, so a hardcoded `seorak …` was a dead end
   // for precisely the install most likely to need the checklist.
@@ -398,10 +665,16 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
     );
   }
 
-  // hooks (critical): valid JSON, all six bound, none pointing at a dead path.
+  // A text that ends in a full stop has said what to do already.
+  const advised = (problem: string) =>
+    problem.endsWith(".") ? problem : `${problem}. Run \`${cmd} setup\` to repair it.`;
+  const problemOf = (agent: AccountProfileAgent) =>
+    input.hookProblems?.find((entry) => entry.agent === agent && entry.account === null)?.problem;
+
+  // hooks (critical): valid JSON, all bound, none that cannot run.
   let hooksOk = false;
   if (!input.settingsValid) {
-    lines.push(`✘ hooks: ${input.settingsPath} is not valid JSON. Fix or restore it (look for a .bak next to it), then run \`${cmd} setup\`.`);
+    lines.push(`✘ hooks: ${input.settingsPath} is not valid JSON; ${input.settingsRemedy ?? "fix or move it"}, then run \`${cmd} setup\`.`);
   } else if (!input.hooks.ok) {
     const missing = input.hooks.missing.join(", ");
     const pronoun = input.hooks.missing.length === 1 ? "it" : "them";
@@ -409,6 +682,10 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   } else if (input.staleHookPaths.length > 0) {
     const stalePath = input.staleHookPaths[0]!.path;
     lines.push(`✘ hooks: ${totalEvents}/${totalEvents} bound, but they point at a missing checkout (${stalePath}). Run \`${cmd} setup\` from the current checkout to re-point them.`);
+  } else if (problemOf("claude-code") !== undefined) {
+    lines.push(
+      `✘ hooks: ${totalEvents}/${totalEvents} bound, but ${advised(problemOf("claude-code")!)}`,
+    );
   } else if (input.skewedHookPaths && input.skewedHookPaths.length > 0) {
     // Bound, present, and WRONG: the scripts exist, but they belong to a build
     // the service is not running. Capture is split until setup re-points them.
@@ -422,11 +699,24 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   }
 
   // Bound hooks that have been told to record nothing (informational). It goes
-  // directly under the hooks line because it is the qualifier on it: all six
-  // are installed AND all six will decline.
+  // directly under the hooks line because it is the qualifier on it: all are
+  // installed AND all will decline.
   if (input.captureSwitch === "off") {
     lines.push(
       "• capture: off (SEORAK_CAPTURE=0 in this environment). The hooks stay bound and record nothing while it is set; unset it to capture again.",
+    );
+  }
+
+  const captureState = input.captureState ?? "active";
+  if (captureState === "purging") {
+    lines.push(
+      `✘ capture: off, because a purge began and did not finish. Every hook drops its event. Run \`${cmd} uninstall --purge\` to finish it, then \`${cmd} setup\` to capture again.`,
+    );
+  } else if (captureState === "purged") {
+    lines.push(`✘ capture: off since the last purge. Run \`${cmd} setup\` to capture again.`);
+  } else if (captureState === "unreadable") {
+    lines.push(
+      "✘ capture: the collector's lifecycle record cannot be read, so hooks record nothing. Check the permissions of the lifecycle directory (~/.config/seorak/collector-lifecycle, or SEORAK_CONTROL_DIR).",
     );
   }
 
@@ -440,6 +730,22 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   } else {
     lines.push(`✘ service: installed but not loaded. Run \`${cmd} start\`.`);
   }
+
+  // on-demand actions runner (informational; does not fail status exit code)
+  if (input.actionsService) {
+    const actionsLabel = input.actionsLabel ?? ACTIONS_LAUNCHD_LABEL;
+    if (input.actionsService.unsupported) {
+      lines.push(`• actions: N/A on ${input.platformName} (run \`${cmd} reclaim run\`)`);
+    } else if (input.actionsService.ok) {
+      lines.push(`✓ actions: launchd loaded (${actionsLabel})`);
+    } else if (!input.actionsService.plistPresent) {
+      lines.push(`• actions: not installed. Run \`${cmd} setup\` to enable on-demand reclaim.`);
+    } else {
+      lines.push(`• actions: installed but not loaded. Run \`${cmd} start\` or \`${cmd} setup\` to load it.`);
+    }
+  }
+
+  if (input.skippedRepositories) lines.push(`• resources: ${input.skippedRepositories}`);
 
   // Which build the service actually runs. The CLI and the daemon are separate
   // installs and can silently disagree; saying so costs one line and saves
@@ -463,9 +769,23 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   }
 
   // daemon liveness (heartbeat): wedged is critical, the rest informational.
-  const wedged = isDaemonWedged(input.service, input.heartbeat);
-  if (!input.heartbeat.present) {
+  const starting = input.daemonStarting === true && !input.heartbeat.fresh;
+  const wedged = !starting && isDaemonWedged(input.service, input.heartbeat);
+  const outdated = input.daemonOutdated === true && input.service.ok;
+  const importing =
+    input.heartbeat.fresh && input.daemonRuns !== false && input.heartbeat.importedPercent !== undefined;
+  if (outdated) {
+    lines.push(`✘ daemon: started before Seorak was updated, so the older version still runs. Run \`${cmd} restart\`.`);
+  } else if (!input.heartbeat.present) {
     lines.push(`• daemon: no heartbeat yet (it appears within 30s of the daemon starting)`);
+  } else if (starting) {
+    lines.push("• daemon: starting, it reads the event log first");
+  } else if (input.heartbeat.fresh && input.daemonRuns === false) {
+    lines.push(`• daemon: not running (last heartbeat ${formatAge(input.heartbeat.ageMs!)} ago)`);
+  } else if (importing) {
+    lines.push(
+      `✓ daemon: alive, importing earlier events, ${input.heartbeat.importedPercent} % done (heartbeat ${formatAge(input.heartbeat.ageMs!)} ago)`,
+    );
   } else if (input.heartbeat.fresh) {
     lines.push(`✓ daemon: alive (heartbeat ${formatAge(input.heartbeat.ageMs!)} ago)`);
   } else if (wedged) {
@@ -475,7 +795,21 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   }
 
   // The local record is the product on this machine, connected or not.
-  lines.push(`• local: complete history on this machine, dashboard at ${input.localPlaneUrl}`);
+  const historyIsNewer = input.historyIsNewer ?? false;
+  if (historyIsNewer) lines.push(`✘ history: ${NEWER_HISTORY} Until then nothing is recorded.`);
+  else lines.push(
+    importing
+      ? "• local: new events are stored on this machine; the dashboard opens when the import is done"
+      : input.hasHistory === false
+        ? "• local: no history on this machine yet"
+        : input.daemonRuns === false && input.heartbeat.importedPercent !== undefined
+          ? "• local: part of the earlier events is not in the history yet. The daemon goes on with them when it runs"
+          : input.daemonRuns === false
+            ? `• local: complete history on this machine. The daemon serves the dashboard, at ${input.localPlaneUrl}, while it runs`
+            : input.heartbeat.fresh && input.heartbeat.dashboardIsDown === true
+              ? `• local: complete history on this machine. The dashboard is not up: the daemon could not open port ${new URL(input.localPlaneUrl).port}. When another program uses that port, the daemon opens it as soon as it is free`
+              : `• local: complete history on this machine, dashboard at ${input.localPlaneUrl}`,
+  );
 
   // worker reads and ingest are critical ONLY for an install that opted into a
   // connection. A local-only install reports the absence informationally.
@@ -530,6 +864,24 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
     lines.push(
       "✘ shipping: local delivery status is invalid. Restart the collector to rebuild it.",
     );
+  } else if (
+    input.syncsWithAnotherHome === true &&
+    (input.shipping.snapshot.state === "blocked" ||
+      (input.shipping.snapshot.state === "caught-up" && input.shipping.snapshot.route === "managed"))
+  ) {
+    shippingOk = false;
+    lines.push(
+      `✘ shipping: this computer already syncs with another home, so nothing is sent to this one. Its history stays on this machine; \`${input.invocation ?? "seorak"} home\` lists the homes to switch back to.`,
+    );
+  } else if (
+    input.damagedArchiveKey &&
+    (input.shipping.snapshot.state === "blocked" ||
+      (input.shipping.snapshot.state === "caught-up" && input.shipping.snapshot.route === "managed"))
+  ) {
+    shippingOk = false;
+    lines.push(
+      `✘ shipping: managed sync has stopped, because the archive key ${input.damagedArchiveKey} is damaged or cannot be read. Put it back from a backup. Without one, remove the file and a new key is made, but nothing opens the archives that were sent with the old one. The history on this machine is complete.`,
+    );
   } else if (input.shipping.snapshot.state === "caught-up") {
     // "caught-up" means the cursor reached the end of the log, which is NOT the
     // same as "the worker has it". A local acknowledgement moves the cursor
@@ -542,10 +894,16 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
         "• shipping: nothing delivered; complete history stays on this machine",
       );
     } else if (route === "managed") {
-      lines.push("✓ shipping: managed sync current");
+      const line = managedSyncLine(input.managedCoverage ?? null);
+      shippingOk = !line.startsWith("✘");
+      lines.push(line);
     } else {
       lines.push("✓ shipping: event backlog caught up");
     }
+  } else if (stoppedManagedSync(input) !== null) {
+    const line = stoppedManagedSync(input)!;
+    shippingOk = !line.startsWith("✘");
+    lines.push(line);
   } else if (input.shipping.snapshot.state === "retrying") {
     const waitMs = Math.max(
       0,
@@ -593,6 +951,12 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
     }
   }
 
+  if (input.archiveKeyReplacedAt) {
+    lines.push(
+      `• archive key: a new one was made at ${input.archiveKeyReplacedAt}, because the file of the old one was empty or gone. The archives sent before then open only with the old key. The history on this machine is complete.`,
+    );
+  }
+
   const captureContractOk =
     input.rejections.kind === "current" && input.rejections.count === 0;
   if (
@@ -614,15 +978,67 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
 
   const captureContinuityOk = input.captureFailure.kind === "missing";
   if (input.captureFailure.kind === "missing") {
-    lines.push("• capture continuity: no hook contention gaps recorded");
+    lines.push("• capture continuity: no hook capture gaps recorded");
   } else if (input.captureFailure.kind === "invalid") {
     lines.push(
       "✘ capture continuity: the local capture-failure marker is invalid. Check capture-failure.json and collector directory permissions before clearing it.",
     );
   } else {
+    const { reason, recordedAt } = input.captureFailure.snapshot;
+    const { gap, remedy: usual } = CAPTURE_FAILURE_COPY[reason];
+    // Each hook fails on such a history, whatever the folder allows.
+    const remedy =
+      historyIsNewer && reason === "hook-failed" ? "Install the newest version and run its setup" : usual;
     lines.push(
-      `✘ capture continuity: one or more hook events were not recorded after event-log contention (evidence recorded at ${input.captureFailure.snapshot.recordedAt}). Fix the competing writer, then remove capture-failure.json after acknowledging the gap.`,
+      `✘ capture continuity: one or more hook events ${gap} (evidence recorded at ${recordedAt}). ${remedy}, then remove capture-failure.json after acknowledging the gap.`,
     );
+  }
+
+  // Without a write-ahead log one long read of the dashboard outlasts the time a
+  // hook waits for the database, so this loses events and fails the run.
+  const folderWithoutWal = input.folderWithoutWal ?? null;
+  if (folderWithoutWal !== null) {
+    lines.push(
+      `✘ history: SQLite is not using its write-ahead log in ${folderWithoutWal}, so a long read can make a hook lose its event. Network volumes cause this: keep the state folder (SEORAK_DIR) on a local disk.`,
+    );
+  }
+
+  // The dashboard's save fails on such a file, and does not say why.
+  const unusableSettings = input.unusableSettings ?? [];
+  for (const { path, state } of unusableSettings) {
+    const meanwhile = UNUSABLE_SETTINGS_COPY[basename(path)] ?? "the dashboard cannot save settings";
+    lines.push(
+      `✘ settings: ${path} ${state === "damaged" ? "is damaged" : "cannot be read"}, so ${meanwhile}. ${
+        state === "damaged"
+          ? "Repair it, or delete it and choose your settings again"
+          : "Check its owner and permissions"
+      }`,
+    );
+  }
+
+  const unreadableCredit = input.unreadableCredit ?? [];
+  for (const path of unreadableCredit) {
+    lines.push(
+      `✘ credit: ${path} cannot be read, so new commits can go without credit until it can. Check its owner and permissions`,
+    );
+  }
+
+  const newerCredit = input.newerCredit ?? [];
+  for (const path of newerCredit) {
+    lines.push(
+      `✘ credit: ${path} is from a newer Seorak, so new commits go without credit. Install the newest version and run its setup`,
+    );
+  }
+
+  const unwritableCredit = input.unwritableCredit ?? [];
+  for (const path of unwritableCredit) {
+    lines.push(
+      `✘ credit: ${path} cannot be written, so new commits go without credit until it can. Check its owner and permissions`,
+    );
+  }
+  if (unwritableCredit.length > 0 && input.waitingCredit) {
+    const sessions = input.waitingCredit === 1 ? "1 session has" : `${input.waitingCredit} sessions have`;
+    lines.push(`• credit: ${sessions} credit that is kept and waits for that`);
   }
 
   // codex (informational)
@@ -633,9 +1049,113 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
   } else {
     lines.push(`• codex: nothing at ${input.codexRoot} on this machine`);
   }
+  if (input.codex !== "off") {
+    for (const { entry, roots } of input.codexExtras ?? []) {
+      if (entry.split("/").includes("*")) {
+        lines.push(`• codex: also tailing ${entry} (${roots} home${roots === 1 ? "" : "s"} now)`);
+      } else if (roots > 0) {
+        lines.push(`• codex: also tailing ${entry}`);
+      } else {
+        lines.push(`• codex: also watching ${entry} (nothing there yet)`);
+      }
+    }
+  }
 
-  // events log (informational: a quiet day is not a broken install)
-  if (!input.events.present) {
+  const unknownItems = Object.entries(input.codexUnknownItems ?? {}).sort();
+  if (input.codex === "tailing" && unknownItems.length > 0) {
+    const kinds = unknownItems.map(([kind, rows]) => `${kind} (${rows})`).join(", ");
+    lines.push(
+      `• codex: transcripts hold items this version of Seorak does not know and did not capture: ${kinds}. A newer Seorak may read them`,
+    );
+  }
+
+  if (input.antigravity !== undefined) {
+    if (input.antigravity.state === "tailing") {
+      lines.push(
+        `• antigravity: tailing ${input.antigravity.roots.join(", ")} (set SEORAK_ANTIGRAVITY=0 to turn off)`,
+      );
+    } else if (input.antigravity.state === "off") {
+      lines.push("• antigravity: off (SEORAK_ANTIGRAVITY=0)");
+    } else {
+      lines.push("• antigravity: not detected on this machine");
+    }
+  }
+
+  // Not bound is a choice that setup can undo. A file that cannot be read is not.
+  let secondaryHooksOk = true;
+  if (input.geminiCli !== undefined) {
+    const geminiTotal = GEMINI_SEORAK_EVENTS.length;
+    const problem = problemOf("gemini-cli");
+    if (problem !== undefined && input.geminiCli.state !== "invalid-json") {
+      secondaryHooksOk = false;
+      lines.push(`✘ gemini-cli: ${advised(problem)}`);
+    } else if (input.geminiCli.state === "bound") {
+      lines.push(`• gemini-cli: ${input.geminiCli.present.length}/${geminiTotal} hooks bound`);
+    } else if (input.geminiCli.state === "unbound") {
+      lines.push(
+        `• gemini-cli: ${input.geminiCli.present.length}/${geminiTotal} hooks bound (${input.geminiCli.settingsPath}). Run \`${cmd} setup\` to wire it.`,
+      );
+    } else if (input.geminiCli.state === "invalid-json") {
+      secondaryHooksOk = false;
+      lines.push(
+        `✘ gemini-cli: ${problem === undefined ? `${input.geminiCli.settingsPath} is not valid JSON; fix or restore it first.` : advised(problem)}`,
+      );
+    } else {
+      lines.push("• gemini-cli: not detected on this machine");
+    }
+  }
+
+  if (input.cursor !== undefined) {
+    const cursorTotal = CURSOR_SEORAK_EVENTS.length;
+    const problem = problemOf("cursor");
+    if (problem !== undefined && input.cursor.state !== "invalid-json") {
+      secondaryHooksOk = false;
+      lines.push(`✘ cursor: ${advised(problem)}`);
+    } else if (input.cursor.state === "bound") {
+      lines.push(`• cursor: ${input.cursor.present.length}/${cursorTotal} hooks bound`);
+    } else if (input.cursor.state === "unbound") {
+      lines.push(
+        `• cursor: ${input.cursor.present.length}/${cursorTotal} hooks bound (${input.cursor.settingsPath}). Run \`${cmd} setup\` to wire it.`,
+      );
+    } else if (input.cursor.state === "invalid-json") {
+      secondaryHooksOk = false;
+      lines.push(
+        `✘ cursor: ${problem === undefined ? `${input.cursor.settingsPath} is not valid JSON; fix or restore it first.` : advised(problem)}`,
+      );
+    } else {
+      lines.push("• cursor: not detected on this machine");
+    }
+  }
+
+  // Connecting one without its hooks is a choice too (`accounts add --no-hooks`).
+  for (const { account, bound, expected, deletedDir } of input.unboundAccounts ?? []) {
+    lines.push(
+      deletedDir === undefined
+        ? `• account "${account}": ${bound}/${expected} hooks bound. Run \`${cmd} setup\` to add them.`
+        : `• account "${account}": ${deletedDir} does not exist. \`${cmd} accounts remove ${shellQuoteIfNeeded(account)}\` disconnects it.`,
+    );
+  }
+  for (const { account, problem } of input.hookProblems ?? []) {
+    if (account === null) continue;
+    secondaryHooksOk = false;
+    lines.push(`✘ account "${account}": ${advised(problem)}`);
+  }
+
+  if (input.opencode !== undefined) {
+    const dbLabel = input.opencodeDbPath ?? "~/.local/share/opencode/opencode.db";
+    if (input.opencode === "tailing") {
+      lines.push(`• opencode: tailing ${dbLabel} (set SEORAK_OPENCODE=0 to turn off)`);
+    } else if (input.opencode === "off") {
+      lines.push("• opencode: off (SEORAK_OPENCODE=0)");
+    } else {
+      lines.push(`• opencode: nothing at ${dbLabel} on this machine`);
+    }
+  }
+
+  // events log (informational: a quiet day is not a broken install, a blocked log is)
+  if (input.events.blockedPath !== undefined) {
+    lines.push(`✘ events: ${input.events.blockedPath} is not a file, so no event can be written to it. Move it away`);
+  } else if (!input.events.present) {
     lines.push(`• events: no log yet (created on your first session)`);
   } else if (input.events.fresh) {
     lines.push(`✓ events: log fresh (last write ${formatAge(input.events.ageMs!)} ago)`);
@@ -645,15 +1165,25 @@ export function buildStatusReport(input: StatusReportInput): StatusReport {
 
   const ok =
     hooksOk &&
+    captureState === "active" &&
     input.service.ok &&
     connectionOk &&
     shippingOk &&
     // A daemon in a directory the OS may reclaim is a capture outage waiting to
     // happen, so it fails the run rather than merely noting itself.
     !(input.runtime?.ephemeral ?? false) &&
+    input.events.blockedPath === undefined &&
     captureContractOk &&
     captureContinuityOk &&
-    !wedged;
+    folderWithoutWal === null &&
+    !historyIsNewer &&
+    unusableSettings.length === 0 &&
+    unreadableCredit.length === 0 &&
+    newerCredit.length === 0 &&
+    unwritableCredit.length === 0 &&
+    secondaryHooksOk &&
+    !wedged &&
+    !outdated;
   lines.push("");
   lines.push(ok ? "✅ all critical checks pass" : "✘ something is not wired (see above)");
   return { lines, ok };
@@ -673,41 +1203,195 @@ export function launchctlLoaded(label: string = LAUNCHD_LABEL): boolean {
   return launchdServiceLoaded(label);
 }
 
+/** The problem of each settings file that has one, the connected accounts' included. */
+function readHookProblems(): HookProblem[] {
+  const files = defaultHookFiles();
+  const defaults = new Set(files.map((file) => file.settingsPath));
+  const accounts = readAccountProfiles().flatMap((profile) =>
+    profileHookFiles([profile])
+      .filter((file) => !defaults.has(file.settingsPath))
+      .map((file) => ({ file, account: profile.label })),
+  );
+  return [...files.map((file) => ({ file, account: null })), ...accounts].flatMap(
+    ({ file, account }) => {
+      const problem = hookFileProblem(file);
+      return problem === null ? [] : [{ agent: file.agent, account, problem }];
+    },
+  );
+}
+
+/** The connected accounts that lack hooks. A file with a problem, or an agent's default one, has its own line. */
+function readUnboundAccounts(problems: readonly HookProblem[]): UnboundAccount[] {
+  const defaults = new Set(defaultHookFiles().map((file) => realPath(file.settingsPath)));
+  return readAccountProfiles().flatMap(({ agent, configDir, label }) => {
+    if (profileHookFiles([{ agent, configDir }]).some((file) => defaults.has(realPath(file.settingsPath)))) return [];
+    const { hookStatus, hooksBound, hooksExpected } = inspectProfileHooks(agent, configDir);
+    return (hookStatus === "missing" || hookStatus === "partial") &&
+      !problems.some((entry) => entry.account === label)
+      ? [
+          {
+            account: label,
+            bound: hooksBound,
+            expected: hooksExpected,
+            ...(existsSync(configDir) ? {} : { deletedDir: configDir }),
+          },
+        ]
+      : [];
+  });
+}
+
 /** Read + parse the settings file, returning {} when absent and null when the
- *  file exists but is unparseable (status surfaces that as a broken hooks check). */
-export function loadSettings(settingsPath: string): Record<string, unknown> | null {
+ *  file exists but is unparseable (status surfaces that as a broken hooks check).
+ *  `comments` is for an agent that accepts them in its own file. */
+export function loadSettings(
+  settingsPath: string,
+  options: { comments?: boolean } = {},
+): Record<string, unknown> | null {
   if (!existsSync(settingsPath)) return {};
   try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
+    if (!statSync(settingsPath).isFile()) return null; // Reading a pipe would never end.
+    const text = readFileSync(settingsPath, "utf8");
+    // Setup binds the hooks in an empty file, unless a backup says that it held more.
+    if (text === "" && !existsSync(`${settingsPath}.bak`)) return {};
+    const parsed = parseJsonText(text, options);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
 }
 
-/** mtime in ms of the events log, or null when absent. */
-function eventsLogMtime(): number | null {
-  const path = eventsLogPath();
-  if (!existsSync(path)) return null;
+async function readSyncsWithAnotherHome(): Promise<boolean> {
   try {
-    return statSync(path).mtimeMs;
+    const { syncsWithAnotherHome } = await import("./compact-sync.ts");
+    return syncsWithAnotherHome();
+  } catch {
+    return false;
+  }
+}
+
+async function readDamagedArchiveKey(nowMs: number): Promise<string | null> {
+  try {
+    const { archiveKeyThatStopsSync } = await import("./compact-sync.ts");
+    return archiveKeyThatStopsSync(undefined, nowMs);
   } catch {
     return null;
   }
 }
 
-/** The epoch-ms the daemon last wrote to its heartbeat file, or null when absent
- *  or unparseable. The CONTENT (not the mtime) is the timestamp, so an unrelated
- *  touch can't masquerade as a live beat. */
-function heartbeatWrittenMs(): number | null {
-  const path = heartbeatPath();
-  if (!existsSync(path)) return null;
+async function readArchiveKeyReplacedAt(): Promise<string | null> {
   try {
-    const n = Number(readFileSync(path, "utf8").trim());
-    return Number.isFinite(n) ? n : null;
+    const { archiveKeyReplacedAt } = await import("./compact-sync.ts");
+    return archiveKeyReplacedAt();
   } catch {
     return null;
   }
+}
+
+/** Why the last drain of managed sync did not get through. Null when that is not known. */
+function stoppedManagedSync(input: StatusReportInput): string | null {
+  const coverage = input.managedCoverage;
+  if (input.shipping.kind !== "current" || (coverage?.state !== "paused" && coverage?.state !== "blocked")) return null;
+  const { snapshot } = input.shipping;
+  // The worker does not take the key, and the line for every route says to check it.
+  if ("httpStatus" in snapshot && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)) return null;
+  const due = "nextRetryAt" in snapshot ? snapshot.nextRetryAt : undefined;
+  const next = due === undefined ? "" : ` The next try is due in ${formatAge(Math.max(0, Date.parse(due) - input.nowMs))}.`;
+  return `${managedSyncLine(coverage, true).replace(/\.$/, "")}.${next}`;
+}
+
+async function managedSyncIsActive(): Promise<boolean> {
+  try {
+    const { compactSyncActivated } = await import("./local-sync-store.ts");
+    return compactSyncActivated();
+  } catch {
+    return false;
+  }
+}
+
+async function readManagedCoverage(nowMs: number): Promise<ManagedSyncCoverage | null> {
+  try {
+    const { localManagedSyncCoverage } = await import("./compact-sync.ts");
+    return localManagedSyncCoverage({ nowMs });
+  } catch {
+    return null;
+  }
+}
+
+const MANAGED_SYNC_TROUBLE: Record<ManagedSyncErrorReason, string> = {
+  network: "the worker could not be reached",
+  authority: "no plan that covers it is known",
+  "service-unavailable": "the worker is unavailable",
+  capacity: "the archive allowance is spent or the service is busy",
+  protocol: "the worker refuses what is sent",
+  "local-state": "the sync state on this computer needs repair",
+};
+
+/** The same answer as the dashboard: only a copy that has everything is current. */
+function managedSyncLine(
+  coverage: NonNullable<StatusReportInput["managedCoverage"]> | null,
+  nothingIsSent = false,
+): string {
+  if (coverage === null) return "• shipping: the state of managed sync could not be read";
+  const reason = coverage.lastError?.reason ?? "authority";
+  const owed = (["sessions", "hours", "archives"] as const).flatMap((kind) => {
+    const count = coverage.backlog?.[kind] ?? 0;
+    return count === 0 ? [] : [`${count} ${count === 1 ? kind.slice(0, -1) : kind}`];
+  });
+  const toSend = owed.length === 0 ? "" : `; still to send: ${owed.join(", ")}`;
+  switch (coverage.state) {
+    case "current":
+      return "✓ shipping: managed sync current";
+    case "backfilling":
+      return `• shipping: managed sync under way${toSend}`;
+    case "paused":
+      // A spent allowance holds back the archives alone, so sessions and hours may still arrive.
+      return `• shipping: managed sync ${reason === "capacity" ? "incomplete" : "paused"}, because ${MANAGED_SYNC_TROUBLE[reason]}${toSend}`;
+    case "blocked":
+      if (reason === "local-state" && !nothingIsSent) {
+        return "✘ shipping: managed sync runs, but some local records do not fit its protocol and are not sent. They stay on this computer; the daemon log says how many.";
+      }
+      // A fault that may pass pauses the sync. With one it is blocked only for want of a plan.
+      return reason === "authority" || coverage.lastError?.retriable
+        ? `• shipping: managed sync is off, because ${MANAGED_SYNC_TROUBLE.authority}. The complete history stays on this machine`
+        : `✘ shipping: managed sync is blocked, because ${MANAGED_SYNC_TROUBLE[reason]}${toSend}`;
+    case "deleted":
+      return "• shipping: the managed copy was deleted. The complete history stays on this machine";
+    case "recovery":
+      return "• shipping: managed service has ended; nothing more is sent. The complete history stays on this machine";
+    case "not-connected":
+      return "• shipping: managed sync has taken nothing yet";
+  }
+}
+
+/** The events log as it is on disk. A folder in its place has a time too, but takes no event. */
+export function readEventsLog(nowMs: number, path: string = eventsLogPath()): EventsLogCheck {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile()) {
+      return { ok: false, present: true, fresh: false, ageMs: null, blockedPath: path };
+    }
+    return evaluateEventsLog(stat.mtimeMs, nowMs);
+  } catch {
+    return evaluateEventsLog(null, nowMs);
+  }
+}
+
+/** Whether the daemon runs, and since before the file of the service was replaced. */
+function readDaemon(
+  daemonPath: string | null,
+  nowMs: number,
+): { daemonRuns: boolean; daemonStarting?: boolean; daemonOutdated: boolean } {
+  if (!daemonRuns(collectorDir())) return { daemonRuns: false, daemonOutdated: false };
+  const startedAtMs = daemonLeaseTakenAtMs(resolveCollectorLifecyclePaths(collectorDir()));
+  const replacedAtMs =
+    daemonPath === null ? undefined : statSync(daemonPath, { throwIfNoEntry: false })?.mtimeMs;
+  return {
+    daemonRuns: true,
+    daemonStarting: startedAtMs !== null && nowMs - startedAtMs < HEARTBEAT_STALE_MS,
+    daemonOutdated: startedAtMs !== null && replacedAtMs !== undefined && replacedAtMs > startedAtMs,
+  };
 }
 
 export interface RuntimeCheck {
@@ -767,9 +1451,33 @@ function packageVersionFor(daemonPath: string): string | null {
   return null;
 }
 
-/** `seorak status`. Accepts the session's flags so
- *  `--worker-url` works here too. Returns the process exit code. */
+const STATUS_BOOLEAN_FLAGS = new Set(["json"]);
+const STATUS_VALUE_FLAGS = new Set(["worker-url"]);
+
+function validateStatusFlags(
+  flags: Record<string, string | boolean>,
+): string | null {
+  for (const [name, value] of Object.entries(flags)) {
+    if (!STATUS_BOOLEAN_FLAGS.has(name) && !STATUS_VALUE_FLAGS.has(name)) {
+      return `unknown status flag: --${name}`;
+    }
+    if (STATUS_BOOLEAN_FLAGS.has(name) && value !== true) {
+      return `--${name} does not take a value`;
+    }
+    if (STATUS_VALUE_FLAGS.has(name) && typeof value !== "string") {
+      return `--${name} requires a value`;
+    }
+  }
+  return null;
+}
+
+/** `seorak status`. Accepts `--worker-url` and `--json`. Returns the process exit code. */
 export async function cmdStatus(flags: Record<string, string | boolean> = {}): Promise<number> {
+  const flagError = validateStatusFlags(flags);
+  if (flagError) {
+    console.error(`✘ ${flagError}`);
+    return 1;
+  }
   const nowMs = Date.now();
   const plistPath = launchAgentPlistPath();
   const savedConnection = loadSavedConnection();
@@ -782,11 +1490,21 @@ export async function cmdStatus(flags: Record<string, string | boolean> = {}): P
 
   const settingsPath = defaultSettingsPath();
   const settings = loadSettings(settingsPath);
-  const hooks = evaluateHooks(settings);
+  const hooks = evaluateHooks(settings, claudeCodeVersionFor(settingsPath));
   const boundHookPaths = settings === null ? [] : seorakHookPaths(settings);
   const staleHookPaths = boundHookPaths.filter((p) => !existsSync(p.path));
 
+  const hookProblems = readHookProblems();
+  const unboundAccounts = readUnboundAccounts(hookProblems);
+  const captureState = collectorCaptureState(collectorDir());
+
   const service = evaluateService(existsSync(plistPath), launchctlLoaded(), isMac());
+  const actionsPlistPath = actionsLaunchAgentPlistPath();
+  const actionsService = evaluateService(
+    existsSync(actionsPlistPath),
+    launchctlLoaded(ACTIONS_LAUNCHD_LABEL),
+    isMac(),
+  );
   const daemonPath = servicedDaemonProgram(plistPath, (path: string) =>
     readFileSync(path, "utf8"),
   );
@@ -806,7 +1524,12 @@ export async function cmdStatus(flags: Record<string, string | boolean> = {}): P
     daemonVersion: daemonPath === null ? null : packageVersionFor(daemonPath),
     cliVersion: collectorVersion(),
   });
-  const heartbeat = evaluateHeartbeat(heartbeatWrittenMs(), nowMs);
+  const beat = await readBeat(heartbeatPath());
+  const heartbeat: HeartbeatCheck = {
+    ...evaluateHeartbeat(beat?.writtenMs ?? null, nowMs),
+    ...(beat?.importedPercent === undefined ? {} : { importedPercent: beat.importedPercent }),
+    ...(beat?.dashboardIsDown === true ? { dashboardIsDown: true } : {}),
+  };
   const connected = hasWorkerConnection(
     flags,
     process.env,
@@ -823,12 +1546,55 @@ export async function cmdStatus(flags: Record<string, string | boolean> = {}): P
       )
     : null;
   const shipping = readShippingStatus();
+  const managedCoverage =
+    shipping.kind === "current" &&
+    (shipping.snapshot.state === "caught-up"
+      ? shipping.snapshot.route === "managed"
+      : await managedSyncIsActive())
+      ? await readManagedCoverage(nowMs)
+      : undefined;
   const rejections = await readCurrentEventRejections();
   const captureFailure = readCaptureFailure();
-  const events = evaluateEventsLog(eventsLogMtime(), nowMs);
-  const codexRoot = codexSessionsRoot();
+  const events = readEventsLog(nowMs);
+  // The extra roots as the DAEMON runs with them: this shell's value when set,
+  // else the one setup baked into the plist the daemon reads.
+  const codexEntries = codexRootEntries({
+    ...process.env,
+    [CODEX_EXTRA_DIRS_ENV]:
+      process.env[CODEX_EXTRA_DIRS_ENV] ?? servicePlistEnv(plistPath, CODEX_EXTRA_DIRS_ENV) ?? "",
+  });
+  const codexRoot = codexEntries.primary;
   const codex = evaluateCodex(codexTailEnabled(), existsSync(codexRoot));
+  const codexExtras = codexEntries.extras.map((entry) => ({
+    entry,
+    roots: expandCodexRootEntry(entry).roots.filter((r) => existsSync(r)).length,
+  }));
+  const detectedAntigravityRoots = antigravityRoots().filter((root) => existsSync(root));
+  const antigravity = evaluateAntigravity(
+    antigravityTailEnabled(),
+    detectedAntigravityRoots,
+  );
+  const home = homedir();
+  const geminiSettingsPath = defaultGeminiSettingsPath(home);
+  const geminiDirExists =
+    Boolean(process.env.SEORAK_GEMINI_SETTINGS) || existsSync(join(home, ".gemini"));
+  const geminiCli = evaluateGeminiHooks(
+    geminiDirExists,
+    geminiDirExists ? loadSettings(geminiSettingsPath, { comments: true }) : {},
+    geminiSettingsPath,
+  );
+  const cursorHooksPath = defaultCursorHooksPath(home);
+  const cursorDirExists =
+    Boolean(process.env.SEORAK_CURSOR_HOOKS) || existsSync(join(home, ".cursor"));
+  const cursor = evaluateCursorHooks(
+    cursorDirExists,
+    cursorDirExists ? loadSettings(cursorHooksPath) : {},
+    cursorHooksPath,
+  );
+  const opencodeDbPath = openCodeDatabasePath();
+  const opencode = evaluateOpenCode(openCodeTailEnabled(), existsSync(opencodeDbPath));
 
+  const creditOnHold = creditFilesOnHold();
   const report = buildStatusReport({
     nowMs,
     ...(savedConnection?.home
@@ -841,28 +1607,91 @@ export async function cmdStatus(flags: Record<string, string | boolean> = {}): P
       : {}),
     settingsPath,
     settingsValid: settings !== null,
+    settingsRemedy: settingsRemedy(settingsPath),
     hooks,
     captureSwitch: evaluateCaptureSwitch(hookCaptureEnabled()),
+    captureState,
+    folderWithoutWal: localHistoryLacksWal() ? collectorDir() : null,
+    historyIsNewer: localHistoryState() === "newer",
+    unusableSettings: unusableSettingsFiles(),
+    skippedRepositories: skippedRepositoriesNote(platform()),
+    unreadableCredit: creditOnHold.unreadable,
+    newerCredit: creditOnHold.newer,
+    unwritableCredit: unwritableCreditFiles(),
+    waitingCredit: owedRecords().length,
     staleHookPaths,
     skewedHookPaths,
+    hookProblems,
+    unboundAccounts,
     invocation: currentCollectorInvocation(),
     service,
+    actionsService,
+    actionsLabel: ACTIONS_LAUNCHD_LABEL,
     runtime,
     platformName: platform(),
     label: LAUNCHD_LABEL,
     heartbeat,
+    ...readDaemon(daemonPath, nowMs),
+    hasHistory: existsSync(localHistoryDatabasePath()),
     connected,
     workerUrl: targets.workerUrl,
     worker,
     ingest,
     localPlaneUrl: `http://127.0.0.1:${localPlanePort()}/dashboard`,
     shipping,
+    managedCoverage,
+    syncsWithAnotherHome: connected && (await readSyncsWithAnotherHome()),
+    damagedArchiveKey: connected ? await readDamagedArchiveKey(nowMs) : null,
+    archiveKeyReplacedAt: connected ? await readArchiveKeyReplacedAt() : null,
     rejections,
     captureFailure,
     events,
     codex,
     codexRoot,
+    codexExtras,
+    codexUnknownItems: unknownCodexItems(),
+    antigravity,
+    geminiCli,
+    cursor,
+    opencode,
+    opencodeDbPath,
   });
+
+  if (flags.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: report.ok,
+          version: collectorVersion(),
+          localPlaneUrl: `http://127.0.0.1:${localPlanePort()}/dashboard`,
+          connected,
+          workerUrl: connected ? targets.workerUrl : null,
+          lines: report.lines,
+          checks: {
+            hooks,
+            service,
+            actionsService,
+            runtime,
+            heartbeat,
+            worker,
+            ingest,
+            events,
+            codex,
+            antigravity,
+            geminiCli,
+            cursor,
+            hookProblems,
+            unboundAccounts,
+            captureState,
+            opencode,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return report.ok ? 0 : 1;
+  }
 
   console.log("seorak status\n");
   for (const line of report.lines) console.log(line);

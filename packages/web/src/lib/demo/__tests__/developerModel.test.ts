@@ -33,7 +33,7 @@ describe('createBaselineDeveloperModel', () => {
   });
 
   it('compiles to a populated portrait (forming === null)', () => {
-    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Glendon', offsetMinutes: 0 });
+    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Alex', offsetMinutes: 0 });
     expect(presentation.forming).toBeNull();
     expect(presentation.insights.length).toBeGreaterThan(0);
     expect(presentation.insights.every((i) => !i.id.startsWith('forming-'))).toBe(true);
@@ -45,7 +45,7 @@ describe('createBaselineDeveloperModel', () => {
   // that lists everything it knows is a receipt. Everything it DOES speak is
   // still fully checkable in its card.
   it('speaks the change and the payoff, and leaves the rest to the cards', () => {
-    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Glendon', offsetMinutes: 0 });
+    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Alex', offsetMinutes: 0 });
     const facets = new Set(presentation.insights.map((i) => i.facet));
     // Rhythm and the change it moved through both survive: a shift is the one
     // thing a reader cannot already know about themselves.
@@ -55,7 +55,7 @@ describe('createBaselineDeveloperModel', () => {
   });
 
   it('keeps the read short enough to be read', () => {
-    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Glendon', offsetMinutes: 0 });
+    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Alex', offsetMinutes: 0 });
     const joined = presentation.prose
       .map((s) => {
         if (s.type === 'text') return s.text;
@@ -64,7 +64,7 @@ describe('createBaselineDeveloperModel', () => {
         return insight?.linkedTerm ?? '';
       })
       .join('');
-    expect(joined).toContain('evening developer');
+    expect(joined).toContain('evening window');
     // At most three identity sentences and two payoff ones.
     const sentences = joined.split(/(?<=\.)\s/).filter((s) => s.trim().length > 0);
     expect(sentences.length).toBeLessThanOrEqual(5);

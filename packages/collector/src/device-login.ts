@@ -53,15 +53,84 @@ function parseDeviceCode(value: unknown): DeviceCodeResponse {
   return record as unknown as DeviceCodeResponse;
 }
 
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validate a browser verification URL returned by the control plane before
+ * handing it to a platform URL opener: non-empty, no ASCII control characters,
+ * `https:` only, exact `allowedOrigin` match, and no embedded credentials.
+ * Returns the canonicalized href, or null when refused.
+ */
+export function safeBrowserUrl(raw: string, allowedOrigin: string): string | null {
+  if (raw.length === 0 || CONTROL_CHARS.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.origin !== allowedOrigin) return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  return parsed.href;
+}
+
+/**
+ * Validate a dashboard URL before handing it to the platform URL opener:
+ * non-empty, no ASCII control characters, no embedded credentials, and either
+ * `https:` or loopback `http://127.0.0.1` / `http://localhost`.
+ */
+export function safeDashboardBrowserUrl(raw: string): string | null {
+  if (raw.length === 0 || CONTROL_CHARS.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (parsed.protocol === "https:") return parsed.href;
+  if (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+  ) {
+    return parsed.href;
+  }
+  return null;
+}
+
+/** Open a validated Seorak dashboard URL in the system browser. */
+export function openDashboardUrl(raw: string): boolean {
+  const safe = safeDashboardBrowserUrl(raw);
+  if (safe === null) return false;
+  openBrowser(safe);
+  return true;
+}
+
+/** Direct non-shell browser launch command and argv for each platform. */
+export function openBrowserCommand(
+  url: string,
+  currentPlatform: NodeJS.Platform = platform(),
+): { command: "open" | "rundll32.exe" | "xdg-open"; args: string[] } {
+  if (currentPlatform === "darwin") {
+    return { command: "open", args: [url] };
+  }
+  if (currentPlatform === "win32") {
+    return { command: "rundll32.exe", args: ["url.dll,FileProtocolHandler", url] };
+  }
+  return { command: "xdg-open", args: [url] };
+}
+
 function openBrowser(url: string): void {
+  const spec = openBrowserCommand(url);
   let command: string;
   let args: string[];
-  if (platform() === "darwin") {
+  if (spec.command === "open") {
     command = "open";
     args = [url];
-  } else if (platform() === "win32") {
-    command = "cmd";
-    args = ["/c", "start", "", url];
+  } else if (spec.command === "rundll32.exe") {
+    command = "rundll32.exe";
+    args = ["url.dll,FileProtocolHandler", url];
   } else {
     command = "xdg-open";
     args = [url];
@@ -69,6 +138,10 @@ function openBrowser(url: string): void {
   const child = spawn(command, args, {
     detached: true,
     stdio: "ignore",
+  });
+  // Without a listener a missing xdg-open ends the whole command.
+  child.on("error", (error: NodeJS.ErrnoException) => {
+    console.error(`• no browser could be opened (${error.code}). Open the address above yourself.`);
   });
   child.unref();
 }
@@ -78,8 +151,9 @@ export async function loginWithDeviceCode(options: {
   noBrowser?: boolean;
   fetchImpl?: typeof fetch;
   onPrompt?: (line: string) => void;
-  save?: typeof saveConnection;
+  save?: (connection: SavedConnection) => void | Promise<void>;
   wait?: (milliseconds: number) => Promise<unknown>;
+  openBrowser?: (url: string) => void;
 } = {}): Promise<SavedConnection> {
   const base = controlPlaneUrl(
     options.controlPlaneUrl ??
@@ -90,6 +164,7 @@ export async function loginWithDeviceCode(options: {
   const write = options.onPrompt ?? console.log;
   const save = options.save ?? saveConnection;
   const wait = options.wait ?? delay;
+  const launchBrowser = options.openBrowser ?? openBrowser;
   const verifier = randomBytes(48).toString("base64url");
   const challenge = createHash("sha256")
     .update(verifier)
@@ -108,15 +183,18 @@ export async function loginWithDeviceCode(options: {
   write(`Open ${device.verificationUri}`);
   write(`Enter code ${device.userCode}`);
   if (!options.noBrowser) {
-    try {
-      openBrowser(device.verificationUriComplete);
-    } catch {
-      // The printed URL is the durable fallback.
+    const browserUrl = safeBrowserUrl(device.verificationUriComplete, base);
+    if (browserUrl !== null) {
+      try {
+        launchBrowser(browserUrl);
+      } catch {
+        // The printed URL is the durable fallback.
+      }
     }
   }
 
-  const deadline = Date.now() + device.expiresIn * 1000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + device.expiresIn * 1000;
+  while (performance.now() < deadline) {
     await wait(Math.max(1, device.interval) * 1000);
     const response = await fetchImpl(`${base}/device/token`, {
       method: "POST",
@@ -177,7 +255,7 @@ export async function loginWithDeviceCode(options: {
       readToken: record.readToken,
       ...(home ? { home } : {}),
     };
-    save(connection);
+    await save(connection);
     await fetchImpl(`${base}/device/token/ack`, {
       method: "POST",
       headers: { "content-type": "application/json" },

@@ -114,9 +114,11 @@ describe("codexRolloutEventId — compaction-reset immunity", () => {
     // would collide them under INSERT OR IGNORE and drop one; anchoring on the
     // byte offset keeps them distinct.
     const [, a, b] = ROWS;
-    expect(a.cumTokens).toBe(b.cumTokens); // the hazard is real in the fixture
-    expect(codexRolloutEventId(SESSION, FILE, a.offset)).not.toBe(
-      codexRolloutEventId(SESSION, FILE, b.offset),
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    expect(a!.cumTokens).toBe(b!.cumTokens); // the hazard is real in the fixture
+    expect(codexRolloutEventId(SESSION, FILE, a!.offset)).not.toBe(
+      codexRolloutEventId(SESSION, FILE, b!.offset),
     );
   });
 });

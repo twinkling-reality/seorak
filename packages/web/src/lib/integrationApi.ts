@@ -1,12 +1,14 @@
 import {
   INTEGRATION_API_VERSION,
   INTEGRATION_SCOPES,
+  LOCAL_INTEGRATION_SCOPES,
   type IntegrationCredentialIssueRequest,
   type IntegrationCredentialIssueResult,
   type IntegrationCredentialList,
   type IntegrationCredentialRestrictions,
   type IntegrationCredentialSummary,
   type IntegrationRateLimit,
+  type LocalIntegrationScope,
   type IntegrationProjectList,
 } from '@seorak/types';
 import { API_BASE } from './api.js';
@@ -27,6 +29,35 @@ function scopes(value: unknown): IntegrationCredentialSummary['scopes'] | null {
       !(INTEGRATION_SCOPES as readonly string[]).includes(scope),
   ) || new Set(value).size !== value.length) return null;
   return value as IntegrationCredentialSummary['scopes'];
+}
+
+/**
+ * A listed credential. A server newer than this dashboard can name a scope it does
+ * not know, and an older server lists a scope IT does not know as no scope at all
+ * (a limits:read grant after a worker rollback). Neither may hide the credential
+ * or its revoke, so the known scopes are kept and the rest is flagged.
+ *
+ * Known means any scope a LOCAL credential may carry: the shared scopes plus the
+ * local-only footprint and resource reads the collector's own setup issues. A
+ * hosted plane never lists those, so recognising them costs nothing there. The
+ * issue path stays on the shared scopes: this page never asks for a local one.
+ */
+export interface ListedIntegrationCredential extends IntegrationCredentialSummary<LocalIntegrationScope> {
+  unrecognizedScopes: boolean;
+}
+
+export interface ListedIntegrationCredentials {
+  apiVersion: IntegrationCredentialList['apiVersion'];
+  credentials: readonly ListedIntegrationCredential[];
+}
+
+function listedScopes(
+  value: unknown,
+): { scopes: readonly LocalIntegrationScope[]; unrecognized: boolean } | null {
+  if (!Array.isArray(value) || value.some((scope) => typeof scope !== 'string') ||
+      new Set(value).size !== value.length) return null;
+  const known = LOCAL_INTEGRATION_SCOPES.filter((scope) => value.includes(scope));
+  return { scopes: known, unrecognized: value.length === 0 || known.length !== value.length };
 }
 
 function rateLimit(value: unknown): IntegrationRateLimit | null {
@@ -70,9 +101,9 @@ function restrictions(value: unknown): IntegrationCredentialRestrictions | undef
   };
 }
 
-function summary(value: unknown): IntegrationCredentialSummary | null {
+function summary(value: unknown): ListedIntegrationCredential | null {
   const input = record(value);
-  const parsedScopes = scopes(input?.scopes);
+  const parsedScopes = listedScopes(input?.scopes);
   const parsedRestrictions = restrictions(input?.restrictions);
   const parsedRateLimit = rateLimit(input?.rateLimit);
   if (!input || input.apiVersion !== INTEGRATION_API_VERSION ||
@@ -87,7 +118,8 @@ function summary(value: unknown): IntegrationCredentialSummary | null {
     apiVersion: INTEGRATION_API_VERSION,
     credentialRef: input.credentialRef,
     audience: input.audience,
-    scopes: parsedScopes,
+    scopes: parsedScopes.scopes,
+    unrecognizedScopes: parsedScopes.unrecognized,
     issuedAt: input.issuedAt,
     expiresAt: input.expiresAt,
     lastUsedAt: input.lastUsedAt as string | null,
@@ -97,7 +129,7 @@ function summary(value: unknown): IntegrationCredentialSummary | null {
   };
 }
 
-export function parseIntegrationCredentialList(value: unknown): IntegrationCredentialList {
+export function parseIntegrationCredentialList(value: unknown): ListedIntegrationCredentials {
   const input = record(value);
   if (!input || input.apiVersion !== INTEGRATION_API_VERSION ||
       !Array.isArray(input.credentials)) {
@@ -107,7 +139,7 @@ export function parseIntegrationCredentialList(value: unknown): IntegrationCrede
   if (credentials.some((credential) => credential === null)) {
     throw new Error('Private integration response is invalid.');
   }
-  return { apiVersion: INTEGRATION_API_VERSION, credentials: credentials as IntegrationCredentialSummary[] };
+  return { apiVersion: INTEGRATION_API_VERSION, credentials: credentials as ListedIntegrationCredential[] };
 }
 
 export function parseIntegrationProjectList(value: unknown): IntegrationProjectList {
@@ -168,7 +200,7 @@ export function createIntegrationApi(options: { baseUrl?: string; fetch?: FetchL
   const fetchImpl = options.fetch ?? fetch;
   const url = (path: string) => `${base.replace(/\/$/, '')}${path}`;
   return {
-    async list(signal?: AbortSignal): Promise<IntegrationCredentialList> {
+    async list(signal?: AbortSignal): Promise<ListedIntegrationCredentials> {
       const response = await fetchImpl(url('/integrations'), {
         method: 'GET',
         credentials: 'same-origin',

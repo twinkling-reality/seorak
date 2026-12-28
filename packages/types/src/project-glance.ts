@@ -86,7 +86,7 @@ export const GLANCE_CATALOG: Record<GlanceMetricId, GlanceMetricMeta> = {
   running_now: {
     id: "running_now",
     label: "Running now",
-    what: "How many sessions are live in this project right now.",
+    what: "How many sessions are running in this project right now.",
     tier: "live",
   },
   live_session: {

@@ -20,12 +20,14 @@
  * Reasoning: docs/reference/self-hosted-plane-hardening.md
  */
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
-import { createServer as createNetServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
   DATA_PLANE_PROTOCOL_VERSION,
@@ -38,11 +40,17 @@ import {
   INTEGRATION_API_VERSION,
   PRIVATE_MCP_TOOL_NAMES,
   SESSION_OUTCOME_MAX_ROWS,
+  seorakRoutes,
+  type ChatResponse,
   type IntegrationCredentialIssueResult,
 } from "@seorak/types";
+import { createCliChatAdapters } from "../src/cli-tools/chat.ts";
+import { answerLocalChat } from "../src/local-chat.ts";
 import { LOCAL_PRIVATE_REPLAY_ROW_BUDGET } from "../src/local-private-queries.ts";
+import { createLocalIntegrationCredential } from "../src/local-integration-store.ts";
 import { appendLocalEvent, openLocalHistory } from "../src/local-store.ts";
 import {
+  buildLocalOverview,
   buildLocalReplay,
   buildLocalSessionOutcome,
   LocalReplayTooLargeError,
@@ -53,6 +61,7 @@ import {
   readLocalSettings,
   selfHostedDataPlaneStatus,
   SESSION_REPLAY_MAX_ROWS,
+  startLocalPlane,
   startSelfHostedPlane,
   type StartedLocalPlane,
 } from "../src/local-plane.ts";
@@ -62,11 +71,19 @@ import {
   resolveSelfHostedBinding,
   type SelfHostedBinding,
 } from "../src/plane-binding.ts";
+import { freePort } from "./support/free-port.ts";
 import {
   FIXTURE_NOW,
   localHistoryFixture,
   REPO_A,
 } from "./support/local-history-fixture.ts";
+
+// Counts the overview folds this thread runs. The projection worker loads its own
+// copy of the module, so a fold it answered is not in the count.
+vi.mock("../src/local-projection.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/local-projection.ts")>();
+  return { ...actual, buildLocalOverview: vi.fn(actual.buildLocalOverview) };
+});
 
 const temporary: string[] = [];
 const planes: StartedLocalPlane[] = [];
@@ -121,35 +138,13 @@ function seeded(): string {
   return dir;
 }
 
-/** Ask the kernel for a currently free loopback port. Fixed ports are unsafe in
- *  the full suite because its many real HTTP clients also consume ephemeral
- *  ports; Linux assigned three of the old fixed test ports to outgoing sockets
- *  before this file tried to listen on them. The origin's selected port is
- *  still the listen port by design. */
-async function availablePort(): Promise<number> {
-  const probe = createNetServer();
-  await new Promise<void>((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", resolve);
-  });
-  const address = probe.address();
-  if (typeof address !== "object" || address === null) {
-    probe.close();
-    throw new Error("expected the loopback port probe to have a TCP address");
-  }
-  await new Promise<void>((resolve, reject) => {
-    probe.close((error) => error === undefined ? resolve() : reject(error));
-  });
-  return address.port;
-}
-
 async function bindingFor(
   stateDirectory: string,
   overrides: Partial<Record<string, string>> = {},
 ): Promise<{ binding: SelfHostedBinding; credential: string; origin: string }> {
   const credentialPath = join(stateDirectory, "self-hosted-credential");
   const credential = mintSelfHostedCredential(credentialPath);
-  const port = await availablePort();
+  const port = await freePort();
   const origin = `https://${HOSTNAME}:${port}`;
   const binding = resolveSelfHostedBinding(
     {
@@ -233,7 +228,7 @@ async function ask(
  * preserving the configured TLS name, exact Host, and pinned test CA. */
 async function tlsFetch(
   binding: SelfHostedBinding,
-  input: RequestInfo | URL,
+  input: Parameters<typeof fetch>[0],
   init?: RequestInit,
 ): Promise<Response> {
   const request = new Request(input, init);
@@ -394,6 +389,7 @@ async function listenLoopback(directoryPath: string): Promise<string> {
     server,
     url: "",
     dashboardUrl: null,
+    dashboardRefusal: null,
     close: () => new Promise<void>((done) => server.close(() => done())),
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
@@ -644,6 +640,170 @@ describe("mounted self-hosted private integrations", () => {
     expect(legacy.status).toBe(200);
     expect((mcpMessage(legacy).result as Record<string, unknown>).structuredContent)
       .toEqual(period);
+  });
+
+  it("answers every method on the local-only resource reads exactly as it answers a path it lacks", async () => {
+    const { binding, credential } = await serve(seeded());
+    const shape = (answer: Answer) => ({
+      status: answer.status,
+      allow: answer.headers.allow,
+      contentType: answer.headers["content-type"],
+      body: answer.body,
+    });
+    for (const method of ["GET", "POST", "DELETE", "HEAD", "OPTIONS"]) {
+      const unknown = shape(await ask(binding, "/api/v1/not-a-route", {
+        method,
+        headers: bearer(credential),
+      }));
+      expect(unknown.status).toBe(404);
+      for (const path of [
+        "/api/v1/capacity",
+        "/api/v1/footprint",
+        "/api/v1/resources",
+        `/api/v1/sessions/ses_${"0".repeat(32)}/footprint`,
+        "/api/v1/leaks",
+      ]) {
+        const answer = shape(await ask(binding, path, { method, headers: bearer(credential) }));
+        expect({ method, path, ...answer }).toEqual({ method, path, ...unknown });
+      }
+    }
+  });
+
+  it("answers every method on the first-party footprint routes exactly as it answers a path it lacks, and never lists the surface", async () => {
+    const { binding, credential } = await serve(seeded());
+    const status = parseDataPlaneStatus(
+      JSON.parse((await ask(binding, "/data-plane", { headers: bearer(credential) })).body),
+    );
+    expect(planeServes(status!, "footprint")).toBe(false);
+    const shape = (answer: Answer) => ({
+      status: answer.status,
+      allow: answer.headers.allow,
+      contentType: answer.headers["content-type"],
+      body: answer.body,
+    });
+    for (const route of [
+      seorakRoutes.footprint(),
+      seorakRoutes.resources({ limit: 1 }),
+      seorakRoutes.leaks(7),
+      seorakRoutes.actions(),
+    ]) {
+      const url = new URL(route, "http://plane.invalid");
+      const lacking = `/not-a-route${url.search}`;
+      for (const method of ["GET", "POST", "DELETE", "HEAD", "OPTIONS"]) {
+        // Without the operator credential and with it: neither may differ from
+        // a path this binding does not have.
+        for (const headers of [{}, bearer(credential)]) {
+          const unknown = shape(await ask(binding, lacking, { method, headers }));
+          const answer = shape(await ask(binding, route, { method, headers }));
+          expect({ method, route, ...answer }).toEqual({ method, route, ...unknown });
+        }
+      }
+    }
+  });
+
+  it("never serves the loopback plane's CSRF token, so no remote reader can make a loopback click", async () => {
+    // Both bindings in one process, as the daemon runs them.
+    const dir = seeded();
+    const { binding, credential } = await serve(dir);
+    const loopback = await listenLoopback(dir);
+    const loopbackCheck = await fetch(`${loopback}${seorakRoutes.authCheck()}`);
+    const loopbackToken = ((await loopbackCheck.json()) as { csrfToken: string }).csrfToken;
+    expect(loopbackToken.length).toBeGreaterThanOrEqual(32);
+
+    // Without the credential the self-hosted binding answers 401 and no token.
+    const anonymous = await ask(binding, seorakRoutes.authCheck());
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body.includes(loopbackToken)).toBe(false);
+
+    // With it, the operator's own session token, which is not the loopback one.
+    const operator = await ask(binding, seorakRoutes.authCheck(), { headers: bearer(credential) });
+    expect(operator.status).toBe(200);
+    const remoteToken = (JSON.parse(operator.body) as { csrfToken: string }).csrfToken;
+    expect(remoteToken.length).toBeGreaterThanOrEqual(32);
+    expect(remoteToken).not.toBe(loopbackToken);
+    expect(operator.body.includes(loopbackToken)).toBe(false);
+
+    // And the remote token does not open the loopback click.
+    const click = await fetch(`${loopback}${seorakRoutes.actions()}`, {
+      method: "POST",
+      headers: { origin: loopback, "content-type": "application/json", "x-seorak-csrf": remoteToken },
+      body: JSON.stringify({ action: "clean", resourceRef: `rsc_${"0".repeat(32)}`, fingerprint: "0".repeat(64), acknowledged: [] }),
+    });
+    expect(click.status).toBe(403);
+    expect(await click.json()).toEqual({ error: "csrf token required" });
+  });
+
+  it("does not issue the local-only resource scopes, nor serve their reads to a credential holding them", async () => {
+    const dir = seeded();
+    const { binding, credential, origin } = await serve(dir, () => new Date(FIXTURE_NOW));
+    for (const target of ["/api/v1", "/mcp/private"]) {
+      for (const scope of ["resources:read", "footprint:read"]) {
+        const answer = await ask(binding, "/integrations", {
+          method: "POST",
+          headers: { ...bearer(credential), origin, "content-type": "application/json" },
+          body: JSON.stringify({
+            apiVersion: INTEGRATION_API_VERSION,
+            audience: `${origin}${target}`,
+            scopes: ["sessions:read", scope],
+            expiresAt: new Date(FIXTURE_NOW + 24 * 60 * 60_000).toISOString(),
+            rateLimit: { requestsPerMinute: 60, burst: 60 },
+          }),
+        });
+        expect(`${target} ${scope} ${answer.status}`).toBe(`${target} ${scope} 400`);
+        expect(JSON.parse(answer.body)).toEqual({ error: `${scope} is served on the loopback binding only` });
+      }
+    }
+    // A credential holding them anyway, made below management, still reads nothing.
+    const issue = (target: "api" | "mcp"): { secret: string } => ({
+      secret: createLocalIntegrationCredential({
+        directory: dir,
+        audience: `${origin}${target === "api" ? "/api/v1" : "/mcp/private"}`,
+        scopes: ["resources:read", "footprint:read"],
+        expiresAt: new Date(FIXTURE_NOW + 24 * 60 * 60_000).toISOString(),
+        nowMs: FIXTURE_NOW,
+      }).token,
+    });
+    const api = issue("api");
+    const mcp = issue("mcp");
+    const queryAudits = (): number => {
+      const database = openLocalHistory(dir);
+      try {
+        return Number(
+          (database.prepare("SELECT COUNT(*) AS n FROM local_integration_query_audit").get() as { n: number }).n,
+        );
+      } finally {
+        database.close();
+      }
+    };
+    const before = queryAudits();
+    for (const path of [
+      "/api/v1/capacity",
+      "/api/v1/footprint",
+      "/api/v1/resources",
+      `/api/v1/sessions/ses_${"0".repeat(32)}/footprint`,
+      "/api/v1/leaks?rangeDays=7",
+    ]) {
+      const answer = await ask(binding, path, { headers: bearer(api.secret) });
+      expect(`${path} ${answer.status}`).toBe(`${path} 404`);
+    }
+    expect(queryAudits()).toBe(before);
+
+    const rpc = async (method: string, params: Record<string, unknown>) =>
+      mcpMessage(await ask(binding, "/mcp/private", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${mcp.secret}`,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }));
+    const listed = (await rpc("tools/list", {})).result as { tools: Array<{ name: string }> };
+    expect(listed.tools.map(({ name }) => name)).toEqual(PRIVATE_MCP_TOOL_NAMES);
+    const called = await rpc("tools/call", { name: "capacity_check", arguments: {} });
+    const result = called.result as { isError?: boolean; structuredContent?: unknown } | undefined;
+    expect(called.error !== undefined || result?.isError === true).toBe(true);
+    expect(result?.structuredContent).toBeUndefined();
   });
 
   it("keeps MCP methods and local discovery closed without managed metadata", async () => {
@@ -946,6 +1106,69 @@ describe("what the self-hosted plane says about itself", () => {
   });
 });
 
+describe("closing it beside the loopback plane", () => {
+  it("leaves the loopback plane folding on the projection thread", async () => {
+    const dir = seeded();
+    const loopback = await startLocalPlane({
+      port: await freePort(),
+      directory: dir,
+      assetsDirectory: null,
+    });
+    planes.push(loopback);
+    const { binding, credential } = await serve(dir);
+    vi.mocked(buildLocalOverview).mockClear();
+    const remote = await ask(binding, "/overview?days=7", { headers: bearer(credential) });
+    expect(remote.status).toBe(200);
+
+    // The daemon shuts down in this order.
+    await planes.pop()!.close();
+
+    const local = await fetch(`${loopback.url}/overview?days=30`);
+    expect(local.status).toBe(200);
+    expect(buildLocalOverview).not.toHaveBeenCalled();
+  });
+});
+
+describe("closing it while a client is connected", () => {
+  it("does not wait for a client that never finishes its TLS handshake", async () => {
+    const dir = directory();
+    const { binding } = await bindingFor(dir);
+    const plane = await startSelfHostedPlane(binding, { directory: dir, assetsDirectory: null });
+    const accepted = once(plane.server, "connection");
+    const client = connect({ host: "127.0.0.1", port: binding.port });
+    client.on("error", () => {});
+    try {
+      // The server has the socket and will never hear another byte on it.
+      await accepted;
+      const closed = plane.close().then(() => "closed");
+      // Node gives up on a handshake after two minutes. This gives up on Node.
+      expect(await Promise.race([closed, delay(10_000, "held open", { ref: false })])).toBe("closed");
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it("gives the request it had already started on 250 ms to be answered", async () => {
+    const dir = seeded();
+    const { binding, credential } = await bindingFor(dir);
+    const plane = await startSelfHostedPlane(binding, { directory: dir, assetsDirectory: null });
+    const started = once(plane.server, "request");
+    const answer = ask(binding, "/overview?days=7", { headers: bearer(credential) });
+    await started;
+    // This clock moves only when told to, so a slow machine does not end the wait.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const closed = plane.close();
+      vi.advanceTimersByTime(249);
+      expect((await answer).status).toBe(200);
+      vi.advanceTimersByTime(1);
+      await closed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("binding refuses rather than degrading", () => {
   function env(overrides: Record<string, string | undefined>): Record<string, string> {
     const base: Record<string, string> = {
@@ -1231,6 +1454,7 @@ describe("what a credentialed remote caller CANNOT reach", () => {
     // the guarantee is asserted where it can actually be broken — an import.
     expect(planeSource).not.toContain("local-notify");
     expect(planeSource).not.toContain("deliverLocalIntervention");
+    expect(planeSource).not.toContain("BannerQueue");
     expect(planeSource).not.toContain("sweepLocalInterventions");
     expect(planeSource).toContain("listLocalInterventions");
   });
@@ -1243,6 +1467,71 @@ describe("what a credentialed remote caller CANNOT reach", () => {
     const second = await ask(binding, "/interventions", { headers: bearer(credential) });
     expect(first.status).toBe(200);
     expect(second.body).toBe(first.body);
+  });
+
+  it("keeps this machine's own readings out of a remote chat answer", async () => {
+    const dir = directory();
+    // The plane's overview reads the real clock, so the fixture is moved to end now.
+    const toNow = Date.now() - FIXTURE_NOW;
+    for (const event of localHistoryFixture()) {
+      appendLocalEvent({ ...event, at: new Date(Date.parse(event.at) + toNow).toISOString() }, dir);
+    }
+    const { binding, credential } = await serve(dir);
+    const base = await listenLoopback(dir);
+    const adapters = createCliChatAdapters({ directory: dir });
+    const read = (answer: ChatResponse) => (answer.groundedSources ?? []).join(" ");
+    /** What was read to answer: in the terminal, on loopback, and on the routable binding. */
+    const asked = async (message: string) => {
+      const headers = { "content-type": "application/json" };
+      const post = { method: "POST", headers, body: JSON.stringify({ message }) };
+      const loopback = await fetch(`${base}/chat`, post);
+      const remote = await ask(binding, "/chat", {
+        ...post,
+        headers: { ...headers, ...bearer(credential) },
+      });
+      return [
+        read(await answerLocalChat({ message }, { directory: dir, allowModelSynthesis: false, adapters })),
+        read((await loopback.json()) as ChatResponse),
+        read(JSON.parse(remote.body) as ChatResponse),
+      ];
+    };
+    const run = "/sessions /replay/codex-session";
+    for (const [question, owner, remote] of [
+      ["Verify the last run", `${run} /sessions/codex-session/verify`, run],
+      ["Can I start another session?", "/preflight /capacity", ""],
+      ["How much quota do I have left?", "/accounts", ""],
+      ["Are there any leaks?", "/footprint /capacity /leaks?rangeDays=7", ""],
+      ["Which worktree is the largest?", "/footprint /capacity /resources", ""],
+      ["Show the agent scoreboard", "/overview?days=7 /scoreboard?days=7", "/overview?days=7"],
+      ["What are my alert thresholds?", "/interventions /settings", "/interventions /settings"],
+    ] as const) {
+      expect(await asked(question), question).toEqual([owner, owner, remote]);
+    }
+  });
+
+  it("suggests no check of a run that a remote chat cannot make, and keeps what the talk was about", async () => {
+    const dir = directory();
+    const toNow = Date.now() - FIXTURE_NOW;
+    for (const event of localHistoryFixture()) {
+      appendLocalEvent({ ...event, at: new Date(Date.parse(event.at) + toNow).toISOString() }, dir);
+    }
+    const { binding, credential } = await serve(dir);
+    const base = await listenLoopback(dir);
+    const post = (body: object) => ({
+      method: "POST",
+      headers: { "content-type": "application/json", ...bearer(credential) },
+      body: JSON.stringify(body),
+    });
+    const remote = async (body: object) => JSON.parse((await ask(binding, "/chat", post(body))).body) as ChatResponse;
+    const local = (await (
+      await fetch(`${base}/chat`, { ...post({ message: "Show my latest run" }), headers: { "content-type": "application/json" } })
+    ).json()) as ChatResponse;
+    expect(local.suggestedFollowUps?.join()).toContain("Check verification");
+    const answer = await remote({ message: "Show my latest run" });
+    expect(answer.suggestedFollowUps?.join()).not.toContain("Check verification");
+    const project = /^Session in (\S+)/.exec(answer.message.content)![1]!;
+    const history = [{ role: "user", content: `How is ${project} doing?` }];
+    expect((await remote({ message: "What did it cost?", history })).message.content).toMatch(new RegExp(`^${project} logged`));
   });
 
   it("can still change WHICH watches are armed, which is stated rather than denied", async () => {

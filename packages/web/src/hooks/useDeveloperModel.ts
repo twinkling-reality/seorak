@@ -13,6 +13,8 @@ export interface UseDeveloperModelResult {
   snapshot: DeveloperModelSnapshot;
   presentation: ModelPresentation;
   isLoading: boolean;
+  /** True while a range or repo scope switch is refetching with a prior snapshot visible. */
+  isUpdating: boolean;
   /** A HARD error: the worker is unreachable AND we hold no prior snapshot, so the
    *  view has nothing to render but the failure. Null the moment we hold any
    *  snapshot — a transient 503 mid-refresh must never blank a loaded read. */
@@ -49,23 +51,25 @@ export function deriveModelViewState(
 
 export function useDeveloperModel(
   rangeDays: ModelRangeDays,
-  options: { displayName: string; repoId?: string | null } = { displayName: 'You' },
+  options: { displayName: string; repoId?: string | null; enabled?: boolean } = { displayName: 'You' },
 ): UseDeveloperModelResult {
   const { active: demoActive, scenarioId } = useDemoScenario();
   const repoId = options.repoId ?? null;
   const displayName = options.displayName;
+  const enabled = options.enabled !== false;
 
   // Non-demo reads flow through the module-level model store: the snapshot + ETag
   // persist across navigations, so a revisit reuses the last portrait and
   // revalidates with a cheap conditional GET instead of a cold rebuild.
   const storeSnapshot = useModelStore((s) => s.snapshot);
   const storeStatus = useModelStore((s) => s.status);
+  const storeIsUpdating = useModelStore((s) => s.isUpdating);
   const storeError = useModelStore((s) => s.error);
 
   useEffect(() => {
-    if (demoActive) return;
+    if (demoActive || !enabled) return;
     void fetchModel(rangeDays, repoId);
-  }, [rangeDays, repoId, demoActive]);
+  }, [rangeDays, repoId, demoActive, enabled]);
 
   // Demo derives locally from the scenario fixture (no network, no store) so the
   // switcher swaps every dashboard hook in lockstep.
@@ -79,8 +83,11 @@ export function useDeveloperModel(
     : (storeSnapshot ?? createEmptyDeveloperModel(rangeDays));
 
   const view = demoActive
-    ? { isLoading: false, error: null, isStale: false }
-    : deriveModelViewState(storeSnapshot, storeStatus, storeError);
+    ? { isLoading: false, isUpdating: false, error: null, isStale: false }
+    : {
+        ...deriveModelViewState(storeSnapshot, storeStatus, storeError),
+        isUpdating: storeIsUpdating,
+      };
 
   // The reader's clock is read ONCE and passed in, matching AgentsView. Every
   // rhythm claim in the portrait is a shift off the worker's UTC hour buckets, so

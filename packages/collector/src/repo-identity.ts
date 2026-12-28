@@ -31,7 +31,7 @@
  *
  * A LOAD FAULT IS NOT THE SAME AS A NEW INSTALL, and the difference is load-bearing.
  * An ABSENT ledger is a genuine new install: every repo re-mints its LEGACY id, so
- * nothing rotates (the paragraph above). A ledger that is PRESENT but unreadable,
+ * nothing rotates (the paragraph above). A ledger that is PRESENT but
  * unparseable, or of an unrecognized version is different in kind — an entry that
  * was disambiguated onto the `root:<rootKey>` seed, and any repo whose origin url
  * changed since it was first recorded, resolve to DIFFERENT ids against an empty
@@ -39,7 +39,9 @@
  * only file that could have recovered them. So an unusable file is moved aside to a
  * timestamped quarantine name (never deleted, never overwritten in place), the loss
  * is logged once, and when the move itself fails the caller is told not to persist
- * at all. `loadRepoIdentityLedger` reports which case happened; it still never
+ * at all. A file that cannot be READ (no descriptors left, an I/O error) says nothing
+ * about what it holds, so it stays where it is and nothing is saved over it either.
+ * `loadRepoIdentityLedger` reports which case happened; it still never
  * throws, because capture must survive a bad ledger.
  *
  * PROVENANCE (v2): an entry minted by this build records WHICH seed produced its id
@@ -56,8 +58,10 @@
  * load/save.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { withFileLock } from "./file-lock.ts";
+import { readTextIfExists } from "./fs-utils.ts";
 import { repoIdentityLedgerPath } from "./paths.ts";
 
 /** Current and only accepted on-disk schema. */
@@ -101,7 +105,8 @@ export interface RepoIdentityLedger {
  *  - `loaded`   — a current-version file parsed,
  *  - `unusable` — present but corrupt/unparseable/unrecognized-version/wrong shape;
  *                 the bytes were quarantined (see `quarantinePath`) and resolution
- *                 continues from an empty ledger so capture keeps working.
+ *                 continues from an empty ledger so capture keeps working. Also a
+ *                 file that cannot be read now, which stays where it is.
  */
 export type RepoIdentityLoadOutcome = "absent" | "loaded" | "unusable";
 
@@ -114,8 +119,9 @@ export interface RepoIdentityLedgerLoad {
   /** Where an unusable file's original bytes were preserved. Set only when
    *  `outcome` is `unusable` AND the move succeeded. */
   quarantinePath?: string;
-  /** False ONLY when an unusable file could not be moved aside. Writing then would
-   *  destroy the sole record of the historical ids, so the caller must not save. */
+  /** False ONLY when an unusable file is still in place: it could not be read or not be
+   *  moved aside, or another process is changing it. Writing then could destroy the sole
+   *  record of the historical ids, so the caller must not save. */
   persistable: boolean;
 }
 
@@ -194,8 +200,8 @@ function mint(salt: string, seed: string): string {
  *      ours — that is a different repo that merely reused an origin/path),
  *   3. toplevel/cwd path (same root-key guard).
  * On a match, the entry adopts any newly-learned anchors (new origin/path, a root
- * key it lacked) and the freshest label. On no match, mint from the LEGACY seed
- * (origin else path) so existing ids never rotate, and record the anchors.
+ * key it lacked). The label is always the name of this folder. On no match, mint from
+ * the LEGACY seed (origin else path) so existing ids never rotate, and record the anchors.
  *
  * A MATCHED entry is never given provenance it did not already have: back-filling a
  * scheme onto a pre-provenance entry would be a guess presented as a record. `nowMs` is passed
@@ -243,10 +249,8 @@ export function resolveIdentityPure(
       match.toplevels.push(anchorPath);
       changed = true;
     }
-    if (match.repoLabel !== label) {
-      match.repoLabel = label;
-      changed = true;
-    }
+    // Not a change worth a write: a project open in two worktrees would write at every start.
+    match.repoLabel = label;
     return { repoId: match.repoId, repoLabel: match.repoLabel, ledger, changed, degraded };
   }
 
@@ -358,23 +362,49 @@ function quarantineUnusableLedger(path: string): string | null {
   return null;
 }
 
-function unusableLoad(path: string, reason: string): RepoIdentityLedgerLoad {
-  const quarantinePath = quarantineUnusableLedger(path);
+/** How long a ledger that looks damaged is given before it is read again, and how many
+ *  times. A process of an older version empties the file it is about to replace. */
+const SECOND_LOOK_MS = 25;
+const MAX_LOOKS = 4;
+
+/** An unusable file that stays where it is: nothing may be saved over it. */
+function leftInPlace(): RepoIdentityLedgerLoad {
+  return { ledger: emptyRepoIdentityLedger(), outcome: "unusable", dropped: 0, persistable: false };
+}
+
+/** `read` is the text that was judged. By now it may be whole, or another process may have
+ *  moved it aside and started a new ledger, so what is there is read again after a moment,
+ *  under the lock: only a text that was judged twice is moved. */
+function unusableLoad(path: string, reason: string, read: string, look: number): RepoIdentityLedgerLoad {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SECOND_LOOK_MS);
+  const found = withFileLock(path, () => {
+    const now = readTextIfExists(path);
+    return now === read ? { moved: quarantineUnusableLedger(path) } : { now };
+  });
+  if (found === undefined) return leftInPlace(); // another process is changing it
+  if ("now" in found) {
+    return look < MAX_LOOKS ? judgeLedger(path, found.now, look + 1) : leftInPlace();
+  }
+  const quarantinePath = found.moved;
   warnIdentityLoss(
     quarantinePath === null
       ? `the identity ledger is unusable (${reason}) and could not be moved aside, so it is left exactly as it is rather than overwritten.`
       : `the identity ledger is unusable (${reason}); its original bytes are preserved at ${quarantinePath}.`,
   );
+  // A FAILED quarantine is a case where writing would destroy the only recoverable copy
+  // of the historical ids, so the caller must not save at all.
+  if (quarantinePath === null) return leftInPlace();
   return {
     ledger: emptyRepoIdentityLedger(),
     outcome: "unusable",
     dropped: 0,
-    ...(quarantinePath !== null ? { quarantinePath } : {}),
-    // A FAILED quarantine is the one case where writing would destroy the only
-    // recoverable copy of the historical ids, so the caller must not save at all.
-    persistable: quarantinePath !== null,
+    quarantinePath,
+    persistable: true,
   };
 }
+
+/** Said once per process: the daemon reads the ledger every few seconds. */
+let saidUnreadable = false;
 
 /** Load the ledger and REPORT WHICH CASE happened (see RepoIdentityLoadOutcome) —
  *  never throws into a hook or the daemon loop. Absent is a new install and stays
@@ -382,32 +412,37 @@ function unusableLoad(path: string, reason: string): RepoIdentityLedgerLoad {
  *  case can rotate ids. */
 export function loadRepoIdentityLedger(): RepoIdentityLedgerLoad {
   const path = repoIdentityLedgerPath();
-  let raw: string;
   try {
-    if (!existsSync(path)) {
-      return {
-        ledger: emptyRepoIdentityLedger(),
-        outcome: "absent",
-        dropped: 0,
-        persistable: true,
-      };
-    }
-    raw = readFileSync(path, "utf8");
+    return judgeLedger(path, readTextIfExists(path), 1);
   } catch {
-    return unusableLoad(path, "unreadable");
+    if (!saidUnreadable) {
+      saidUnreadable = true;
+      warnIdentityLoss("the identity ledger cannot be read right now, so it is left as it is.");
+    }
+    return leftInPlace();
+  }
+}
+
+/** What `raw` is, the text just read at `path`; null when there is no file. Throws when a
+ *  second look cannot read the file. */
+function judgeLedger(path: string, raw: string | null, look: number): RepoIdentityLedgerLoad {
+  if (raw === null) {
+    return { ledger: emptyRepoIdentityLedger(), outcome: "absent", dropped: 0, persistable: true };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return unusableLoad(path, "unparseable JSON");
+    return unusableLoad(path, "unparseable JSON", raw, look);
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return unusableLoad(path, "unexpected top-level shape");
+    return unusableLoad(path, "unexpected top-level shape", raw, look);
   }
   const shape = parsed as { version?: unknown; entries?: unknown };
-  if (!Array.isArray(shape.entries)) return unusableLoad(path, "unexpected top-level shape");
+  if (!Array.isArray(shape.entries)) {
+    return unusableLoad(path, "unexpected top-level shape", raw, look);
+  }
 
   if (shape.version === REPO_IDENTITY_LEDGER_VERSION) {
     const { entries, dropped } = coerceEntries(shape.entries);
@@ -421,20 +456,25 @@ export function loadRepoIdentityLedger(): RepoIdentityLedgerLoad {
       persistable: true,
     };
   }
-  return unusableLoad(path, "unrecognized schema version");
+  return unusableLoad(path, "unrecognized schema version", raw, look);
 }
 
-/** Persist the ledger atomically (tmp + rename), swallowing write errors so a
- *  failed write never throws into capture (mirrors ledger.ts saveLedger). Writes
- *  are RARE (only on first-seen / a newly-learned anchor), so the registry-style
- *  last-writer-wins across concurrent hooks is tolerable: entries are additive
- *  and idempotent. */
+/** Persist the ledger atomically (tmp + sync + rename), swallowing write errors so a
+ *  failed write never throws into capture. Only for a caller that holds the ledger's
+ *  lock (`withFileLock`) and read `ledger` under it: every process writes the same
+ *  temporary name, and an entry another one saved in between would be gone. */
 export function saveRepoIdentityLedger(ledger: RepoIdentityLedger): void {
   try {
     const path = repoIdentityLedgerPath();
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(ledger), "utf8");
+    const descriptor = openSync(tmp, "w");
+    try {
+      writeFileSync(descriptor, JSON.stringify(ledger), "utf8");
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
     renameSync(tmp, path);
   } catch {
     // never throws into the capture path.

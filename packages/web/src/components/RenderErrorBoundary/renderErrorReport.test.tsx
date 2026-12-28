@@ -47,7 +47,6 @@ const ALLOWED_LABELS = new Set([
   'ReplayView',
   'ModelView',
   'SettingsView',
-  'DemoView',
   'Sidebar',
   'Blog',
   'Pricing gradient',

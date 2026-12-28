@@ -13,8 +13,8 @@ export const DIRECTORY_PRODUCT_NOTE_PATH = '/blog/private-record-public-identity
 export function isDirectoryExperiencePath(path: string): boolean {
   return (
     path === '/developers' ||
-    path === '/docs' ||
-    path.startsWith('/docs/') ||
+    path === '/docs/public' ||
+    path.startsWith('/docs/public/') ||
     path.startsWith('/@/') ||
     path === DIRECTORY_PRODUCT_NOTE_PATH
   );

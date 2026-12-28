@@ -41,7 +41,7 @@ function read(module: string): string | null {
 function localDeps(code: string): string[] {
   const out = new Set<string>();
   for (const m of code.matchAll(/(?:from|import)\s+"(\.\/[\w.-]+\.ts)"/g)) {
-    out.add(m[1].slice(2));
+    out.add(m[1]!.slice(2));
   }
   return [...out];
 }
@@ -87,11 +87,11 @@ function valueImportsOfZodBearing(code: string): string[] {
     // value import.
     const stmt = new RegExp(`(?:^|\\n)\\s*(import|export)\\s+([^;]*?)from\\s+"${escaped}"`, "g");
     for (const m of code.matchAll(stmt)) {
-      const clause = m[2];
+      const clause = m[2]!;
       if (/^\s*type\s/.test(clause)) continue;
       const named = clause.match(/\{([\s\S]*)\}/);
       if (named) {
-        const specs = named[1].split(",").map((s) => s.trim()).filter(Boolean);
+        const specs = named[1]!.split(",").map((s) => s.trim()).filter(Boolean);
         if (specs.length > 0 && specs.every((s) => /^type\s/.test(s))) continue;
       }
       hits.push(pkg);

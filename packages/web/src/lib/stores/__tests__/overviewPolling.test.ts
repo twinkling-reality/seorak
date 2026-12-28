@@ -11,9 +11,13 @@ vi.mock('../../demoMode.js', async (importActual) => {
 });
 
 import {
+  forceRefresh,
   pollOverviewOnce,
   pollingActions,
   resetPollingState,
+  setOverviewRange,
+  startPolling,
+  stopPolling,
 } from '../polling.js';
 import { fetchInterventions, fetchOverview } from '../../api.js';
 import { isDemoActive } from '../../demoMode.js';
@@ -259,5 +263,115 @@ describe('a plan gate is not an outage', () => {
     const state = pollingActions.getState();
     expect(state.hostedGate).toBeNull();
     expect(state.consecutiveFailures).toBe(2);
+  });
+});
+
+describe('range switching, forceRefresh, and polling lifecycle', () => {
+  it('setOverviewRange drops ETag, resets timer while polling, and fetches the new window', async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchOverview.mockResolvedValue({
+        notModified: false,
+        data: createEmptyOverview(7),
+        etag: 'etag-7',
+        cacheStatus: 'fresh',
+      });
+      startPolling();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockFetchOverview).toHaveBeenCalledWith(7, expect.objectContaining({ etag: null }));
+
+      mockFetchOverview.mockResolvedValueOnce({
+        notModified: false,
+        data: createEmptyOverview(30),
+        etag: 'etag-30',
+        cacheStatus: 'fresh',
+      });
+      setOverviewRange(30);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(mockFetchOverview).toHaveBeenLastCalledWith(
+        30,
+        expect.objectContaining({ etag: null }),
+      );
+      expect(pollingActions.getState().overviewData?.rangeDays).toBe(30);
+      stopPolling();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forceRefresh bypasses an in-flight poll instead of silently skipping', async () => {
+    let firstAborted = false;
+    mockFetchOverview
+      .mockImplementationOnce(
+        (_days, opts) =>
+          new Promise<never>((_resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              firstAborted = true;
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }) as ReturnType<typeof fetchOverview>,
+      )
+      .mockResolvedValueOnce({
+        notModified: false,
+        data: createEmptyOverview(7),
+        etag: 'etag-forced',
+        cacheStatus: 'fresh',
+      });
+
+    const first = pollOverviewOnce();
+    // Non-forced tick while first is in flight is skipped.
+    await pollOverviewOnce();
+    expect(mockFetchOverview).toHaveBeenCalledTimes(1);
+
+    // Explicit forceRefresh aborts the hung poll and lands the fresh snapshot.
+    forceRefresh();
+    await first;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(firstAborted).toBe(true);
+    expect(mockFetchOverview).toHaveBeenCalledTimes(2);
+    expect(pollingActions.getState().overviewStatus).toBe('ready');
+  });
+
+  it('visibility cooldown skips redundant immediate refetch when recently updated', async () => {
+    vi.useFakeTimers();
+    try {
+      mockFetchOverview.mockResolvedValue({
+        notModified: false,
+        data: createEmptyOverview(7),
+        etag: 'etag-7',
+        cacheStatus: 'fresh',
+      });
+      startPolling();
+      await vi.advanceTimersByTimeAsync(0);
+      const callsAfterBoot = mockFetchOverview.mock.calls.length;
+
+      // Immediate stop + restart within the 10s cooldown reuses the fresh snapshot.
+      stopPolling();
+      startPolling();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockFetchOverview.mock.calls.length).toBe(callsAfterBoot);
+
+      // Once past the 10s cooldown, resuming polls immediately again.
+      vi.advanceTimersByTime(11_000);
+      stopPolling();
+      startPolling();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockFetchOverview.mock.calls.length).toBeGreaterThan(callsAfterBoot);
+      stopPolling();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires the session on 401 without climbing the failure ladder', async () => {
+    const err = Object.assign(new Error('unauthorized'), { status: 401 });
+    mockFetchOverview.mockRejectedValueOnce(err);
+    await pollOverviewOnce();
+    expect(pollingActions.getState().consecutiveFailures).toBe(0);
   });
 });

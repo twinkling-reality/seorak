@@ -1,3 +1,4 @@
+import type { AccountRef } from "./accounts.ts";
 import type { AgentId, IsoTimestamp } from "./events.ts";
 
 /**
@@ -73,6 +74,8 @@ import type { AgentId, IsoTimestamp } from "./events.ts";
 export interface UsageAllowance {
   /** Which agent/tool this window belongs to. */
   tool: AgentId;
+  /** Optional opaque salted account reference when attributed to a specific profile. */
+  accountRef?: AccountRef;
   /** The window this reading covers. Both are FIXED windows, independent of the
    *  dashboard's rangeDays. Bucketed by the provider's own window length where the
    *  provider states one, never by its position in the payload. */

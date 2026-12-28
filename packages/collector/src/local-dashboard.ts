@@ -9,7 +9,17 @@
  */
 import { openSync, closeSync, fsyncSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import type { SessionEvent } from "@seorak/types";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  partialField,
+  partialOf,
+  type SessionEvent,
+  type UsagePartial,
+  type WithUsageCounting,
+} from "@seorak/types";
+import { readMachineHourEventsIn } from "./local-machine-store.ts";
+import { withReadSnapshot } from "./local-readings/history.ts";
+import { sessionUsageReader, sumOfSteps } from "./local-readings/session-usage.ts";
 import {
   listLocalSessions,
   localHistoryCounts,
@@ -17,23 +27,78 @@ import {
   type LocalHistoryCounts,
   type LocalSessionRow,
 } from "./local-store.ts";
+import { mapLocalSessionRow } from "./local-store/types.ts";
+import { LeftOutUsage, countedSum, usageReading } from "./usage-counting.ts";
+import { addPartial } from "./usage-partial.ts";
 
 export interface LocalReport {
   generatedAt: string;
   completeness: "complete-local-history";
   counts: LocalHistoryCounts;
-  totals: {
+  totals: WithUsageCounting<{
     sessions: number;
     completedSessions: number;
     events: number;
     toolCalls: number;
     erroredToolCalls: number;
     prompts: number;
-    tokens: number;
+    /** Null when all the usage there is was left out. */
+    tokens: number | null;
+    /** The part that is known, when `partial` is set. */
     costUsd: number | null;
-  };
+    partial?: UsagePartial;
+  }>;
   recentSessions: LocalSessionRow[];
 }
+
+type UsedInHistory = Omit<LocalReport["totals"], "sessions" | "completedSessions" | "events">;
+
+function usedInHistory(database: DatabaseSync): UsedInHistory {
+  const usage = usageReading(database);
+  const stepsOf = sessionUsageReader(database, usage);
+  const leftOut = new LeftOutUsage();
+  const work = { toolCalls: 0, erroredToolCalls: 0, prompts: 0 };
+  let tokens = 0;
+  let costUsd = 0;
+  let partial: UsagePartial | undefined;
+  const sessions = database.prepare("SELECT * FROM local_session").all() as Array<
+    Record<string, unknown>
+  >;
+  for (const raw of sessions) {
+    const row = mapLocalSessionRow(raw, usage);
+    work.toolCalls += row.toolCallCount;
+    work.erroredToolCalls += row.erroredToolCallCount;
+    work.prompts += row.promptCount;
+    if (row.usageCountedSince === undefined) {
+      const used =
+        row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+      tokens += used;
+      costUsd += row.costUsd ?? 0;
+      partial = addPartial(partial, row.partial);
+      continue;
+    }
+    leftOut.noteSession(row);
+    // A session can go on after its last miscounted usage. From there on it counts.
+    const { since } = row.usageCountedSince[0]!;
+    const steps = stepsOf(row.sessionId, since, END_OF_TIME);
+    const counted = sumOfSteps(steps);
+    tokens += counted.tokens;
+    costUsd += counted.costUsd;
+    partial = addPartial(addPartial(partial, row.partial), { unpricedTokens: counted.unpricedTokens });
+  }
+  // Sessions without a token or a price (Cursor's hooks report neither) measured no cost.
+  const costMeasured = sessions.length === 0 || tokens > 0 || costUsd > 0;
+  return {
+    ...work,
+    tokens: countedSum(tokens, leftOut.any),
+    costUsd: costUsd > 0 || (costMeasured && !partialOf(partial).cost) ? countedSum(costUsd, leftOut.any) : null,
+    ...partialField(partial),
+    ...leftOut.field(),
+  };
+}
+
+/** Every stored time sorts before it. */
+const END_OF_TIME = "~";
 
 export function buildLocalReport(directory?: string): LocalReport {
   const counts = localHistoryCounts(directory);
@@ -42,20 +107,9 @@ export function buildLocalReport(directory?: string): LocalReport {
     ...(directory === undefined ? {} : { directory }),
   });
   const database = openLocalHistory(directory);
-  let aggregate: Record<string, unknown>;
+  let used: UsedInHistory;
   try {
-    aggregate = database
-      .prepare(`
-        SELECT COALESCE(SUM(tool_call_count), 0) AS tool_calls,
-               COALESCE(SUM(errored_tool_call_count), 0) AS errored_tool_calls,
-               COALESCE(SUM(prompt_count), 0) AS prompts,
-               COALESCE(SUM(input_tokens + output_tokens +
-                            cache_read_tokens + cache_write_tokens), 0) AS tokens,
-               COALESCE(SUM(cost_usd), 0) AS cost_usd,
-               COALESCE(MIN(cost_known), 1) AS all_cost_known
-          FROM local_session
-      `)
-      .get() as Record<string, unknown>;
+    used = withReadSnapshot(database, usedInHistory);
   } finally {
     database.close();
   }
@@ -67,14 +121,7 @@ export function buildLocalReport(directory?: string): LocalReport {
       sessions: counts.sessions,
       completedSessions: counts.completedSessions,
       events: counts.events,
-      toolCalls: Number(aggregate.tool_calls),
-      erroredToolCalls: Number(aggregate.errored_tool_calls),
-      prompts: Number(aggregate.prompts),
-      tokens: Number(aggregate.tokens),
-      costUsd:
-        Number(aggregate.all_cost_known) === 1
-          ? Number(aggregate.cost_usd)
-          : null,
+      ...used,
     },
     recentSessions: sessions,
   };
@@ -88,6 +135,14 @@ interface LocalExport {
   events: SessionEvent[];
 }
 
+/** The machine hours that have no stored row: the running one, and any a stopped daemon left. */
+function unstoredMachineHoursIn(database: DatabaseSync): SessionEvent[] {
+  const isStored = database.prepare("SELECT 1 FROM local_event WHERE event_id = ?");
+  return readMachineHourEventsIn(database, { untilIso: "9999-12-31T23:59:59.999Z" }).filter(
+    (event) => isStored.get(event.eventId) === undefined,
+  );
+}
+
 export function exportLocalHistory(
   outputPath: string,
   directory?: string,
@@ -95,31 +150,56 @@ export function exportLocalHistory(
   if (!isAbsolute(outputPath)) {
     throw new Error("local export path must be absolute");
   }
+  const report = buildLocalReport(directory);
+  const exportedAt = new Date().toISOString();
   const database = openLocalHistory(directory);
-  let events: SessionEvent[];
+  let count = 0;
   try {
-    events = database
-      .prepare("SELECT payload_json FROM local_event ORDER BY local_seq")
-      .all()
-      .map((row) =>
-        JSON.parse(String((row as { payload_json?: unknown }).payload_json)) as SessionEvent,
-      );
+    // One snapshot, so an hour that ends meanwhile is in the file once and the counts agree with it.
+    withReadSnapshot(database, () => {
+      const unstored = unstoredMachineHoursIn(database);
+      const stored = database.prepare("SELECT COUNT(*) AS events FROM local_event").get() as {
+        events: number;
+      };
+      report.counts.events = stored.events + unstored.length;
+      report.totals.events = report.counts.events;
+      const header = [
+        "{",
+        `  "schemaVersion": 1,`,
+        `  "exportedAt": ${JSON.stringify(exportedAt)},`,
+        `  "completeness": "complete-local-history",`,
+        `  "report": ${JSON.stringify(report, null, 2).replace(/\n/g, "\n  ")},`,
+        `  "events": [`,
+      ].join("\n");
+      const fd = openSync(outputPath, "wx", 0o600);
+      try {
+        const statement = database.prepare(
+          "SELECT payload_json FROM local_event ORDER BY local_seq",
+        ) as unknown as {
+          iterate(): Iterable<{ payload_json?: unknown }>;
+        };
+        let buffer = header;
+        const FLUSH_BYTES = 256 * 1024;
+        const write = (raw: string): void => {
+          if (raw.length === 0) return;
+          buffer += count === 0 ? `\n    ${raw}` : `,\n    ${raw}`;
+          count += 1;
+          if (buffer.length >= FLUSH_BYTES) {
+            writeFileSync(fd, buffer, "utf8");
+            buffer = "";
+          }
+        };
+        for (const row of statement.iterate()) write(String(row.payload_json ?? ""));
+        for (const event of unstored) write(JSON.stringify(event));
+        buffer += count === 0 ? "]\n}\n" : "\n  ]\n}\n";
+        writeFileSync(fd, buffer, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    });
   } finally {
     database.close();
   }
-  const value: LocalExport = {
-    schemaVersion: 1,
-    exportedAt: new Date().toISOString(),
-    completeness: "complete-local-history",
-    report: buildLocalReport(directory),
-    events,
-  };
-  const fd = openSync(outputPath, "wx", 0o600);
-  try {
-    writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  return { path: outputPath, events: events.length };
+  return { path: outputPath, events: count };
 }

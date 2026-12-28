@@ -68,6 +68,11 @@ export type DataPlaneOperator = (typeof DATA_PLANE_OPERATORS)[number];
  * bindings serve the complete surface with scoped `srkx_` grants, while a
  * managed owner cell keeps hosted MCP OAuth separate from collector
  * static-bearer access.
+ *
+ * `footprint` names the machine footprint (ADR 011 decision 9): what agent work
+ * left on the machine, the resource list, and leak findings. It describes the
+ * machine the collector runs on, so only the collector's loopback plane lists
+ * it; the self-hosted binding and every hosted plane leave it out.
  */
 export const DATA_PLANE_SURFACES = [
   "live",
@@ -82,6 +87,11 @@ export const DATA_PLANE_SURFACES = [
   "deliveryHealth",
   "publication",
   "integrations",
+  "footprint",
+  "capacity",
+  "preflight",
+  "sessionVerify",
+  "accounts",
 ] as const;
 export type DataPlaneSurface = (typeof DATA_PLANE_SURFACES)[number];
 

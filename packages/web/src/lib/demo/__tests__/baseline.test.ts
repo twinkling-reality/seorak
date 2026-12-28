@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_SURVIVAL_FLOOR } from '@seorak/types';
+import { AGENT_SURVIVAL_FLOOR, CAPABILITY_REGISTRY } from '@seorak/types';
 import { createBaselineOverview } from '../baseline.js';
 import { overviewSnapshotSchema } from '../../schemas/common.js';
 
@@ -71,52 +71,52 @@ describe('createBaselineOverview — publish-safe repo identity', () => {
     expect(json).not.toContain('/Users/');
   });
 
-  it('ships dual-agent byAgent with Codex priced honesty', () => {
+  it('ships multi-model byAgent across every registered adapter with Cursor cost-none honesty', () => {
     const agents = base.tools.byAgent;
-    expect(agents.map((a) => a.agent).sort()).toEqual(['claude-code', 'codex']);
+    expect(agents.map((a) => a.agent).sort()).toEqual(Object.keys(CAPABILITY_REGISTRY).sort());
     const claude = agents.find((a) => a.agent === 'claude-code')!;
     const codex = agents.find((a) => a.agent === 'codex')!;
-    expect(claude.costUsd).not.toBeNull();
-    expect(claude.tokensTotal).toBeGreaterThan(0);
-    expect(claude.lines).not.toBeNull();
-    expect(claude.lines!.added).toBeGreaterThan(0);
-    // Codex prices its work now: its money rides the session.tokens carrier, and both of
-    // its demo models are real ids with real price rows. This used to assert a null cost,
-    // which was correct while Codex was `cost: 'none'` and became a lie the moment the
-    // carrier landed. The demo and this test were pinning each other to a contract the
-    // product had already left behind.
-    expect(codex.costUsd).not.toBeNull();
-    expect(codex.costUsd).toBeGreaterThan(0);
-    expect(codex.tokensTotal).toBeGreaterThan(0);
-    expect(codex.toolCalls).toBeGreaterThan(0);
-    expect(codex.lines).not.toBeNull();
-    expect(codex.lines!.added).toBeGreaterThan(0);
+    const antigravity = agents.find((a) => a.agent === 'antigravity')!;
+    const gemini = agents.find((a) => a.agent === 'gemini-cli')!;
+    const cursor = agents.find((a) => a.agent === 'cursor')!;
+    const opencode = agents.find((a) => a.agent === 'opencode')!;
+
+    for (const priced of [claude, codex, antigravity, gemini, opencode]) {
+      expect(priced.costUsd).not.toBeNull();
+      expect(priced.costUsd).toBeGreaterThan(0);
+      expect(priced.tokensTotal).toBeGreaterThan(0);
+      expect(priced.toolCalls).toBeGreaterThan(0);
+      expect(priced.lines).not.toBeNull();
+      expect(priced.lines!.added).toBeGreaterThan(0);
+    }
+
+    // Cursor exposes zero local token or dollar figures: never a fabricated $0.00.
+    expect(cursor.costUsd).toBeNull();
+    expect(cursor.tokensTotal).toBe(0);
+    expect(cursor.toolCalls).toBeGreaterThan(0);
+    expect(cursor.lines).not.toBeNull();
+    expect(cursor.lines!.added).toBeGreaterThan(0);
   });
 
-  it('the two agent cost rows sum to EXACTLY the cost headline above them', () => {
-    // A demo whose numbers do not add up teaches the reader to distrust the real one. Codex
-    // used to contribute nothing here, so Claude carried the whole headline; now that Codex
-    // prices, its share comes OUT of Claude's rather than being added on top.
+  it('the priced agent cost rows sum to EXACTLY the cost headline above them', () => {
     const summed = base.tools.byAgent.reduce((s, a) => s + (a.costUsd ?? 0), 0);
     expect(summed).toBeCloseTo(base.usage.cost.totalUsd ?? 0, 6);
   });
 
   it('byAgent tokens agree with agentModels, and the ledger states the SHIPPED contract', () => {
+    for (const agentId of ['claude-code', 'codex', 'antigravity', 'gemini-cli', 'opencode']) {
+      const row = base.tools.byAgent.find((a) => a.agent === agentId)!;
+      const modelTokens = base.tools.agentModels
+        .filter((m) => m.agent === agentId)
+        .reduce((s, m) => s + m.tokensTotal, 0);
+      const modelCost = base.tools.agentModels
+        .filter((m) => m.agent === agentId)
+        .reduce((s, m) => s + (m.costUsd ?? 0), 0);
+      expect(row.tokensTotal).toBe(modelTokens);
+      expect(row.costUsd ?? 0).toBeCloseTo(modelCost, 6);
+    }
+    expect(base.tools.agentModels.filter((m) => m.agent === 'cursor')).toEqual([]);
     const codex = base.tools.byAgent.find((a) => a.agent === 'codex')!;
-    const codexModelTokens = base.tools.agentModels
-      .filter((m) => m.agent === 'codex')
-      .reduce((s, m) => s + m.tokensTotal, 0);
-    expect(codex.tokensTotal).toBe(codexModelTokens);
-    // The agent's dollar figure is exactly the sum of its model rows, so the Models panel
-    // and the Why matrix can be read side by side without contradicting each other.
-    const codexModelCost = base.tools.agentModels
-      .filter((m) => m.agent === 'codex')
-      .reduce((s, m) => s + (m.costUsd ?? 0), 0);
-    expect(codex.costUsd ?? 0).toBeCloseTo(codexModelCost, 6);
-    // The contract the worker ACTUALLY ships (types/capabilities.ts). This used to assert
-    // `cost: 'none'`, which stopped being true when the session.tokens carrier landed: the
-    // demo and this test were pinning each other to a contract the product had left behind.
-    // A fixture consumes the contract; it never authors it, and neither does its test.
     expect(codex.capabilities).toMatchObject({
       hasTokens: true,
       hasCacheTokens: true,
@@ -132,6 +132,29 @@ describe('createBaselineOverview — publish-safe repo identity', () => {
       costScope: 'call',
       duration: 'measured',
     });
+  });
+
+  it('populates v2 verification receipts, diff hygiene, cross-model rescues, collisions, and subagent DAGs', () => {
+    const integrity = base.integrity;
+    expect(integrity.sessionsEvaluated).toBe(
+      integrity.cleanCount +
+        integrity.staleVerificationCount +
+        integrity.hygieneWarningCount +
+        integrity.unverifiedCount,
+    );
+    expect(integrity.recentReceipts.length).toBeGreaterThanOrEqual(6);
+    expect(integrity.rescues.totalCount).toBeGreaterThan(0);
+    expect(
+      integrity.rescues.byAgent.reduce((s, r) => s + r.rescuesPerformed, 0),
+    ).toBe(integrity.rescues.totalCount);
+    expect(
+      integrity.contention.activeFileCollisions.some((c) => !c.sameRootTree),
+    ).toBe(true);
+    expect(
+      integrity.contention.activeFileCollisions.some((c) => c.sameRootTree),
+    ).toBe(true);
+    expect(integrity.contention.subagentTrees.length).toBeGreaterThan(0);
+    expect(base.live.some((s) => s.parentSessionId !== undefined && (s.depth ?? 0) > 0)).toBe(true);
   });
 
   it('the demo carries a PARTIAL error leg, because that is the state Codex is really in', () => {

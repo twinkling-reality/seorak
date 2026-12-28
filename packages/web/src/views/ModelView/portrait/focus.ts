@@ -36,9 +36,9 @@ export const focusProducer: PortraitProducer = {
     // portrait already refuses to let payload order decide a claim anywhere else
     // (the daypart tie, the steadiest-weekday pair); this was the one place it
     // still did. Ties break by repoId so the same window always reads the same.
-    const ranked = [...snapshot.focus.projectFocus].sort(
-      (a, b) => b.sessions - a.sessions || a.repoId.localeCompare(b.repoId),
-    );
+    const ranked = [...snapshot.focus.projectFocus]
+      .filter((p) => p.project.trim().length > 0)
+      .sort((a, b) => b.sessions - a.sessions || a.repoId.localeCompare(b.repoId));
     const top = ranked[0];
     if (!top || top.sessions < 1) return null;
     const second = ranked[1];

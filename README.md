@@ -1,11 +1,15 @@
 # Seorak
 
-Performance tracking for agentic development.
+The performance layer for agentic development.
 
-Seorak watches Claude Code and Codex on your machine, commits every event to
-SQLite in your home directory, and answers questions about it: what a session
-cost, what it produced, and what your own record says about how you work. No
-account, no key, no Seorak service connection, and no product-data upload.
+Seorak watches Claude Code, Google Gemini (Gemini CLI and Antigravity), OpenAI
+Codex, Cursor, and OpenCode on your machine, accepts open local ingest
+(`POST /v1/ingest` and `seorak emit`) for custom multi-agent orchestrators,
+commits every event to SQLite in your home directory, and answers deterministic
+questions for both humans and agents: run verification receipts, diff hygiene,
+live file collisions, subagent lineage, 7d/30d git line survival, cross-model
+rescues, and spend. No account, no key, no Seorak service connection, and no
+product-data upload.
 
 This repository is the **public core**, Apache-2.0. It is the whole local
 product: capture, the permanent local history, the primary dashboard, the
@@ -60,17 +64,25 @@ npm run link:cli
 seorak setup
 ```
 
-`seorak setup` installs the Claude Code hooks, registers the background
-collector, and starts recording. `seorak init` remains a supported compatibility
-alias. Codex capture needs no extra step: the daemon tails `~/.codex/sessions`
-if that directory exists. It asks for no account, connects to no Seorak service,
-and a local-only install is a healthy install. Restart Claude Code so the hooks
-load.
+`seorak setup` installs the eight Claude Code hooks (plus Gemini CLI and Cursor hooks when detected), registers the background collector and setup-only on-demand action runner (`app.seorak.actions` on macOS), and starts recording. `seorak init` remains a supported compatibility alias. Codex, Antigravity, and OpenCode capture need no extra step: the daemon tails their local session logs when present. It asks for no account, connects to no Seorak service, and a local-only install is a healthy install. Restart Claude Code so the hooks load.
+
+Connect your coding agents to Seorak's loopback MCP server (`POST http://127.0.0.1:4317/mcp/private`, 13 read-only tools):
+
+```bash
+seorak mcp setup                    # configures Claude Code, Codex, Cursor, Gemini CLI, and Antigravity
+seorak mcp status                   # verifies installed MCP configs and credential state
+```
 
 Then do some work, and read it:
 
 ```bash
 seorak                              # the live board in your terminal
+seorak preflight                    # machine load, sibling sessions, and file collisions
+seorak capacity                     # memory, swap, CPU, and disk headroom before fan-out
+seorak verify                       # deterministic run verification receipt (Integrity v2)
+seorak scoreboard                   # multi-model yield and survival on this repo
+seorak fleet                        # active multi-agent trees and collisions
+seorak reclaim plan                 # read-only machine footprint reclaim plan (with SEORAK_RESOURCES=1)
 seorak local dashboard              # opens http://127.0.0.1:4317/dashboard
 seorak local report                 # the period read, in prose
 seorak local sessions               # every session, as JSON for a script to read

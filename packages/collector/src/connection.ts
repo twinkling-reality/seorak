@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { connectionPath } from "./paths.ts";
+import { withSettingsLock } from "./settings-lock.ts";
 
 export interface SavedConnection {
   schemaVersion: 1;
@@ -162,6 +163,27 @@ function readConnectionValue(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+/** What a save begins from: null for a damaged file, which the validated connection may
+ *  replace. One that cannot be read, or that a newer version wrote, may hold other homes,
+ *  so it stays as it is. */
+function readReplaceableValue(path: string): unknown {
+  let value: unknown;
+  try {
+    value = readConnectionValue(path);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw new Error(
+      `connection.json cannot be read right now, so nothing was saved (${(error as Error).message})`,
+      { cause: error },
+    );
+  }
+  const version = (value as { schemaVersion?: unknown } | null)?.schemaVersion;
+  if (typeof version === "number" && version > 2) {
+    throw new Error("connection.json is from a newer version of Seorak, so nothing was saved");
+  }
+  return value;
+}
+
 export function loadSavedConnection(
   path: string = connectionPath(),
 ): SavedConnection | null {
@@ -219,61 +241,58 @@ function writeConnectionValue(value: SavedConnection | ConnectionStore, path: st
   }
 }
 
-export function saveConnection(
+export async function saveConnection(
   connection: SavedConnection,
   path: string = connectionPath(),
-): void {
+): Promise<void> {
   const parsed = parseSavedConnection(connection);
   if (!parsed || (connection.home !== undefined && parsed.home === undefined)) {
     throw new Error("hosted connection invalid");
   }
+  await withSettingsLock(() => storeConnection(parsed, path), dirname(path));
+}
+
+/** Runs under the settings lock: it writes back every home that it read. */
+function storeConnection(parsed: SavedConnection, path: string): void {
   if (!parsed.home) {
-    try {
-      const currentStore = parseStore(readConnectionValue(path));
-      if (currentStore) {
-        const homes = currentStore.homes.map((home) =>
-          home.id === currentStore.activeHomeId
-            ? {
-                ...home,
-                workerUrl: parsed.workerUrl,
-                ingestToken: parsed.ingestToken,
-                readToken: parsed.readToken,
-              }
-            : home,
-        );
-        writeConnectionValue({ ...currentStore, homes }, path);
-        return;
-      }
-    } catch {
-      // A malformed prior value is replaced only by the validated connection.
+    const currentStore = parseStore(readReplaceableValue(path));
+    if (currentStore) {
+      const homes = currentStore.homes.map((home) =>
+        home.id === currentStore.activeHomeId
+          ? {
+              ...home,
+              workerUrl: parsed.workerUrl,
+              ingestToken: parsed.ingestToken,
+              readToken: parsed.readToken,
+            }
+          : home,
+      );
+      writeConnectionValue({ ...currentStore, homes }, path);
+      return;
     }
     writeConnectionValue(parsed, path);
     return;
   }
 
   let homes: StoredHome[] = [];
-  try {
-    const current = readConnectionValue(path);
-    const store = parseStore(current);
-    if (store) {
-      homes = store.homes;
-    } else {
-      const legacy = parseSavedConnection(current);
-      if (legacy) {
-        homes = [
-          {
-            id: "personal",
-            kind: "personal",
-            name: "Personal",
-            workerUrl: legacy.workerUrl,
-            ingestToken: legacy.ingestToken,
-            readToken: legacy.readToken,
-          },
-        ];
-      }
+  const current = readReplaceableValue(path);
+  const store = parseStore(current);
+  if (store) {
+    homes = store.homes;
+  } else {
+    const legacy = parseSavedConnection(current);
+    if (legacy) {
+      homes = [
+        {
+          id: "personal",
+          kind: "personal",
+          name: "Personal",
+          workerUrl: legacy.workerUrl,
+          ingestToken: legacy.ingestToken,
+          readToken: legacy.readToken,
+        },
+      ];
     }
-  } catch {
-    // The validated login is allowed to replace a malformed prior value.
   }
   const stored: StoredHome = {
     ...parsed.home,
@@ -294,16 +313,18 @@ export function saveConnection(
   );
 }
 
-export function selectSavedConnection(
+export async function selectSavedConnection(
   selector: string,
   path: string = connectionPath(),
-): SavedConnection | null {
-  let store: ConnectionStore | null = null;
-  try {
-    store = parseStore(readConnectionValue(path));
-  } catch {
-    return null;
-  }
+): Promise<SavedConnection | null> {
+  // The lock would make the state folder.
+  if (!existsSync(path)) return null;
+  return withSettingsLock(() => activateHome(selector, path), dirname(path));
+}
+
+/** Runs under the settings lock, as `storeConnection` does. */
+function activateHome(selector: string, path: string): SavedConnection | null {
+  const store = parseStore(readReplaceableValue(path));
   if (!store) return null;
   const normalized = selector.trim().toLocaleLowerCase();
   const matches = store.homes.filter(

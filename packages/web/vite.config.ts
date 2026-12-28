@@ -6,6 +6,7 @@ import {
   chunkBudget,
   cspHeaders,
   dataPlaneProtocol,
+  devApiProxy,
   publicAssets,
 } from "./scripts/buildPlugins.js";
 
@@ -29,7 +30,8 @@ import {
  * `host: true` binds all interfaces (incl. IPv6 on macOS). Safari resolves
  * `localhost` to ::1 first; without this, dynamic/static module fetches to
  * localhost:5173 can fail with "Importing a module script failed" while Chrome
- * falls back to 127.0.0.1.
+ * falls back to 127.0.0.1. Other devices on the network can load the page because
+ * of it, so `devApiProxy` answers `/api` for this computer only.
  */
 
 const WEB_ROOT = import.meta.dirname;
@@ -87,7 +89,31 @@ const WEB_ROOT = import.meta.dirname;
  * The new ceiling keeps roughly the previous headroom (8,075 bytes) rather than
  * tracking the measurement exactly, so ordinary drift does not trip the guard.
  */
-const DASHBOARD_ENTRY_CEILING = 706_000;
+/*
+ * Raised 2026-11-24/25, 706,000 to 782,000, combining the machine reading
+ * (ADR 009) and `zod@4.6.7` replacing `zod@3.25.76` across `src/lib/schemas/*`
+ * (retiring GHSA-mrhx-c7xc-m3w5).
+ *
+ * Measured at the merge: entry:index 763,967 raw on the private lockfile and
+ * 774,144 raw on the standalone open-core lockfile, against 700,250 at 8c6ec0dc
+ * (+28,179 for the machine card, formatters, wire schema, and demo fixtures;
+ * +35,538 for `zod/v4/classic` in place of `zod/v3`, still one Zod runtime in
+ * the bundle; the Activity Machine panel, timeline, and span picker stay in a
+ * lazy chunk). Ceiling is the standalone open-core measurement + 1%, rounded up
+ * to the next 1,000 bytes.
+ */
+/*
+ * Lowered 2026-12-17, 782,000 to 655,000, ratcheting the ceiling after the
+ * dashboard entry dropped ~132 KB from the 2026-11-25 baseline (`763,967` raw)
+ * once heavier panels and loaders left the eager entry path, while keeping
+ * room for Overview's 2D ContextMapGrid, animated KPI counters, and Aurora
+ * chart sweeps.
+ *
+ * Measured 2026-12-17 on the private lockfile: entry:index 632,104 raw.
+ * Ceiling keeps the ~10.2 KB standalone open-core lockfile delta observed
+ * above plus the 1% allowance, rounded up to the next 1,000 bytes (`655,000`).
+ */
+const DASHBOARD_ENTRY_CEILING = 655_000;
 
 /**
  * What the dashboard artifact carries out of `public/`, named explicitly rather
@@ -157,12 +183,6 @@ export default defineConfig(({ command }) => ({
   server: {
     host: true,
     port: 5173,
-    proxy: {
-      "/api": {
-        target: DEV_API_TARGET,
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ""),
-      },
-    },
+    proxy: devApiProxy(DEV_API_TARGET),
   },
 }));

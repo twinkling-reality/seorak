@@ -49,8 +49,11 @@ import { fileURLToPath } from "node:url";
 /** `packages/types`, when nobody names another root (the tests do). */
 export const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
+/** The stamp filename inside the output directory. */
+export const STAMP_FILE = ".build-stamp.json";
+
 /** Where the stamp lives, relative to the package root. */
-export const STAMP_PATH = "dist/.build-stamp.json";
+export const STAMP_PATH = `dist/${STAMP_FILE}`;
 
 /** Everything compiled, relative to the package root. */
 export const SOURCE_ROOT = "src";
@@ -144,11 +147,14 @@ export function readBuildStamp(packageRoot = PACKAGE_ROOT) {
   }
 }
 
-/** Record what this build compiled. Called by `build-package.mjs`, last. */
-export function writeBuildStamp(packageRoot = PACKAGE_ROOT) {
+/** Record what this build compiled. Called by `build-package.mjs` into its staging folder before swap. */
+export function writeBuildStamp(
+  packageRoot = PACKAGE_ROOT,
+  outdir = join(packageRoot, "dist"),
+) {
   const stamp = computeBuildStamp(packageRoot);
-  const path = join(packageRoot, STAMP_PATH);
-  mkdirSync(dirname(path), { recursive: true });
+  const path = join(outdir, STAMP_FILE);
+  mkdirSync(outdir, { recursive: true });
   writeFileSync(path, `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
   return stamp;
 }

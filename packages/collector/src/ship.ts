@@ -23,6 +23,7 @@ import {
   type EventIngestErrorCode,
 } from "@seorak/types";
 import { setTimeout as delay } from "node:timers/promises";
+import { signalWithTimeout } from "./abort.ts";
 import { readBoundedJsonResponse } from "./bounded-json-response.ts";
 
 export interface EventIngestRejection {
@@ -140,10 +141,7 @@ export async function shipBatch(opts: ShipOptions): Promise<ShipResult> {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     attempts = attempt;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = opts.signal
-      ? AbortSignal.any([opts.signal, timeout])
-      : timeout;
+    const signal = signalWithTimeout(opts.signal, timeoutMs);
     try {
       const res = await fetchImpl(opts.url, {
         method: "POST",

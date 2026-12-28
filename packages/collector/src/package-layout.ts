@@ -43,3 +43,19 @@ export function collectorExecutableDirectory(
     modulePath === "dist" || modulePath.startsWith(`dist${sep}`);
   return join(packageRoot, bundled ? "dist" : "bin");
 }
+
+/**
+ * The running collector version from either source or bundled package layout.
+ * Returns "0.0.0" when package.json cannot be read.
+ */
+export function collectorVersion(moduleUrl: string = import.meta.url): string {
+  try {
+    const root = collectorPackageRoot(moduleUrl);
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}

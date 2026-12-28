@@ -18,10 +18,11 @@ export interface EditLineCounts {
 }
 
 /** Line count of a text blob. Empty string is 0 lines (an empty old_string is
- *  "nothing was replaced", not a 1-line removal). */
+ *  "nothing was replaced", not a 1-line removal). The newline that ends the last line
+ *  begins no other one, so a written file has as many lines as git counts. */
 export function lineCount(text: string): number {
   if (text.length === 0) return 0;
-  return text.split("\n").length;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
 /** Guard for the O(n·m) LCS table: beyond ~2000×2000 lines fall back to the
@@ -56,7 +57,7 @@ export function diffLineCounts(oldText: string, newText: string): EditLineCounts
     [prev, curr] = [curr, prev];
   }
   const common = prev[b.length] ?? 0;
-  return { added: newCount - common, removed: oldCount - common };
+  return { added: b.length - common, removed: a.length - common };
 }
 
 /**

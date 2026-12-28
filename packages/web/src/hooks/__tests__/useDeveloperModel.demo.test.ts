@@ -15,14 +15,14 @@ function demoDeveloperModelSnapshot(
 describe('useDeveloperModel demo snapshot resolution', () => {
   it('healthy demo path validates and compiles to populated presentation', () => {
     const snapshot = demoDeveloperModelSnapshot('healthy', 30);
-    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Glendon' });
+    const presentation = compileSnapshotToPresentation(snapshot, { displayName: 'Alex' });
 
     expect(presentation.forming).toBeNull();
     expect(presentation.insights.length).toBeGreaterThan(0);
     expect(presentation.prose[0]).toEqual({
       type: 'identityLead',
-      displayName: 'Glendon',
-      greeting: 'Glendon, ',
+      displayName: 'Alex',
+      greeting: 'Alex, ',
     });
   });
 

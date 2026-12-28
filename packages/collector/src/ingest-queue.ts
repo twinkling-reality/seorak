@@ -70,7 +70,7 @@ export interface DrainEventQueueDependencies {
     deviceId: string;
   }) => Promise<EventLogChunk>;
   ship: (options: ShipOptions) => Promise<ShipResult>;
-  persistOffset: (offset: number, generation: number) => Promise<void>;
+  persistOffset: (offset: number, generation: number, digestBefore?: string) => Promise<void>;
 }
 
 const productionDependencies: DrainEventQueueDependencies = {
@@ -103,7 +103,7 @@ export async function drainEventQueue(
     if (chunk.batch.events.length === 0) {
       if (chunk.nextOffset > chunk.startOffset) {
         // Every skipped record was fsynced to the rejection checkpoint first.
-        await dependencies.persistOffset(chunk.nextOffset, chunk.generation);
+        await dependencies.persistOffset(chunk.nextOffset, chunk.generation, chunk.digestBefore);
         continue;
       }
       return {
@@ -173,7 +173,7 @@ export async function drainEventQueue(
       };
     }
 
-    await dependencies.persistOffset(chunk.nextOffset, chunk.generation);
+    await dependencies.persistOffset(chunk.nextOffset, chunk.generation, chunk.digestBefore);
     acceptedEvents += chunk.batch.events.length;
     acceptedChunks += 1;
     await options.onAccepted?.();

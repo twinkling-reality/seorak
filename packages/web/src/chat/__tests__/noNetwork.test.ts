@@ -1,10 +1,10 @@
 /**
- * noNetwork.test.ts — chat costs nothing, and this is what holds that true.
+ * noNetwork.test.ts - chat costs nothing, and this is what holds that true.
  *
  * Chat is the only part of Seorak with variable cost-of-goods: an LLM call is
  * billed per token, so it is the one feature where a bug is an invoice rather than
- * a wrong number on screen. Today there is no model anywhere — the engine answers
- * from the snapshot already in the browser — and this file exists so that stays a
+ * a wrong number on screen. Today there is no model anywhere - the engine answers
+ * from the snapshot already in the browser - and this file exists so that stays a
  * FACT rather than an assumption someone re-reads the code to confirm.
  *
  * It is a guard against the specific way this breaks: the engine seam

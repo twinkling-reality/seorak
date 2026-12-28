@@ -44,8 +44,8 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
-  animation: fadeSlideIn 0.35s var(--motion) both;
-  animation-delay: calc(var(--idx, 0) * 60ms);
+  animation: fadeSlideIn 200ms var(--motion) both;
+  animation-delay: calc(var(--idx, 0) * 24ms);
   outline: none;
   min-width: 0;
 }
@@ -102,29 +102,14 @@
   color: var(--ink);
 }
 
-/* Configuration tabs: ViewHeader-style display title instead of a KPI. */
+/* Configuration tabs: subordinate to the page h1 so the view title still leads. */
 .valueSection {
   font-family: var(--display);
-  font-size: var(--display-page);
+  font-size: var(--display-section);
   font-weight: 300;
-  letter-spacing: var(--display-spacing);
-  line-height: var(--display-line);
+  letter-spacing: -0.045em;
+  line-height: 1.08;
   padding-block-end: 0;
-  /* `.value` clips horizontally to drive its ellipsis, and it pays for that with
-   * glyph-containing leading (1.2) plus a padding floor. This class overrides
-   * BOTH of those back down — `--display-line` is 0.96, deliberately, so that
-   * successive display baselines land in the same place — and the descender then
-   * falls outside a 43px line box at 44.8px type and gets cut. "Projects" lost
-   * the tail of its j.
-   *
-   * Unclipping is the fix that keeps the tuned baseline rhythm; adding leading or
-   * padding back would move the baseline, which is the one thing app.css says was
-   * measured rather than assumed. `--display-line-value` is NOT the answer here
-   * either: it was bisected against numeric strings, and digits have no
-   * descenders.
-   *
-   * Safe because these are section TITLES, a fixed short set (Profile, Capture,
-   * Alerts, Projects), so the ellipsis this gives up never had anything to do. */
   overflow: visible;
 }
 
@@ -135,10 +120,10 @@
   font-family: var(--mono);
   font-size: var(--text-2xs);
   letter-spacing: 0.01em;
-  color: var(--soft);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 /* Live-only accent: reserved for live data by the design language.
@@ -182,4 +167,109 @@
   .valueSection {
     font-size: 2rem;
   }
+}
+
+/* Borderless backlit luminous section tabs (zero underlined chrome per DESIGN_LANGUAGE.md). */
+.underlineRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.underlineRow::-webkit-scrollbar {
+  display: none;
+}
+
+.underlineButton {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--motion),
+    background var(--motion-fast) var(--motion),
+    border-color var(--motion-fast) var(--motion),
+    transform var(--motion-fast) var(--motion);
+}
+
+.underlineButton:hover {
+  color: var(--ink);
+  background: var(--hover-bg);
+}
+
+.underlineButton:active {
+  transform: scale(0.985);
+}
+
+.underlineButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.underlineActive {
+  color: var(--lum-sky-ink);
+  background: linear-gradient(180deg, #c2f1ff 0%, #86ddff 100%);
+  border-color: var(--lum-sky-stroke);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 1px 4px rgba(14, 148, 212, 0.16);
+}
+
+.underlineActive:hover {
+  color: var(--lum-sky-ink);
+  background: linear-gradient(180deg, #cef4ff 0%, #92e1ff 100%);
+}
+
+:global([data-theme='dark']) .underlineActive {
+  color: #f0fbff;
+  background: linear-gradient(
+    180deg,
+    rgba(126, 219, 255, 0.28) 0%,
+    rgba(126, 219, 255, 0.14) 100%
+  );
+  border-color: rgba(126, 219, 255, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(210, 245, 255, 0.24),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+:global([data-theme='dark']) .underlineActive:hover {
+  color: #f0fbff;
+  background: linear-gradient(
+    180deg,
+    rgba(126, 219, 255, 0.34) 0%,
+    rgba(126, 219, 255, 0.18) 100%
+  );
+}
+
+.underlineCount {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.underlineActive .underlineCount {
+  color: color-mix(in srgb, var(--lum-sky-ink) 74%, transparent);
+}
+
+:global([data-theme='dark']) .underlineActive .underlineCount {
+  color: rgba(238, 249, 255, 0.76);
 }

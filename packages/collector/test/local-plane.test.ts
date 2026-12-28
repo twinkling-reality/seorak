@@ -11,19 +11,22 @@
  *      loopback binding, exact Host/Origin admission, the closed route
  *      classifier, and static-asset containment ARE the owner boundary.
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { seorakRoutes } from "@seorak/types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { UNKNOWN_TIME_ZONE, seorakRoutes, type SettingsDocument } from "@seorak/types";
 import {
   DATA_PLANE_PROTOCOL_VERSION,
   parseDataPlaneStatus,
   planeReadsAreComplete,
+  type ManagedLifecycleWindow,
 } from "@seorak/types/data-plane";
+import { localManagedSyncCoverage } from "../src/compact-sync.ts";
+import { alertSettingsIn } from "../src/local-intervention/evaluators.ts";
 import { appendLocalEvent } from "../src/local-store.ts";
 import {
   createLocalPlaneServer,
@@ -36,6 +39,7 @@ import {
   startLocalPlane,
   writeLocalSettings,
 } from "../src/local-plane.ts";
+import { cacheLocalDataPlaneStatus } from "../src/local-sync-store.ts";
 import { admitRequestPosition, LOOPBACK_BINDING } from "../src/plane-binding.ts";
 import {
   FIXTURE_NOW,
@@ -114,7 +118,7 @@ describe("GET /data-plane", () => {
   });
 
   it("lists ONLY the surfaces it serves", async () => {
-    const status = localDataPlaneStatus();
+    const status = localDataPlaneStatus({ directory: directory() });
     expect([...status.descriptor.surfaces].sort()).toEqual(
       [...LOCAL_PLANE_SURFACES].sort(),
     );
@@ -131,6 +135,7 @@ describe("GET /data-plane", () => {
       "developerModel",
       "interventions",
       "integrations",
+      "footprint",
     ] as const) {
       expect(status.descriptor.surfaces).toContain(served);
     }
@@ -194,6 +199,25 @@ describe("the boot gate", () => {
 });
 
 describe("the managed relationship, seen from the local plane", () => {
+  /** A history whose managed plane last said that the paid period runs on. */
+  function managed(): string {
+    const dir = seeded();
+    const status = localDataPlaneStatus({ directory: dir });
+    const lifecycle: ManagedLifecycleWindow = {
+      schemaVersion: DATA_PLANE_PROTOCOL_VERSION,
+      phase: "active",
+      paidThroughAt: "2026-09-01T00:00:00.000Z",
+      remoteServiceEndsAt: null,
+      hostedDeletionAt: null,
+      recoveryExportAvailable: false,
+      resumesExistingCopy: true,
+      observedAt: "2026-08-01T12:00:00.000Z",
+    };
+    const coverage = localManagedSyncCoverage({ directory: dir });
+    cacheLocalDataPlaneStatus(JSON.stringify({ ...status, coverage, lifecycle }), "2026-08-01T12:00:00.000Z", dir);
+    return dir;
+  }
+
   it("reports no managed copy on an account-free install", async () => {
     // Not a fabricated `none` phase: this machine has never observed one.
     const base = await listen(seeded(), null);
@@ -206,25 +230,18 @@ describe("the managed relationship, seen from the local plane", () => {
     // Both helpers default to Date.now() independently, so an unpinned call
     // would compute the phase and the sync state microseconds apart — and those
     // two are exactly the pair the contract requires to agree.
-    const dir = seeded();
-    const observed: number[] = [];
-    const status = localDataPlaneStatus({
-      directory: dir,
-      nowMs: Date.parse("2026-08-02T12:00:00.000Z"),
-    });
-    if (status.coverage !== null) observed.push(Date.parse(status.coverage.observedAt));
-    if (status.lifecycle !== null) observed.push(Date.parse(status.lifecycle.observedAt));
-    expect(new Set(observed).size).toBeLessThanOrEqual(1);
+    const observedAt = "2026-08-02T12:00:00.000Z";
+    const status = localDataPlaneStatus({ directory: managed(), nowMs: Date.parse(observedAt) });
+    expect(status).toMatchObject({ coverage: { observedAt }, lifecycle: { observedAt } });
   });
 
   it("keeps lifecycle and coverage travelling together", () => {
     // The contract refuses a phase past `none` with no coverage beside it, so a
     // local plane that relays one must relay both or the parser rejects it.
-    const status = localDataPlaneStatus({ directory: seeded() });
+    const status = localDataPlaneStatus({ directory: managed() });
     expect(parseDataPlaneStatus(JSON.parse(JSON.stringify(status)))).not.toBeNull();
-    if (status.lifecycle !== null && status.lifecycle.phase !== "none") {
-      expect(status.coverage).not.toBeNull();
-    }
+    expect(status.lifecycle?.phase).toBe("active");
+    expect(status.coverage).not.toBeNull();
   });
 });
 
@@ -256,6 +273,12 @@ describe("route contract", () => {
     const encodedOne = await fetch(`${base}/sessions/claude%2Dsession`);
     expect(encodedOne.status).toBe(200);
     expect(await encodedOne.json()).toMatchObject({ sessionId: "claude-session" });
+
+    for (const path of ["sessions/%E0%A4", "sessions/%zz/verify", "sessions/%zz/outcome", "replay/%zz"]) {
+      const malformed = await fetch(`${base}/${path}`);
+      expect([path, malformed.status]).toEqual([path, 400]);
+      expect(await malformed.json()).toEqual({ error: "invalid session id encoding" });
+    }
 
     const replay = await fetch(`${base}/replay/claude-session`);
     expect(replay.status).toBe(200);
@@ -300,12 +323,16 @@ describe("route contract", () => {
     const base = await listen(seeded(), null);
     const res = await fetch(`${base}/developer-model?days=30`);
     expect(res.status).toBe(200);
-    const model = await res.json();
+    const model = (await res.json()) as {
+      scope: { rangeDays: number; repoId: string | null };
+      outcomes: { shipped: number };
+    };
     expect(model.scope).toMatchObject({ rangeDays: 30, repoId: null });
     expect(model.outcomes.shipped).toBeGreaterThan(0);
     // A repo scope narrows the same read rather than opening a second one.
     const scoped = await fetch(`${base}/developer-model?days=30&repoId=${"b".repeat(64)}`);
-    expect((await scoped.json()).scope.repoId).toBe("b".repeat(64));
+    const scopedBody = (await scoped.json()) as { scope: { repoId: string | null } };
+    expect(scopedBody.scope.repoId).toBe("b".repeat(64));
   }
 
   it("answers /sessions/:id/outcome from local rows", async () => {
@@ -318,7 +345,7 @@ describe("route contract", () => {
       // uncommitted churn, the survival sweep's counts, the two errored calls.
       commitsLanded: 2,
       uncommitted: { filesTouched: 3, linesAdded: 20, linesRemoved: 5 },
-      lineSurvival: { rung: "3d", fate: "retained", commitsChecked: 4 },
+      lineSurvival: { rung: "3d", fate: "retained", commitsChecked: 6 },
       errorCount: 2,
       endReason: "clear",
     });
@@ -366,6 +393,37 @@ describe("route contract", () => {
 });
 
 describe("settings", () => {
+  it("keeps the zone of the calendar, gives it up for null, and refuses what names no zone", async () => {
+    const base = await listen(directory(), null);
+    const put = (body: unknown) =>
+      fetch(`${base}/settings`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const stored = async () =>
+      ((await (await fetch(`${base}/settings`)).json()) as SettingsDocument).calendar;
+    expect(await stored()).toEqual({ timeZone: null });
+
+    await put({ calendar: { timeZone: "Asia/Kolkata" } });
+    await put({ projectThemes: { byRepo: {} } });
+    await put({ calendar: {} });
+    expect(await stored()).toEqual({ timeZone: "Asia/Kolkata" });
+
+    for (const timeZone of ["", "+05:30", "Mars/Olympus", 9, { name: "UTC" }]) {
+      const refused = await put({ calendar: { timeZone } });
+      expect(refused.status, String(timeZone)).toBe(400);
+      expect(await refused.json()).toEqual({ error: UNKNOWN_TIME_ZONE });
+    }
+    for (const calendar of ["Asia/Tokyo", null, [], 9]) {
+      expect((await put({ calendar })).status, JSON.stringify(calendar)).toBe(400);
+    }
+    expect(await stored()).toEqual({ timeZone: "Asia/Kolkata" });
+
+    await put({ calendar: { timeZone: null } });
+    expect(await stored()).toEqual({ timeZone: null });
+  });
+
   it("round-trips a sparse family patch without clobbering a sibling", async () => {
     const dir = directory();
     const base = await listen(dir, null);
@@ -373,6 +431,7 @@ describe("settings", () => {
     const initial = await (await fetch(`${base}/settings`)).json();
     expect(Object.keys(initial as object).sort()).toEqual(
       [
+        "calendar",
         "capture",
         "liveActivity",
         "notifications",
@@ -397,6 +456,176 @@ describe("settings", () => {
     expect(merged.capture).toMatchObject({ fileLabels: true });
     expect(merged.notifications).toMatchObject({
       quietHours: expect.objectContaining({ enabled: true }),
+    });
+  });
+
+  it.each([
+    ["notifications", {}],
+    // This family stores a bare unmute, so it is there afterwards.
+    ["liveActivity", { ["b".repeat(64)]: { muted: false } }],
+  ] as const)("shows the mute of %s that a merged project brings, and lifts it for the whole project", async (family, lifted) => {
+    const dir = directory();
+    const base = await listen(dir, null);
+    const [from, into] = ["a".repeat(64), "b".repeat(64)];
+    const shown = async (patch?: unknown) => {
+      const response = await fetch(`${base}/settings`, patch === undefined ? {} : {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      return (((await response.json()) as SettingsDocument)[family] as { perProject: unknown }).perProject;
+    };
+    await shown({ [family]: { perProject: { [from]: { muted: true } } } });
+    expect(await shown({ projectMerges: { byRepo: { [from]: into } } })).toEqual({ [into]: { muted: true } });
+    expect(await shown()).toEqual({ [into]: { muted: true } });
+    // The switch of the settings page sends just this.
+    expect(await shown({ [family]: { perProject: { [into]: { muted: false } } } })).toEqual(lifted);
+    expect(alertSettingsIn(readLocalSettings(dir)).perProject).toEqual({});
+  });
+
+  it("deletes nested per-project overrides when patched with null tombstones", async () => {
+    const dir = directory();
+    const base = await listen(dir, null);
+
+    const setOverride = await fetch(`${base}/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        notifications: {
+          perProject: {
+            r1: {
+              muted: false,
+              overrides: {
+                cost_spike: { enabled: false, thresholds: { costSpikeUsd: 9 } },
+              },
+            },
+          },
+        },
+      }),
+    });
+    expect(setOverride.status).toBe(200);
+    expect((readLocalSettings(dir).notifications as { perProject?: unknown }).perProject).toEqual({
+      r1: {
+        muted: false,
+        overrides: {
+          cost_spike: { enabled: false, thresholds: { costSpikeUsd: 9 } },
+        },
+      },
+    });
+
+    // Clear just the threshold via null tombstone while preserving enabled: false.
+    const clearThreshold = await fetch(`${base}/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        notifications: {
+          perProject: {
+            r1: {
+              muted: false,
+              overrides: {
+                cost_spike: { enabled: false, thresholds: { costSpikeUsd: null } },
+              },
+            },
+          },
+        },
+      }),
+    });
+    expect(clearThreshold.status).toBe(200);
+    expect((readLocalSettings(dir).notifications as { perProject?: unknown }).perProject).toEqual({
+      r1: {
+        muted: false,
+        overrides: {
+          cost_spike: { enabled: false },
+        },
+      },
+    });
+
+    // Return the whole watch override to Inherit via null tombstone.
+    const clearWatch = await fetch(`${base}/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        notifications: {
+          perProject: {
+            r1: {
+              muted: false,
+              overrides: { cost_spike: null },
+            },
+          },
+        },
+      }),
+    });
+    expect(clearWatch.status).toBe(200);
+    expect((readLocalSettings(dir).notifications as { perProject?: unknown }).perProject).toEqual({});
+  });
+
+  it.skipIf(process.getuid?.() === 0).each([
+    // The switch that is not in the request is the one that was lost.
+    { file: "settings.json", saved: { notifications: { quietHours: { enabled: true } } }, patch: { liveActivity: {} } },
+    { file: "capture.json", saved: { capture: { lineCounts: false } }, patch: { capture: { fileLabels: true } } },
+  ])("saves nothing over a $file that cannot be read, and says so", async ({ file, saved, patch }) => {
+    const dir = directory();
+    const base = await listen(dir, null);
+    writeLocalSettings(saved, dir);
+    const path = join(dir, file);
+    const before = readFileSync(path, "utf8");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    chmodSync(path, 0o000);
+    // The other file is readable: a request for both must not save half of itself.
+    const res = await fetch(`${base}/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectArchive: { byRepo: {} }, capture: { toolchain: false }, ...patch }),
+    });
+    chmodSync(path, 0o600);
+    const lines = logged.mock.calls.map(String);
+    logged.mockRestore();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: `${file} cannot be read right now, so nothing was saved` });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(path);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(readLocalSettings(dir)).toMatchObject({ capture: { toolchain: true } });
+    expect(readLocalSettings(dir)).toMatchObject(saved);
+  });
+
+  it.each([
+    { file: "settings.json", holds: '{"notifications":{"quiet', patch: { liveActivity: {} } },
+    { file: "settings.json", holds: "[]", patch: { liveActivity: {} } },
+    { file: "capture.json", holds: "", patch: { capture: { fileLabels: true } } },
+  ])("saves nothing over a $file that holds '$holds', and says what to do", async ({ file, holds, patch }) => {
+    const dir = directory();
+    const base = await listen(dir, null);
+    writeFileSync(join(dir, file), holds);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const put = () =>
+      fetch(`${base}/settings`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+    const res = await put();
+    const lines = logged.mock.calls.map(String).join("\n");
+    logged.mockRestore();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({
+      error: `${file} is damaged, so nothing was saved. Repair it, or delete it to start again with the defaults`,
+    });
+    expect(lines).toContain(join(dir, file));
+    expect(readFileSync(join(dir, file), "utf8")).toBe(holds);
+    rmSync(join(dir, file));
+    expect((await put()).status).toBe(200);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("still switches capture off when only settings.json cannot be read", () => {
+    const dir = directory();
+    writeLocalSettings({ notifications: { quietHours: { enabled: true } } }, dir);
+    chmodSync(join(dir, "settings.json"), 0o000);
+    writeLocalSettings({ capture: { lineCounts: false } }, dir);
+    chmodSync(join(dir, "settings.json"), 0o600);
+    expect(readLocalSettings(dir)).toMatchObject({
+      capture: { lineCounts: false },
+      notifications: { quietHours: { enabled: true } },
     });
   });
 
@@ -588,7 +817,7 @@ describe("positional hardening", () => {
     for (const method of ["POST", "PUT", "DELETE"]) {
       const res = await fetch(`${base}/public-presence/publish`, { method });
       expect(`${method} ${res.status}`).toBe(`${method} 501`);
-      expect((await res.json()).surface).toBe("publication");
+      expect(((await res.json()) as { surface?: unknown }).surface).toBe("publication");
     }
   });
 
@@ -705,7 +934,7 @@ describe("dashboard assets", () => {
     ]) {
       const res = await fetch(`${base}${path}`);
       expect(`${path} ${res.status}`).toBe(`${path} 501`);
-      expect((await res.json()).authority).toBe("local");
+      expect(((await res.json()) as { authority?: unknown }).authority).toBe("local");
       expect(res.headers.get("content-type")).toContain("application/json");
     }
     expect((await fetch(`${base}/integrations`)).status).toBe(200);
@@ -844,5 +1073,138 @@ describe("dashboard bundle resolution", () => {
     } finally {
       await plane.close();
     }
+  });
+});
+
+describe("first-party loopback preflight, verify, capacity, and replay lineage", () => {
+  it("answers GET /preflight, GET /sessions/:id/verify, GET /capacity, and replay lineage/integrity", async () => {
+    const dir = seeded();
+    const childStart = {
+      kind: "session.start" as const,
+      eventId: "child-start-1",
+      sessionId: "claude-child-1",
+      at: new Date(FIXTURE_NOW - 10_000).toISOString(),
+      repoId: "a".repeat(64),
+      repoLabel: "alpha",
+      agent: "codex" as const,
+      agentVersion: "1.0.0",
+      parentSessionId: "claude-session",
+      rootSessionId: "claude-session",
+      depth: 1,
+    };
+    appendLocalEvent(childStart, dir);
+
+    const base = await listen(dir, null);
+
+    const preflightRes = await fetch(`${base}${seorakRoutes.preflight()}`);
+    expect(preflightRes.status).toBe(200);
+    const preflight = (await preflightRes.json()) as {
+      status?: string;
+      verdict?: string;
+      recentVerification?: { checkedSessionCount: number };
+    };
+    expect(["clear", "caution", "congested"]).toContain(preflight.status);
+    expect(["proceed", "caution", "hold"]).toContain(preflight.verdict);
+    expect(typeof preflight.recentVerification?.checkedSessionCount).toBe("number");
+
+    const verifyRes = await fetch(`${base}${seorakRoutes.sessionVerify("claude-session")}`);
+    expect(verifyRes.status).toBe(200);
+    const verified = (await verifyRes.json()) as {
+      sessionId?: string;
+      receipt?: { status: string };
+      handoff?: { verdict: string };
+    };
+    expect(verified.sessionId).toBe("claude-session");
+    expect(typeof verified.receipt?.status).toBe("string");
+    expect(["ready", "caution", "blocked"]).toContain(verified.handoff?.verdict);
+
+    const missingVerify = await fetch(`${base}${seorakRoutes.sessionVerify("no-such-session")}`);
+    expect(missingVerify.status).toBe(404);
+
+    const capacityRes = await fetch(`${base}${seorakRoutes.capacity(2)}`);
+    expect(capacityRes.status).toBe(200);
+    const capacity = (await capacityRes.json()) as {
+      verdict?: string;
+      requested?: number;
+      headroom?: unknown;
+    };
+    expect(["go", "go_reduced", "wait", "unknown"]).toContain(capacity.verdict);
+    expect(capacity.requested).toBe(2);
+
+    const replayRes = await fetch(`${base}${seorakRoutes.replay("claude-session")}`);
+    expect(replayRes.status).toBe(200);
+    const replay = (await replayRes.json()) as {
+      parentSessionId?: string | null;
+      rootSessionId?: string | null;
+      spawnedSessionIds?: string[];
+      integrity?: { status: string } | null;
+    };
+    expect(replay.parentSessionId).toBeNull();
+    expect(replay.spawnedSessionIds).toContain("claude-child-1");
+    expect(replay.integrity).not.toBeNull();
+    expect(typeof replay.integrity?.status).toBe("string");
+  });
+
+  it("answers GET /history-reach with earliest stored UTC instant or null when empty", async () => {
+    const emptyDir = directory();
+    const emptyBase = await listen(emptyDir, null);
+    const emptyRes = await fetch(`${emptyBase}/history-reach`);
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.headers.get("cache-control")).toBe("no-store");
+    expect(await emptyRes.json()).toEqual({ localHistoryFrom: null });
+
+    const dir = seeded();
+    const base = await listen(dir, null);
+    const res = await fetch(`${base}/history-reach`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { localHistoryFrom: string | null };
+    expect(body.localHistoryFrom).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  });
+
+  it("serves strong ETag and 304 Not Modified on /overview and /developer-model, invalidating on append", async () => {
+    const dir = seeded();
+    const base = await listen(dir, null);
+
+    const first = await fetch(`${base}/overview?days=7`);
+    expect(first.status).toBe(200);
+    const etag = first.headers.get("etag");
+    expect(etag).toMatch(/^"[0-9a-f]{16}"$/);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+
+    const cached = await fetch(`${base}/overview?days=7`, {
+      headers: { "if-none-match": etag! },
+    });
+    expect(cached.status).toBe(304);
+    expect(cached.headers.get("etag")).toBe(etag);
+    expect(cached.headers.get("cache-control")).toBe("no-store");
+
+    const modelFirst = await fetch(`${base}/developer-model?days=7`);
+    expect(modelFirst.status).toBe(200);
+    const modelEtag = modelFirst.headers.get("etag");
+    expect(modelEtag).toMatch(/^"[0-9a-f]{16}"$/);
+    const modelCached = await fetch(`${base}/developer-model?days=7`, {
+      headers: { "if-none-match": modelEtag! },
+    });
+    expect(modelCached.status).toBe(304);
+
+    // Appending a new event moves highWater -> must invalidate ETag and answer 200.
+    appendLocalEvent(
+      {
+        kind: "session.start",
+        eventId: "etag-invalidate-1",
+        sessionId: "claude-etag-new",
+        at: new Date(FIXTURE_NOW - 1_000).toISOString(),
+        repoId: "a".repeat(64),
+        repoLabel: "alpha",
+        agent: "claude-code",
+        agentVersion: "1.0.0",
+      },
+      dir,
+    );
+    const afterAppend = await fetch(`${base}/overview?days=7`, {
+      headers: { "if-none-match": etag! },
+    });
+    expect(afterAppend.status).toBe(200);
+    expect(afterAppend.headers.get("etag")).not.toBe(etag);
   });
 });

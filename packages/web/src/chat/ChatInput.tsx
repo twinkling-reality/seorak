@@ -1,5 +1,5 @@
 /**
- * ChatInput — the question line. A rimmed glass squircle (the "small floating
+ * ChatInput - the question line. A rimmed glass squircle (the "small floating
  * control" tier of the glass system) with Enter-to-send.
  */
 

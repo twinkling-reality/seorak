@@ -1,208 +1,127 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
-
-import {
+import ProjectSquircle, {
   ProjectIdentity,
   projectSquircleKey,
 } from '../../components/ProjectSquircle/ProjectSquircle.js';
 import RangePills from '../../components/RangePills/RangePills.jsx';
-import { ShimmerText, SkeletonLine, SkeletonRows } from '../../components/Skeleton/Skeleton.jsx';
 import StatusState from '../../components/StatusState/StatusState.jsx';
 import OverviewStaleBanner from '../../components/Banner/OverviewStaleBanner.jsx';
 import ToolIcon from '../../components/ToolIcon/ToolIcon.js';
 import ViewHeader from '../../components/ViewHeader/ViewHeader.jsx';
-import glass from '../../components/surface/glass.module.css';
+import StatTabs, { type StatTabDef } from '../../components/StatTabs/StatTabs.js';
+import { useTabs } from '../../hooks/useTabs.js';
+import { RoutePending } from '../../motion/index.js';
 import { useAllowedRanges, useOverview } from '../../hooks/useOverview.js';
 import { isDemoActive } from '../../lib/demoMode.js';
 import { formatModel } from '../../lib/modelMeta.js';
-import { navigate, useLocationHash } from '../../lib/router.js';
+import {
+  navigate,
+  navigateToReplay,
+  setQueryParam,
+  useLocationHash,
+  useQueryParam,
+} from '../../lib/router.js';
 import { forceRefresh } from '../../lib/stores/polling.js';
-import { getToolMeta } from '../../lib/toolMeta.js';
-import { count, formatCost, formatTokens } from '../../lib/voice/index.js';
-
-import { RANGES, type RangeDays } from '../OverviewView/overview-utils.js';
-
+import {
+  formatHonestAgentCost,
+  getAgentDisplay,
+} from '../../lib/agentLabels.js';
+import { fmtPct } from '../../lib/voice/index.js';
+import { fmtCount, formatCost, formatTokens } from '../../widgets/utils.js';
+import ChurnBar from '../../components/viz/compare/ChurnBar.js';
+import {
+  AnnotatedStrip,
+  type AnnotatedStripSegment,
+} from '../../widgets/bodies/atoms/AnnotatedStrip.js';
+import {
+  STRIP_TAIL_FILL,
+  vizSeqColor,
+} from '../../widgets/bodies/atoms/shareStripRamp.js';
+import { type RangeDays } from '../OverviewView/overview-utils.js';
 import AgentsHistoryChart from './AgentsHistoryChart.js';
-import AgentsNarrativeRead from './AgentsNarrativeRead.js';
+import AgentBreakdownStage, { type AgentStageRow } from './AgentBreakdownStage.js';
 import AgentsRepoFilter from './AgentsRepoFilter.js';
+import { FleetEconomicsSection } from './FleetEconomicsSection.js';
 import { aggregateAgentSeries } from './agentsScope.js';
 import {
   buildAgentsCoverage,
   buildAgentsHistory,
-  buildAgentsMatrix,
-  buildAgentsNarrative,
-  buildAgentsOutcomes,
+  buildAgentsVerificationYield,
   buildAgentsWhere,
-  type AgentsNote,
-  type AgentsNoteSection,
+  rankAgents,
 } from './agentsVerdict.js';
 import styles from './AgentsView.module.css';
 
-/** The evidence sections, and the lead each one opens with when no note is pinned. */
-const PANELS: Array<{ id: AgentsNoteSection; title: string; lead: string }> = [
-  {
-    id: 'outcomes',
-    title: 'Outcomes',
-    lead: "What each tool's landed work actually did. Seorak traces committed lines back to the tool that wrote them and re-checks them against the branch three days later, so this comes from git rather than from either tool.",
-  },
-  {
-    id: 'matrix',
-    title: 'Why',
-    lead: 'Side-by-side on what both tools can report honestly. Empty cells mean the agent did not emit that field, never a stand-in zero.',
-  },
-  {
-    id: 'where',
-    title: 'Where',
-    lead: 'Edit volume by project for each agent. Repos that ran more than one tool sort first.',
-  },
-  {
-    id: 'when',
-    title: 'When',
-    lead: 'Past activity only: sessions, edit lines, and call hours for each tool. It says when you reached for each one, never what to use next.',
-  },
-  {
-    id: 'models',
-    title: 'Models',
-    lead: 'The models behind each tool this window. Unpriced models show tokens, never a fabricated $0.',
-  },
-  {
-    id: 'coverage',
-    title: 'Coverage',
-    lead: "What each tool's capture reports today, and what it cannot. Every empty cell in Why traces back to a row here.",
-  },
-];
+const AGENT_TABS = ['where', 'models', 'coverage'] as const;
+type SecondaryTab = (typeof AGENT_TABS)[number];
 
-const PANEL_BY_ID = Object.fromEntries(PANELS.map((p) => [p.id, p])) as Record<
-  AgentsNoteSection,
-  (typeof PANELS)[number]
->;
-
-/** Column header carrying the agent's brand mark; values below stay ink. */
-function AgentHead({ id, label, leader }: { id: string; label: string; leader?: boolean }) {
-  return (
-    <span
-      className={styles.agentHead}
-      role="columnheader"
-      data-leader={leader ? 'true' : undefined}
-      style={{ '--agent-brand': getToolMeta(id).color } as CSSProperties}
-    >
-      <ToolIcon tool={id} size={13} className={styles.agentHeadIcon} />
-      {label}
-    </span>
-  );
+function isUnknownAgentId(agentId: string): boolean {
+  const key = agentId.trim().toLowerCase();
+  return !key || key === 'unknown' || key === 'unattributed';
 }
 
-/**
- * The panel's caption, and the berth for a pinned note.
- *
- * At rest it carries the section's lead. Pin a term in the verdict and the note lands
- * here, wired back to the term it answers, instead of floating over the rows it
- * cites. When the note has rows to point at, it points: the rows below take the same
- * highlight the term has, and the note drops its citation lines rather than printing
- * the same numbers a few pixels above the table that already states them.
- */
-function AgentsPanelHead({
-  note,
-  lead,
-  onClose,
-  headRef,
-}: {
-  note: AgentsNote | null;
-  lead: string;
-  onClose: () => void;
-  headRef: RefObject<HTMLDivElement | null>;
-}) {
-  return (
-    <div ref={headRef} className={styles.panelHead}>
-      {note ? (
-        <div
-          className={clsx(styles.panelHeadNote, styles[`termSection_${note.section}`])}
-          role="region"
-          aria-label={note.label}
-        >
-          <div className={styles.noteHead}>
-            <span
-              className={styles.noteSwatch}
-              data-section={note.section}
-              aria-hidden="true"
-            />
-            <h2 className={styles.noteTitle}>{note.label}</h2>
-            <button type="button" className={styles.noteClose} onClick={onClose}>
-              Done
-            </button>
-          </div>
-
-          <p className={styles.noteDetail}>{note.detail}</p>
-
-          {!note.cites?.length && note.citations.length > 0 && (
-            <ul className={styles.noteCitations}>
-              {note.citations.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ) : (
-        <p className={styles.sectionLead}>{lead}</p>
-      )}
-    </div>
-  );
+function parseRangeParam(raw: string | null): RangeDays | null {
+  if (raw === '7') return 7;
+  if (raw === '30') return 30;
+  if (raw === '90') return 90;
+  return null;
 }
 
-/**
- * AgentsView — personal Claude vs Codex compare.
- *
- * An annotated verdict on the left, the evidence for it on the right, in one
- * composition. The panels are evidence FOR the verdict and never alternatives TO it:
- * the prose cites into them, so a panel that replaced the read would erase the
- * sentence its own numbers came from. Fair cells only (docs/specs/multi-tool.md
- * Appendix A). Always in the sidebar; thin windows show the second-tool empty state.
- */
-export default function AgentsView() {
-  // 7d matches OverviewView / ProjectView: the light, fast /overview build (≈10s vs
-  // ≈38s for 30d) and no surface defaults to the heavy window. 30d/90d stay one pill away.
-  const [rangeDays, setRangeDays] = useState<RangeDays>(7);
-  const [picked, setPicked] = useState<AgentsNoteSection | null>(null);
-  const [pinnedId, setPinnedId] = useState<string | null>(null);
-  const { overview, isLoading, error, isStale } = useOverview(rangeDays);
-  const ranges = useAllowedRanges();
-
-  const splitRef = useRef<HTMLDivElement>(null);
-  const headRef = useRef<HTMLDivElement>(null);
-
+export default function AgentsView(): ReactNode {
+  const rangeParam = useQueryParam('range');
   const locationHash = useLocationHash();
+  const [rangeDays, setRangeDays] = useState<RangeDays>(() => parseRangeParam(rangeParam) ?? 7);
+  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
+  const tabControl = useTabs(AGENT_TABS, 'where');
+  const { activeTab, setActiveTab } = tabControl;
+  const [swarmsExpanded, setSwarmsExpanded] = useState(false);
+  const [focusedAgent, setFocusedAgent] = useState<string | null>(null);
+
+  const { overview, isLoading, error, isStale } = useOverview(rangeDays);
+  const allowedRanges = useAllowedRanges();
 
   useEffect(() => {
-    const ids: AgentsNoteSection[] = ['outcomes', 'matrix', 'where', 'when', 'models', 'coverage'];
-    setPicked(
-      (ids as string[]).includes(locationHash) ? (locationHash as AgentsNoteSection) : null,
-    );
-  }, [locationHash]);
+    const parsed = parseRangeParam(rangeParam);
+    if (parsed !== null && parsed !== rangeDays && allowedRanges.includes(parsed)) {
+      setRangeDays(parsed);
+    }
+  }, [rangeParam, allowedRanges, rangeDays]);
 
-  // ── Repo scope ────────────────────────────────────────────────────────────
-  // Empty selection == "All projects" == the GLOBAL head-to-head (which also counts
-  // sessions attributed to no repo, so it is NOT the same as summing every repo).
-  // A STRICT subset re-scopes every panel by re-aggregating those repos' per-repo
-  // agent series client-side (aggregateAgentSeries) — sum counts, recompute rates,
-  // no re-fetch. "All selected" collapses back to the global view.
-  const allProjects = overview.usage.projects;
-  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
-  const isFiltered =
-    selectedRepoIds.length > 0 && selectedRepoIds.length < allProjects.length;
-  const scopedProjects = useMemo(
-    () =>
-      isFiltered
-        ? allProjects.filter((p) => selectedRepoIds.includes(p.repoId))
-        : allProjects,
-    [isFiltered, allProjects, selectedRepoIds],
+  useEffect(() => {
+    if (allowedRanges.length > 0 && !allowedRanges.includes(rangeDays)) {
+      setRangeDays(allowedRanges[allowedRanges.length - 1]);
+    }
+  }, [allowedRanges, rangeDays]);
+
+  useEffect(() => {
+    if (!locationHash) return;
+    if (locationHash === 'where' || locationHash === 'models' || locationHash === 'coverage') {
+      setActiveTab(locationHash);
+    }
+    const el = document.getElementById(locationHash);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [locationHash, setActiveTab]);
+
+  const handleRangeChange = useCallback((next: RangeDays) => {
+    setRangeDays(next);
+    setQueryParam('range', String(next));
+  }, []);
+
+  const nonArchivedProjects = useMemo(
+    () => overview.usage.projects.filter((p) => !p.archived),
+    [overview.usage.projects],
   );
-  const repoOptions = useMemo(
-    () => allProjects.map((p) => ({ repoId: p.repoId, project: p.project, sessions: p.sessions })),
-    [allProjects],
+
+  const selectedSet = useMemo(
+    () => (selectedRepoIds.length > 0 ? new Set(selectedRepoIds) : null),
+    [selectedRepoIds],
   );
-  const scope = useMemo(() => {
-    if (!isFiltered) {
+
+  const scoped = useMemo(() => {
+    if (!selectedSet) {
       return {
         byAgent: overview.tools.byAgent,
         agentOutcomes: overview.tools.agentOutcomes,
@@ -213,526 +132,644 @@ export default function AgentsView() {
         agentHourly: overview.activity.agentHourly,
       };
     }
-    return aggregateAgentSeries(scopedProjects);
-    // overview.tools / .activity are stable across /live ticks (only overview.live is
-    // swapped), so this does not re-aggregate every second while a session is live.
-  }, [isFiltered, overview.tools, overview.activity, scopedProjects]);
+    const chosen = nonArchivedProjects.filter((p) => selectedSet.has(p.repoId));
+    return aggregateAgentSeries(chosen);
+  }, [overview, nonArchivedProjects, selectedSet]);
 
-  const byAgent = scope.byAgent;
-  const agentOutcomes = scope.agentOutcomes;
-  const unusableOutcomes = scope.agentOutcomesUnusable;
-  const byModel = scope.byModel;
-  const agentModels = scope.agentModels;
-  const agentDaily = scope.agentDaily;
-  const agentHourly = scope.agentHourly;
-  const multiAgent = byAgent.length > 1;
-  // The viewer's clock offset: cadence + hour charts speak local time and say so.
-  const offsetMinutes = useMemo(() => new Date().getTimezoneOffset(), []);
-
-  const narrative = useMemo(
-    () =>
-      buildAgentsNarrative(
-        byAgent,
-        scopedProjects,
-        byModel,
-        agentModels,
-        agentHourly,
-        offsetMinutes,
-        agentOutcomes,
-      ),
-    [
-      byAgent,
-      scopedProjects,
-      byModel,
-      agentModels,
-      agentHourly,
-      offsetMinutes,
-      agentOutcomes,
-    ],
+  const rankedAll = useMemo(() => rankAgents(scoped.byAgent), [scoped.byAgent]);
+  const firstClassAgents = useMemo(
+    () => rankedAll.filter((a) => !isUnknownAgentId(a.agent)),
+    [rankedAll],
   );
-  const outcomes = useMemo(
-    () => buildAgentsOutcomes(byAgent.length ? agentOutcomes : [], byAgent, unusableOutcomes),
-    [agentOutcomes, byAgent, unusableOutcomes],
+  const firstClassIds = useMemo(
+    () => firstClassAgents.map((a) => a.agent),
+    [firstClassAgents],
+  );
+  const unknownAgents = useMemo(
+    () => rankedAll.filter((a) => isUnknownAgentId(a.agent)),
+    [rankedAll],
+  );
+  const unknownSessions = unknownAgents.reduce((sum, a) => sum + a.sessions, 0);
+
+  const verificationYield = useMemo(
+    () => buildAgentsVerificationYield(scoped.byAgent, overview.integrity, selectedSet),
+    [scoped.byAgent, overview.integrity, selectedSet],
   );
 
-  // A pinned term IS a choice of evidence, so it drives the panel. If a range swap
-  // rebuilds the narrative without this note, the pin quietly lapses rather than
-  // holding a section open on a claim the window no longer makes.
-  const pinnedNote = useMemo(
-    () => (pinnedId ? narrative.notes.find((n) => n.id === pinnedId) ?? null : null),
-    [pinnedId, narrative.notes],
-  );
-  // Picking a pill by hand is the other direction: you have left the note's section,
-  // so the note lets go of the panel.
-  const pickPanel = useCallback((section: AgentsNoteSection) => {
-    setPicked(section);
-    setPinnedId(null);
-  }, []);
-  const pin = useCallback((noteId: string | null) => setPinnedId(noteId), []);
-
-  // Open on the strongest evidence the window actually holds. Outcomes is the only
-  // thing here that says what the work was WORTH, so it leads when it has something
-  // to say; when it does not, the page opens on Why rather than on an empty panel.
-  const panel: AgentsNoteSection =
-    pinnedNote?.section ?? picked ?? (outcomes.agents.length > 0 ? 'outcomes' : 'matrix');
-  /** Rows the pinned note is citing: the table states them, so the note points. */
-  const cited = useMemo(() => new Set(pinnedNote?.cites ?? []), [pinnedNote]);
-
-  const matrix = useMemo(() => buildAgentsMatrix(byAgent), [byAgent]);
   const whereRows = useMemo(
-    () => buildAgentsWhere(scopedProjects, matrix.agents.map((a) => a.id)),
-    [scopedProjects, matrix.agents],
+    () => buildAgentsWhere(nonArchivedProjects, firstClassIds),
+    [nonArchivedProjects, firstClassIds],
   );
-  const coverageRows = useMemo(() => buildAgentsCoverage(byAgent), [byAgent]);
-  const history = useMemo(
+
+  const historySeries = useMemo(
     () =>
       buildAgentsHistory(
-        agentDaily,
-        agentHourly,
-        matrix.agents.map((a) => a.id),
+        scoped.agentDaily,
+        scoped.agentHourly,
+        firstClassIds,
         rangeDays,
         Date.now(),
-        offsetMinutes,
-        byAgent,
+        new Date().getTimezoneOffset(),
+        firstClassAgents,
       ),
-    [agentDaily, agentHourly, matrix.agents, rangeDays, offsetMinutes, byAgent],
-  );
-  const anyHistory = useMemo(
-    () => history.maxSessions > 0 || history.maxLines > 0 || history.maxHourly > 0,
-    [history],
+    [scoped.agentDaily, scoped.agentHourly, firstClassIds, rangeDays, firstClassAgents],
   );
 
-  const modelGroups = useMemo(() => {
-    // Per-agent grouping, matrix order; each agent's rows ranked by tokens (the
-    // metric every model-carrying row reports). An agent with no model rows
-    // still gets a group with its honest empty line.
-    const order = matrix.agents.map((a) => a.id);
-    return order.map((agentId) => ({
-      agentId,
-      rows: agentModels
-        .filter((m) => m.agent === agentId && (m.tokensTotal > 0 || m.calls > 0))
-        .sort((a, b) => b.tokensTotal - a.tokensTotal),
-    }));
-  }, [agentModels, matrix.agents]);
+  const coverageRows = useMemo(
+    () => buildAgentsCoverage(firstClassAgents),
+    [firstClassAgents],
+  );
 
-  if (error && !byAgent.length && !isLoading) {
+  const scopedReceipts = useMemo(() => {
+    const receipts = overview.integrity.recentReceipts;
+    return selectedSet ? receipts.filter((r) => selectedSet.has(r.repoId)) : receipts;
+  }, [overview.integrity.recentReceipts, selectedSet]);
+
+  const scopedSwarms = useMemo(() => {
+    const trees = overview.integrity.contention.subagentTrees;
+    const filtered = selectedSet ? trees.filter((t) => selectedSet.has(t.repoId)) : trees;
+    return [...filtered].sort(
+      (a, b) =>
+        (b.siblingCollisionRate ?? 0) - (a.siblingCollisionRate ?? 0) ||
+        (b.fanOut ?? 0) - (a.fanOut ?? 0) ||
+        b.totalNodes - a.totalNodes,
+    );
+  }, [overview.integrity.contention.subagentTrees, selectedSet]);
+
+  const outcomeByAgent = useMemo(
+    () => new Map(scoped.agentOutcomes.map((o) => [o.agent, o])),
+    [scoped.agentOutcomes],
+  );
+
+  // Per-agent verification + hygiene + swarm stats
+  const agentStats = useMemo(() => {
+    return firstClassAgents.map((rollup) => {
+      const display = getAgentDisplay(rollup.agent, rollup.capabilities);
+      const myReceipts = scopedReceipts.filter((r) => r.agent === rollup.agent);
+      const evaluated = myReceipts.length;
+      const clean = myReceipts.filter((r) => r.receipt.status === 'clean').length;
+      const stale = myReceipts.filter((r) => r.receipt.status === 'stale_verification').length;
+      const hygieneWarnings = myReceipts.filter(
+        (r) => r.receipt.status === 'hygiene_warning',
+      ).length;
+      const unverified = myReceipts.filter((r) => r.receipt.status === 'unverified').length;
+
+      const myTrees = scopedSwarms.filter(
+        (t) => t.rootAgent === rollup.agent || t.agents.includes(rollup.agent),
+      );
+      const maxFanOut = myTrees.reduce((m, t) => Math.max(m, t.fanOut ?? 0), 0);
+      const collisionRates = myTrees
+        .map((t) => t.siblingCollisionRate)
+        .filter((r): r is number => r != null);
+      const avgCollisionRate =
+        collisionRates.length > 0
+          ? collisionRates.reduce((s, v) => s + v, 0) / collisionRates.length
+          : null;
+
+      const outcome = outcomeByAgent.get(rollup.agent);
+      const costMetric = formatHonestAgentCost(rollup.costUsd, rollup.agent, rollup.capabilities);
+      const canErrorRate = rollup.capabilities.toolResult === 'both';
+
+      return {
+        rollup,
+        display,
+        evaluated,
+        clean,
+        stale,
+        hygieneWarnings,
+        unverified,
+        treesCount: myTrees.length,
+        maxFanOut,
+        avgCollisionRate,
+        survivalRate: outcome?.survivalRate ?? null,
+        survivalLines: outcome ? `${fmtCount(outcome.linesSurviving)}/${fmtCount(outcome.linesAuthored)}` : null,
+        costText: costMetric.empty ? '--' : costMetric.text,
+        costReason: costMetric.reason,
+        errorRate: canErrorRate ? (rollup.errorRate?.rate ?? null) : null,
+      };
+    }).sort((a, b) => b.rollup.sessions - a.rollup.sessions);
+  }, [firstClassAgents, scopedReceipts, scopedSwarms, outcomeByAgent]);
+
+  const activeWindowDays = overview.generatedAt ? overview.rangeDays : rangeDays;
+  const rangeUpdating = overview.generatedAt !== '' && overview.rangeDays !== rangeDays;
+
+  // Compact 1-2 line verdict headline
+  const verdictLine = useMemo(() => {
+    if (agentStats.length === 0) {
+      return `No attributed agent runs in the last ${activeWindowDays} days.`;
+    }
+    const lead = agentStats[0];
+    const totalSessions = agentStats.reduce((sum, a) => sum + a.rollup.sessions, 0);
+    const totalWarnings = agentStats.reduce((sum, a) => sum + a.hygieneWarnings + a.unverified, 0);
+    const share = totalSessions > 0 ? Math.round((lead.rollup.sessions / totalSessions) * 100) : 0;
+    const warningNote =
+      totalWarnings > 0
+        ? ` ${totalWarnings} evaluated ${totalWarnings === 1 ? 'run needs' : 'runs need'} hygiene or verification review.`
+        : ' All evaluated runs passed verification checks cleanly.';
+    return `${lead.display.label} led with ${share}% of ${fmtCount(totalSessions)} sessions across ${agentStats.length} ${agentStats.length === 1 ? 'agent' : 'agents'} in the last ${activeWindowDays} days.${warningNote}`;
+  }, [agentStats, activeWindowDays]);
+
+  const modelsByAgent = useMemo(() => {
+    const map = new Map<string, Array<{ model: string; calls: number; tokensTotal: number; costUsd: number | null }>>();
+    for (const row of scoped.agentModels) {
+      if (isUnknownAgentId(row.agent)) continue;
+      const list = map.get(row.agent) ?? [];
+      list.push(row);
+      map.set(row.agent, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => b.tokensTotal - a.tokensTotal || b.calls - a.calls);
+    }
+    return map;
+  }, [scoped.agentModels]);
+
+  const stageRows = useMemo<AgentStageRow[]>(
+    () =>
+      agentStats.map((row) => ({
+        id: row.rollup.agent,
+        label: row.display.label,
+        colorVar: row.display.colorVar,
+        sessions: row.rollup.sessions,
+        activeSessions: row.rollup.activeSessions,
+        costUsd: row.rollup.costUsd,
+        costText: row.costText,
+        cleanRate: row.evaluated > 0 ? row.clean / row.evaluated : null,
+        cleanCount: row.clean,
+        evaluatedCount: row.evaluated,
+        hygieneWarnings: row.hygieneWarnings,
+        unverified: row.unverified,
+        survivalRate: row.survivalRate,
+        survivalLines: row.survivalLines,
+        errorRate: row.errorRate,
+        maxFanOut: row.maxFanOut,
+        treesCount: row.treesCount,
+        linesAdded: row.rollup.lines?.added ?? 0,
+      })),
+    [agentStats],
+  );
+
+  const agentsWithLines = useMemo(
+    () =>
+      agentStats.filter(
+        (r) => r.rollup.lines != null && (r.rollup.lines.added > 0 || r.rollup.lines.removed > 0),
+      ),
+    [agentStats],
+  );
+
+  const projectByRepoId = useMemo(
+    () => new Map(nonArchivedProjects.map((p) => [p.repoId, p])),
+    [nonArchivedProjects],
+  );
+
+  const agentTabs = useMemo<ReadonlyArray<StatTabDef<SecondaryTab>>>(
+    () => [
+      {
+        id: 'where',
+        label: 'Where',
+        value: 'Where',
+        delta: whereRows.length > 0 ? { text: fmtCount(whereRows.length) } : undefined,
+      },
+      {
+        id: 'models',
+        label: 'Models',
+        value: 'Models',
+        delta: modelsByAgent.size > 0 ? { text: fmtCount(modelsByAgent.size) } : undefined,
+      },
+      {
+        id: 'coverage',
+        label: 'Capabilities',
+        value: 'Capabilities',
+      },
+    ],
+    [whereRows.length, modelsByAgent.size],
+  );
+
+  if (isLoading) {
+    return <RoutePending eyebrow="Tools" label="Loading agents" delayMs={0} />;
+  }
+
+  if (error) {
     return (
-      <div className={styles.page}>
-        <StatusState
-          tone="danger"
-          eyebrow="Agents unavailable"
-          title="Could not load agent compare"
-          hint="The overview is temporarily unavailable."
-          detail={error}
-          meta="Agents"
-          actionLabel="Retry"
-          onAction={forceRefresh}
-        />
-      </div>
+      <StatusState
+        tone="danger"
+        eyebrow="Agents"
+        title="Could not load agent scorecard"
+        hint={error}
+        actionLabel="Retry"
+        onAction={forceRefresh}
+      />
     );
   }
 
   return (
     <div className={styles.page}>
-      <ViewHeader eyebrow="Tools" title="Agents" demo={isDemoActive()} />
-
       <OverviewStaleBanner visible={isStale} />
 
-      <div className={styles.toolbar}>
-        <AgentsRepoFilter
-          repos={repoOptions}
-          selected={selectedRepoIds}
-          onChange={setSelectedRepoIds}
+      <div className={styles.headerRow}>
+        <ViewHeader
+          eyebrow="Tools"
+          title="Agents"
+          demo={isDemoActive()}
         />
-        <RangePills
-          value={rangeDays}
-          onChange={(v) => setRangeDays(v as RangeDays)}
-          options={ranges}
-        />
+        <div className={styles.controls}>
+          <AgentsRepoFilter
+            repos={nonArchivedProjects.map((p) => ({
+              repoId: p.repoId,
+              project: p.project,
+              sessions: p.sessions,
+            }))}
+            selected={selectedRepoIds}
+            onChange={setSelectedRepoIds}
+          />
+          <RangePills
+            value={rangeDays}
+            onChange={handleRangeChange}
+            options={allowedRanges}
+            ariaLabel="Agent lookback range"
+            loading={rangeUpdating}
+          />
+        </div>
       </div>
 
-      {isLoading ? (
-        // The /overview aggregate is heavy (a cold build runs several seconds). Show a
-        // skeleton while it lands rather than the honest-empty "no agent rows" split,
-        // which reads as "you have no data" when the truth is "still loading".
-        <div className={styles.split} aria-busy="true">
-          <section className={styles.verdict}>
-            <ShimmerText as="p">Comparing your agents…</ShimmerText>
-            <div style={{ marginTop: 16 }}>
-              <SkeletonLine width="90%" height={20} />
-            </div>
-            <div style={{ marginTop: 10 }}>
-              <SkeletonLine width="75%" height={20} />
-            </div>
-          </section>
-          <div className={styles.evidence}>
-            <SkeletonRows count={5} columns={3} />
+      <div className="range-surface" data-range-updating={rangeUpdating ? 'true' : undefined}>
+      <div id="verdict">
+      {agentStats.length === 0 ? (
+        <section className={styles.panel} aria-label="Agent summary">
+          <div className={styles.emptyBox}>
+            No agent sessions recorded in the last {activeWindowDays} days.
           </div>
-        </div>
-      ) : !multiAgent ? (
-        <StatusState
-          tone="neutral"
-          eyebrow="Agents"
-          title="Need a second tool in this window"
-          hint="Agents fills in once Seorak has sessions from more than one agent, such as Claude Code and Codex."
-          meta="Agents"
-          actionLabel="Back to overview"
-          onAction={() => navigate('overview')}
-        />
+        </section>
       ) : (
-        <div ref={splitRef} className={styles.split}>
-          <section id="verdict" className={styles.verdict}>
-            <AgentsNarrativeRead
-              narrative={narrative}
-              pinnedId={pinnedNote ? pinnedId : null}
-              onPin={pin}
-              splitRef={splitRef}
-              headRef={headRef}
-            />
-          </section>
+        <AgentBreakdownStage
+          agents={stageRows}
+          focusedAgent={focusedAgent}
+          onFocusAgent={setFocusedAgent}
+          summaryLine={verdictLine}
+          unknownSessions={unknownSessions}
+        />
+      )}
+      </div>
 
-          <div className={styles.evidence}>
-            <nav className={styles.panelPills} aria-label="Evidence sections">
-              {PANELS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={clsx(
-                    styles.panelPill,
-                    glass.sheet,
-                    glass.rim,
-                    panel === p.id && styles.panelPillActive,
-                  )}
-                  onClick={() => pickPanel(p.id)}
-                  aria-pressed={panel === p.id}
-                >
-                  <span className={styles.noteSwatch} data-section={p.id} aria-hidden="true" />
-                  {p.title}
-                </button>
-              ))}
-            </nav>
+      {/* Visual-first Activity Timeline (RecordRail + Bklit Spline + Stem/Bar/Line + 24h Clock) */}
+      {firstClassAgents.length > 0 ? (
+        <section id="when" className={styles.panel} aria-label="Agent activity over time">
+          <div className={styles.panelHeader}>
+            <h2 className={styles.panelTitle}>Activity over Time</h2>
+            <span className={styles.panelMeta}>Last {activeWindowDays} days</span>
+          </div>
+          <AgentsHistoryChart
+            series={historySeries}
+            focusedAgent={focusedAgent}
+            onFocusAgent={setFocusedAgent}
+          />
+        </section>
+      ) : null}
 
-            <section
-              id={panel}
-              className={clsx(
-                styles.panelBody,
-                pinnedNote && styles[`termSection_${pinnedNote.section}`],
-              )}
-              aria-label={PANEL_BY_ID[panel].title}
-            >
-              {/* The head lives OUTSIDE the keyed swap on purpose. Pinning a term also
-                  turns the panel, and if the head remounted with the body its DOM node
-                  would be replaced mid-commit — the read measures the connector target
-                  in a layout effect that runs before a later sibling's ref is attached,
-                  so the wire would silently fail to draw on the very click that asked
-                  for it. A stable head is what the connector is aimed at. */}
-              <AgentsPanelHead
-                note={pinnedNote}
-                lead={PANEL_BY_ID[panel].lead}
-                onClose={() => pin(null)}
-                headRef={headRef}
-              />
+      {/* Multi-agent Line Churn Balance */}
+      {agentsWithLines.length > 0 ? (
+        <section className={styles.panel} aria-label="Edit volume balance by agent">
+          <div className={styles.panelHeader}>
+            <h2 className={styles.panelTitle}>Edit Volume Balance</h2>
+            <span className={styles.panelMeta}>Lines Added vs Removed</span>
+          </div>
+          <div className={styles.churnGrid}>
+            {agentsWithLines.map((row) => (
+              <div key={row.rollup.agent} className={styles.churnCard}>
+                <div className={styles.churnHead}>
+                  <ToolIcon tool={row.rollup.agent} size={14} />
+                  <strong className={styles.strongText}>{row.display.label}</strong>
+                </div>
+                <ChurnBar
+                  added={row.rollup.lines!.added}
+                  removed={row.rollup.lines!.removed}
+                  format={fmtCount}
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
-              <div key={panel} className={styles.panelSwap}>
-              {panel === 'outcomes' &&
-                (outcomes.agents.length === 0 ? (
-                  <p className={styles.empty}>
-                    Outcomes fill in once committed work matures, three days after it lands.
-                  </p>
-                ) : (
-                  <>
-                    <div
-                      className={styles.table}
-                      role="table"
-                      aria-label="Agent outcomes from git"
-                      style={{ '--agent-cols': outcomes.agents.length } as CSSProperties}
+      {verificationYield.handoffs.length > 0 || scopedSwarms.length > 0 ? (
+        <div className={styles.twoCol}>
+          {verificationYield.handoffs.length > 0 ? (
+            <section className={styles.panel} aria-label="Cross-agent rescues">
+              <div className={styles.panelHeader}>
+                <h2 className={styles.panelTitle}>Rescue Handoffs</h2>
+                <span className={styles.panelMeta}>{verificationYield.handoffs.length}</span>
+              </div>
+              <div className={styles.handoffList}>
+                {verificationYield.handoffs.map((handoff) => {
+                  const rescuer = getAgentDisplay(handoff.rescuerAgent);
+                  const rescued = getAgentDisplay(handoff.rescuedFromAgent);
+                  return (
+                    <button
+                      key={handoff.sessionId}
+                      type="button"
+                      className={styles.handoffBtn}
+                      onClick={() =>
+                        navigateToReplay(handoff.sessionId, handoff.repoId, rangeDays)
+                      }
                     >
-                      <div className={styles.headRow} role="row">
-                        <span className={styles.metricHead} role="columnheader">
-                          Outcome
-                        </span>
-                        {outcomes.agents.map((a) => (
-                          <AgentHead key={a.id} id={a.id} label={a.label} />
-                        ))}
-                      </div>
-                      {outcomes.rows.map((row, i) => (
-                        <div
-                          className={styles.row}
-                          role="row"
-                          key={row.id}
-                          style={{ '--row-index': i } as CSSProperties}
-                        >
-                          <span
-                            className={clsx(
-                              styles.metricLabel,
-                              cited.has(row.id) && styles.metricLabelCited,
-                            )}
-                            role="rowheader"
-                            title={row.hint}
-                          >
-                            {row.label}
-                          </span>
-                          {row.cells.map((cell, ci) => (
-                            <div
-                              key={`${row.id}-${outcomes.agents[ci]?.id ?? ci}`}
-                              className={cell.empty ? styles.cellEmpty : styles.cell}
-                              role="cell"
-                            >
-                              {cell.text}
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Every way this compare could mislead, said out loud under the
-                        evidence. A caveat you have to hover to find is a caveat you
-                        meant to hide. */}
-                    {outcomes.disclosures.map((line) => (
-                      <p key={line} className={styles.disclosure}>
-                        {line}
-                      </p>
-                    ))}
-                  </>
-                ))}
-
-              {panel === 'matrix' && (
-                <>
-                  {matrix.agents.length === 0 ? (
-                    <p className={styles.empty}>No agent rows in this window.</p>
-                  ) : (
-                    <div
-                      className={styles.table}
-                      role="table"
-                      aria-label="Agent metric matrix"
-                      style={{ '--agent-cols': matrix.agents.length } as CSSProperties}
-                    >
-                      <div className={styles.headRow} role="row">
-                        <span className={styles.metricHead} role="columnheader">
-                          Metric
-                        </span>
-                        {matrix.agents.map((a) => (
-                          <AgentHead
-                            key={a.id}
-                            id={a.id}
-                            label={a.label}
-                            leader={narrative.leaderId === a.id}
-                          />
-                        ))}
-                      </div>
-                      {matrix.rows.map((row, i) => (
-                        <div
-                          className={styles.row}
-                          role="row"
-                          key={row.id}
-                          style={{ '--row-index': i } as CSSProperties}
-                        >
-                          <span
-                            className={clsx(
-                              styles.metricLabel,
-                              cited.has(row.id) && styles.metricLabelCited,
-                            )}
-                            role="rowheader"
-                            title={row.hint}
-                          >
-                            {row.label}
-                          </span>
-                          {row.cells.map((cell, ci) => (
-                            <div
-                              key={`${row.id}-${matrix.agents[ci]?.id ?? ci}`}
-                              className={cell.empty ? styles.cellEmpty : styles.cell}
-                              role="cell"
-                            >
-                              {cell.text}
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {/* Every way this table could mislead, said out loud under the evidence.
-                      The error row is the live one: the two agents' rates are measured over
-                      different work, and a reader who does not know that has been misled by
-                      a table we built. */}
-                  {matrix.disclosures.map((line) => (
-                    <p key={line} className={styles.disclosure}>
-                      {line}
-                    </p>
-                  ))}
-                </>
-              )}
-
-              {panel === 'where' &&
-                (whereRows.length === 0 ? (
-                  <p className={styles.empty}>
-                    Per-project agent split fills in once sessions land in a repo.
-                  </p>
-                ) : (
-                  <div
-                    className={styles.table}
-                    role="table"
-                    aria-label="Agent by project"
-                    style={{ '--agent-cols': matrix.agents.length } as CSSProperties}
-                  >
-                    <div className={styles.headRow} role="row">
-                      <span className={styles.metricHead} role="columnheader">
-                        Project
-                      </span>
-                      {matrix.agents.map((a) => (
-                        <AgentHead key={a.id} id={a.id} label={a.label} />
-                      ))}
-                    </div>
-                    {whereRows.map((row, i) => (
-                      <div
-                        className={styles.row}
-                        role="row"
-                        key={row.repoId}
-                        style={{ '--row-index': i } as CSSProperties}
-                      >
-                        <span
-                          className={styles.projectCell}
-                          role="rowheader"
-                          title={row.agentLabels}
-                        >
-                          <ProjectIdentity
-                            projectKey={projectSquircleKey(row.repoId, row.project)}
-                            label={row.project}
-                            size="xs"
-                          />
-                          {row.multi ? <span className={styles.multiMark}>both</span> : null}
-                        </span>
-                        {row.cells.map((cell, ci) => (
-                          <div
-                            key={`${row.repoId}-${matrix.agents[ci]?.id ?? ci}`}
-                            className={cell.empty ? styles.cellEmpty : styles.cell}
-                            role="cell"
-                          >
-                            {cell.text}
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                ))}
-
-              {panel === 'when' &&
-                (!anyHistory ? (
-                  <p className={styles.empty}>
-                    The history charts fill in as sessions land in this window.
-                  </p>
-                ) : (
-                  <AgentsHistoryChart series={history} />
-                ))}
-
-              {panel === 'models' &&
-                (modelGroups.every((g) => g.rows.length === 0) ? (
-                  <p className={styles.empty}>
-                    Per-model spend fills in as the window&apos;s tool calls accrue.
-                  </p>
-                ) : (
-                  modelGroups.map((group) => (
-                    <div key={group.agentId} className={styles.modelGroup}>
-                      <span
-                        className={styles.modelGroupHead}
-                        style={
-                          { '--agent-brand': getToolMeta(group.agentId).color } as CSSProperties
-                        }
-                      >
-                        <ToolIcon
-                          tool={group.agentId}
-                          size={13}
-                          className={styles.agentHeadIcon}
+                      <span className={styles.handoffMain}>
+                        <ProjectSquircle
+                          projectKey={projectSquircleKey(handoff.repoId, handoff.project)}
+                          label={handoff.project}
+                          size="xs"
                         />
-                        {getToolMeta(group.agentId).label}
+                        <strong>{rescuer.shortLabel}</strong>
+                        <span className={styles.mutedText}>rescued</span>
+                        <span>{rescued.shortLabel}</span>
+                        <span className={styles.mutedText}>in {handoff.project}</span>
                       </span>
-                      {group.rows.length === 0 ? (
-                        <p className={styles.modelGroupEmpty}>
-                          No model reporting from {getToolMeta(group.agentId).label} yet.
-                          Coverage says why.
-                        </p>
-                      ) : (
-                        <ul className={styles.modelList}>
-                          {group.rows.map((m) => {
-                            const unpriced = m.costUsd == null;
-                            return (
-                              <li key={`${m.agent}-${m.model}`} className={styles.modelRow}>
-                                <span className={styles.modelName}>{formatModel(m.model)}</span>
-                                <span className={styles.modelValue}>
-                                  {unpriced
-                                    ? `${formatTokens(m.tokensTotal)} tokens`
-                                    : formatCost(m.costUsd, 2)}
-                                </span>
-                                <span className={styles.modelMeta}>
-                                  {count(m.calls, 'call')}
-                                </span>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  ))
-                ))}
-
-              {panel === 'coverage' &&
-                (coverageRows.length === 0 || matrix.agents.length === 0 ? (
-                  <p className={styles.empty}>No agent rows in this window.</p>
-                ) : (
-                  <div
-                    className={styles.table}
-                    role="table"
-                    aria-label="Reporting coverage by agent"
-                    style={{ '--agent-cols': matrix.agents.length } as CSSProperties}
-                  >
-                    <div className={styles.headRow} role="row">
-                      <span className={styles.metricHead} role="columnheader">
-                        Reports
+                      <span className={styles.handoffMeta}>
+                        {handoff.rescuedFilesCount}{' '}
+                        {handoff.rescuedFilesCount === 1 ? 'file' : 'files'}
                       </span>
-                      {matrix.agents.map((a) => (
-                        <AgentHead key={a.id} id={a.id} label={a.label} />
-                      ))}
-                    </div>
-                    {coverageRows.map((row, i) => (
-                      <div
-                        className={styles.row}
-                        role="row"
-                        key={row.id}
-                        style={{ '--row-index': i } as CSSProperties}
-                      >
-                        <span
-                          className={clsx(
-                            styles.metricLabel,
-                            cited.has(row.id) && styles.metricLabelCited,
-                          )}
-                          role="rowheader"
-                          title={row.hint}
-                        >
-                          {row.label}
-                        </span>
-                        {row.cells.map((cell, ci) => (
-                          <div
-                            key={`${row.id}-${matrix.agents[ci]?.id ?? ci}`}
-                            className={
-                              cell.tone === 'can'
-                                ? styles.cell
-                                : cell.tone === 'partial'
-                                  ? styles.cellPartial
-                                  : styles.cellEmpty
-                            }
-                            role="cell"
-                          >
-                            {cell.text}
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </section>
-          </div>
+          ) : null}
+
+          {scopedSwarms.length > 0 ? (
+            <section className={styles.panel} aria-label="Swarm contention">
+              <div className={styles.panelHeader}>
+                <h2 className={styles.panelTitle}>Swarm Fan-Out and Contention</h2>
+                <div className={styles.headerMetaGroup}>
+                  <span className={styles.panelMeta}>{scopedSwarms.length}</span>
+                  {scopedSwarms.length > 6 ? (
+                    <button
+                      type="button"
+                      className={styles.expandToggle}
+                      onClick={() => setSwarmsExpanded((v) => !v)}
+                    >
+                      {swarmsExpanded ? 'Show Fewer' : `Show All ${scopedSwarms.length}`}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <div className={styles.handoffList}>
+                {(swarmsExpanded ? scopedSwarms : scopedSwarms.slice(0, 6)).map((tree) => {
+                  const root = getAgentDisplay(tree.rootAgent);
+                  return (
+                    <button
+                      key={tree.rootSessionId}
+                      type="button"
+                      className={styles.handoffBtn}
+                      onClick={() =>
+                        navigateToReplay(tree.rootSessionId, tree.repoId, rangeDays)
+                      }
+                    >
+                      <span className={styles.handoffMain}>
+                        <ProjectSquircle
+                          projectKey={projectSquircleKey(tree.repoId, tree.project)}
+                          label={tree.project}
+                          size="sm"
+                        />
+                        <strong>{tree.project}</strong>
+                        <span className={styles.mutedText}>
+                          {root.shortLabel}, {tree.totalNodes} nodes, {tree.fanOut}x fan-out
+                        </span>
+                      </span>
+                      <span
+                        className={clsx(
+                          styles.handoffMeta,
+                          tree.siblingCollisionRate != null &&
+                            tree.siblingCollisionRate > 0 &&
+                            styles.toneCaution,
+                        )}
+                      >
+                        {tree.siblingCollisionRate != null
+                          ? `${fmtPct(tree.siblingCollisionRate)} collisions`
+                          : '0% collisions'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
         </div>
-      )}
+      ) : null}
+
+      {!selectedSet ? (
+        <FleetEconomicsSection
+          fleet={overview.performance.fleet}
+          autonomy={overview.performance.autonomy}
+          rangeDays={activeWindowDays}
+        />
+      ) : null}
+
+      <section
+        id={activeTab === 'models' || activeTab === 'coverage' || activeTab === 'where' ? activeTab : 'matrix'}
+        className={styles.panel}
+        aria-label="Agent breakdown"
+      >
+        <StatTabs
+          layout="underline"
+          tabs={agentTabs}
+          tabControl={tabControl}
+          tablistLabel="Agent evidence sections"
+          idPrefix="agents"
+        />
+
+        <div className={styles.tabBody} role="tabpanel" id={`agents-panel-${activeTab}`}>
+          {activeTab === 'where' ? (
+            whereRows.length === 0 ? (
+              <p className={styles.emptyBox}>No project edit volume split recorded yet.</p>
+            ) : (
+              <div className={styles.tableScroll}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th>Project</th>
+                      <th>Share</th>
+                      {firstClassAgents.map((a) => (
+                        <th key={a.agent} className={styles.numCol}>
+                          {getAgentDisplay(a.agent).shortLabel}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {whereRows.map((row) => {
+                      const proj = projectByRepoId.get(row.repoId);
+                      const shareParts = firstClassIds
+                        .map((aid) => {
+                          const found = proj?.byAgent.find((x) => x.agent === aid);
+                          return {
+                            agent: aid,
+                            value: found?.sessions ?? 0,
+                            color: getAgentDisplay(aid).colorVar,
+                            label: getAgentDisplay(aid).shortLabel,
+                          };
+                        })
+                        .filter((p) => p.value > 0);
+                      const shareTotal = shareParts.reduce((s, p) => s + p.value, 0);
+                      return (
+                        <tr
+                          key={row.repoId}
+                          className={styles.clickableRow}
+                          onClick={() => navigate('project', row.repoId)}
+                        >
+                          <td>
+                            <ProjectIdentity
+                              projectKey={projectSquircleKey(row.repoId, row.project)}
+                              label={row.project}
+                              size="sm"
+                            />
+                          </td>
+                          <td>
+                            {shareTotal > 0 ? (
+                              <span
+                                className={styles.whereShareBar}
+                                title={shareParts
+                                  .map(
+                                    (p) =>
+                                      `${p.label}: ${Math.round((p.value / shareTotal) * 100)}%`,
+                                  )
+                                  .join(', ')}
+                              >
+                                {shareParts.map((p) => (
+                                  <span
+                                    key={p.agent}
+                                    className={styles.whereShareSeg}
+                                    style={{
+                                      flexGrow: p.value,
+                                      background: p.color,
+                                    }}
+                                  />
+                                ))}
+                              </span>
+                            ) : (
+                              '--'
+                            )}
+                          </td>
+                          {row.cells.map((cell, i) => (
+                            <td key={i} className={styles.numCol}>
+                              {cell.empty ? '--' : cell.text}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : null}
+
+          {activeTab === 'models' ? (
+            modelsByAgent.size === 0 ? (
+              <p className={styles.emptyBox}>
+                No model breakdown recorded in the last {activeWindowDays} days.
+              </p>
+            ) : (
+              <div className={styles.modelsGrid}>
+                {firstClassAgents.map((a) => {
+                  const list = modelsByAgent.get(a.agent) ?? [];
+                  if (list.length === 0) return null;
+                  const meta = getAgentDisplay(a.agent);
+                  const head = list.slice(0, 4);
+                  const tail = list.slice(4);
+                  const totalWeight = list.reduce(
+                    (s, m) => s + Math.max(m.tokensTotal, m.calls, 1),
+                    0,
+                  );
+                  const stripSegs: AnnotatedStripSegment[] = head.map((m, idx) => ({
+                    key: m.model,
+                    label: formatModel(m.model),
+                    value: Math.max(m.tokensTotal, m.calls, 1),
+                    color: vizSeqColor(idx),
+                  }));
+                  if (tail.length > 0) {
+                    stripSegs.push({
+                      key: '__more_models__',
+                      label: `+${tail.length} more`,
+                      value: tail.reduce(
+                        (s, m) => s + Math.max(m.tokensTotal, m.calls, 1),
+                        0,
+                      ),
+                      color: STRIP_TAIL_FILL,
+                    });
+                  }
+                  return (
+                    <div key={a.agent} className={styles.modelCard}>
+                      <div className={styles.modelCardHead}>
+                        <ToolIcon tool={a.agent} size={14} />
+                        <strong>{meta.label}</strong>
+                      </div>
+                      {stripSegs.length > 1 ? (
+                        <div className={styles.modelStripWrap}>
+                          <AnnotatedStrip
+                            segments={stripSegs}
+                            stripHeight={10}
+                            ariaLabel={`${meta.label} model share`}
+                            legendValueFor={(seg) =>
+                              `${Math.round((seg.value / Math.max(1, totalWeight)) * 100)}%`
+                            }
+                          />
+                        </div>
+                      ) : null}
+                      <ul className={styles.modelList}>
+                        {list.slice(0, 6).map((m) => (
+                          <li key={m.model} className={styles.modelRow}>
+                            <span className={styles.modelName}>{formatModel(m.model)}</span>
+                            <span className={styles.modelVal}>
+                              {m.costUsd != null
+                                ? formatCost(m.costUsd)
+                                : `${formatTokens(m.tokensTotal)} tok`}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : null}
+
+          {activeTab === 'coverage' ? (
+            <div className={styles.tableScroll}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Stat Capability</th>
+                    {firstClassAgents.map((a) => (
+                      <th key={a.agent} className={styles.numCol}>
+                        {getAgentDisplay(a.agent).shortLabel}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {coverageRows.map((row) => (
+                    <tr key={row.id}>
+                      <td>{row.label}</td>
+                      {row.cells.map((cell, i) => (
+                        <td
+                          key={i}
+                          className={clsx(
+                            styles.numCol,
+                            cell.tone === 'can' && styles.toneClean,
+                            cell.tone === 'cannot' && styles.mutedText,
+                          )}
+                        >
+                          {cell.text}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      </section>
+      </div>
     </div>
   );
 }

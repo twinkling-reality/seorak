@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SessionSummary } from '../../../lib/apiSchemas.js';
-import type { ReplayProjectOption } from '../ReplaySelectionPanel.js';
 import {
+  type ReplayProjectOption,
   resolveSelectedProjects,
   resolveSelectedSessionIds,
   sessionsParamForSelection,

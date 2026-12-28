@@ -83,7 +83,7 @@ describe("bounded shipping chunks", () => {
       appendEvent({
         ...prompt(0),
         superSecretUnknownKey: sentinel,
-      } as SessionEvent),
+      } as unknown as SessionEvent),
     ).rejects.toThrow("event failed shared protocol validation");
     expect(() => readFileSync(eventsLogPath(), "utf8")).toThrow();
   });

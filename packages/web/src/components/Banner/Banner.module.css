@@ -110,6 +110,7 @@
   font-weight: 500;
   letter-spacing: var(--tracking-stat);
   text-transform: uppercase;
+  text-decoration: none;
   opacity: 0.72;
   transition: opacity var(--motion-fast) ease;
 }
@@ -170,6 +171,16 @@
 
 .compact .text {
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact .meta,
+.compact .action {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .compact .dismiss {

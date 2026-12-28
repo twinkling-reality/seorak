@@ -65,6 +65,7 @@ export const SEORAK_SIGNALS: WidgetSignalMeta[] = [
   // ── activity ──────────────────────────────────────────────────────────
   { id: "heatmap", name: "activity heatmap", category: "activity", dataKeys: ["hourly_distribution"] },
   { id: "hourly-effectiveness", name: "how sessions ended, by hour", category: "activity", dataKeys: ["dashboard"] },
+  { id: "machine-load", name: "machine load", category: "activity", dataKeys: ["machine_load"] },
 
   // ── codebase ──────────────────────────────────────────────────────────
   { id: "directories", name: "top directories", category: "codebase", dataKeys: ["directory_heatmap"] },

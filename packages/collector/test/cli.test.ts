@@ -1,11 +1,11 @@
 /**
  * cli.test.ts — PURE logic supporting the `seorak` CLI. NO launchctl, NO daemon,
- * NO disk: importing cli.ts never shells out (all spawnSync calls live inside
+ * NO disk: importing them never shells out (all spawnSync calls live inside
  * subcommand handlers, none of which run here).
  */
 import { describe, expect, it } from "vitest";
 import { dashboardUrl } from "../src/dashboard.ts";
-import { LAUNCHD_LABEL } from "../src/paths.ts";
+import { ACTIONS_LAUNCHD_LABEL, LAUNCHD_LABEL, actionsLaunchAgentPlistPath, actionsLogPath } from "../src/paths.ts";
 import {
   EVENTS_LOG_STALE_MS,
   HEARTBEAT_STALE_MS,
@@ -16,11 +16,43 @@ import {
   isDaemonWedged,
 } from "../src/status.ts";
 import {
+  buildActionsLaunchAgentPlist,
   buildLaunchAgentPlist,
-  initVerificationPassed,
-  resolveInitCredentials,
-} from "../src/cli.ts";
+  cliEntryPath,
+  resolveInitCodexExtraDirs,
+} from "../src/cli/launchd.ts";
+import { initVerificationPassed, resolveInitCredentials } from "../src/cli/setup.ts";
 import { mergeHooks } from "../src/install.ts";
+
+describe("resolveInitCodexExtraDirs", () => {
+  it("is absent when neither the environment nor the plist names any", () => {
+    expect(resolveInitCodexExtraDirs({}, null)).toEqual({ value: undefined, rejected: [] });
+  });
+
+  it("keeps the value a previous setup baked", () => {
+    expect(resolveInitCodexExtraDirs({}, "/a/sessions")).toEqual({
+      value: "/a/sessions",
+      rejected: [],
+    });
+  });
+
+  it("lets the environment replace it, and an empty value remove it", () => {
+    expect(
+      resolveInitCodexExtraDirs({ SEORAK_CODEX_EXTRA_DIRS: "/b/sessions/::/c/*/sessions" }, "/a"),
+    ).toEqual({ value: "/b/sessions:/c/*/sessions", rejected: [] });
+    expect(resolveInitCodexExtraDirs({ SEORAK_CODEX_EXTRA_DIRS: "" }, "/a")).toEqual({
+      value: undefined,
+      rejected: [],
+    });
+  });
+
+  it("reports refused entries so setup can stop", () => {
+    expect(resolveInitCodexExtraDirs({ SEORAK_CODEX_EXTRA_DIRS: "rel:/ok" }, null)).toEqual({
+      value: "/ok",
+      rejected: ["rel"],
+    });
+  });
+});
 
 describe("buildLaunchAgentPlist", () => {
   const plist = buildLaunchAgentPlist({
@@ -36,6 +68,26 @@ describe("buildLaunchAgentPlist", () => {
     expect(plist.startsWith('<?xml version="1.0"')).toBe(true);
     expect(plist).toContain("<!DOCTYPE plist PUBLIC");
     expect(plist.trimEnd().endsWith("</plist>")).toBe(true);
+  });
+
+  it("names the lifecycle directory only when one is set", () => {
+    // Without it the daemon looks for its lease, and for a purge, in the default place.
+    const actions = {
+      nodeBin: "/usr/local/bin/node",
+      cliPath: "/seorak/bin/seorak.mjs",
+      watchPath: "/state/actions/inbox",
+      stdoutPath: "/state/runner.log",
+      stderrPath: "/state/runner.log",
+      stateDir: "/state",
+    };
+    const daemon = { ...actions, daemonPath: "/seorak/bin/daemon.mjs" };
+    const line = "\t\t<key>SEORAK_CONTROL_DIR</key>\n\t\t<string>/control &amp; more</string>\n";
+    for (const text of [
+      buildLaunchAgentPlist({ ...daemon, controlDir: "/control & more" }),
+      buildActionsLaunchAgentPlist({ ...actions, controlDir: "/control & more" }),
+    ]) expect(text).toContain(line);
+    expect(buildLaunchAgentPlist(daemon)).not.toContain("SEORAK_CONTROL_DIR");
+    expect(buildActionsLaunchAgentPlist(actions)).not.toContain("SEORAK_CONTROL_DIR");
   });
 
   it("carries the Label", () => {
@@ -110,6 +162,20 @@ describe("buildLaunchAgentPlist", () => {
     expect(p).toContain("<string>com.example.test</string>");
   });
 
+  it("bakes SEORAK_CODEX_EXTRA_DIRS only when there are extra roots", () => {
+    expect(plist).not.toContain("SEORAK_CODEX_EXTRA_DIRS");
+    const p = buildLaunchAgentPlist({
+      nodeBin: "/node",
+      daemonPath: "/d.mjs",
+      stdoutPath: "/o",
+      stderrPath: "/e",
+      stateDir: "/state",
+      codexExtraDirs: "/u/.h/codex-home/sessions:/u/.h/codex-confined/*/sessions",
+    });
+    expect(p).toContain("<key>SEORAK_CODEX_EXTRA_DIRS</key>");
+    expect(p).toContain("<string>/u/.h/codex-home/sessions:/u/.h/codex-confined/*/sessions</string>");
+  });
+
   it("omits SEORAK_INGEST_KEY from the env when no ingest key is given", () => {
     // The default `plist` above was built without an ingestKey → open/local worker.
     expect(plist).not.toContain("SEORAK_INGEST_KEY");
@@ -162,6 +228,66 @@ describe("buildLaunchAgentPlist", () => {
     expect(p).toContain(
       "<key>SEORAK_READ_KEY</key>\n\t\t<string></string>",
     );
+  });
+});
+
+describe("buildActionsLaunchAgentPlist", () => {
+  const plist = buildActionsLaunchAgentPlist({
+    nodeBin: "/usr/local/bin/node",
+    cliPath: "/Users/me/seorak/packages/collector/bin/seorak.mjs",
+    watchPath: "/Users/me/.seorak/actions/inbox",
+    stdoutPath: "/Users/me/.seorak/actions/runner.log",
+    stderrPath: "/Users/me/.seorak/actions/runner.log",
+    stateDir: "/Users/me/.seorak",
+  });
+
+  it("is well-formed plist XML carrying the actions label and seorak reclaim run arguments", () => {
+    expect(plist.startsWith('<?xml version="1.0"')).toBe(true);
+    expect(plist).toContain("<!DOCTYPE plist PUBLIC");
+    expect(plist.trimEnd().endsWith("</plist>")).toBe(true);
+    expect(plist).toContain(`<key>Label</key>\n\t<string>${ACTIONS_LAUNCHD_LABEL}</string>`);
+    expect(plist).toContain(
+      "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/local/bin/node</string>\n\t\t<string>/Users/me/seorak/packages/collector/bin/seorak.mjs</string>\n\t\t<string>reclaim</string>\n\t\t<string>run</string>\n\t</array>",
+    );
+    expect(cliEntryPath("/opt/seorak/dist")).toBe("/opt/seorak/dist/seorak.mjs");
+    expect(actionsLaunchAgentPlistPath()).toMatch(/Library\/LaunchAgents\/app\.seorak\.actions\.plist$/);
+    expect(actionsLogPath("/Users/me/.seorak")).toBe("/Users/me/.seorak/actions/runner.log");
+  });
+
+  it("watches the action inbox on demand with neither KeepAlive nor RunAtLoad", () => {
+    expect(plist).toContain(
+      "<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Users/me/.seorak/actions/inbox</string>\n\t</array>",
+    );
+    expect(plist).not.toContain("KeepAlive");
+    expect(plist).not.toContain("RunAtLoad");
+    expect(plist).toContain("<key>StandardOutPath</key>\n\t<string>/Users/me/.seorak/actions/runner.log</string>");
+    expect(plist).toContain("<key>StandardErrorPath</key>\n\t<string>/Users/me/.seorak/actions/runner.log</string>");
+  });
+
+  it("bakes SEORAK_DIR only and never worker URLs or credentials", () => {
+    expect(plist).toContain("<key>SEORAK_DIR</key>\n\t\t<string>/Users/me/.seorak</string>");
+    expect(plist).not.toContain("SEORAK_WORKER_URL");
+    expect(plist).not.toContain("SEORAK_INGEST_KEY");
+    expect(plist).not.toContain("SEORAK_READ_KEY");
+    expect(plist).not.toContain("SEORAK_CODEX_EXTRA_DIRS");
+  });
+
+  it("XML-escapes special characters and honors a custom label", () => {
+    const escaped = buildActionsLaunchAgentPlist({
+      nodeBin: "/bin/node",
+      cliPath: "/a&b/seorak.mjs",
+      watchPath: "/s<t>/actions/inbox",
+      stdoutPath: "/s\"o\"/runner.log",
+      stderrPath: "/s'e'/runner.log",
+      stateDir: "/s&d",
+      label: "com.example.actions",
+    });
+    expect(escaped).toContain("<string>com.example.actions</string>");
+    expect(escaped).toContain("/a&amp;b/seorak.mjs");
+    expect(escaped).toContain("/s&lt;t&gt;/actions/inbox");
+    expect(escaped).toContain("/s&quot;o&quot;/runner.log");
+    expect(escaped).toContain("/s&apos;e&apos;/runner.log");
+    expect(escaped).toContain("<string>/s&amp;d</string>");
   });
 });
 
@@ -309,13 +435,27 @@ describe("initVerificationPassed", () => {
         serviceLoaded: false,
       }),
     ).toBe(true);
+    expect(
+      initVerificationPassed({
+        ...passing,
+        actionsServiceLoaded: false,
+      }),
+    ).toBe(false);
+    expect(
+      initVerificationPassed({
+        ...passing,
+        serviceRequired: false,
+        actionsServiceLoaded: false,
+      }),
+    ).toBe(true);
   });
 });
 
 describe("dashboardUrl", () => {
-  it("points a local worker at the Vite dev server (no bundled UI locally)", () => {
-    expect(dashboardUrl("http://localhost:8787")).toBe("http://localhost:5173");
-    expect(dashboardUrl("http://127.0.0.1:8787")).toBe("http://localhost:5173");
+  it("points loopback installs at the collector loopback dashboard on port 4317", () => {
+    expect(dashboardUrl("http://localhost:8787")).toBe("http://127.0.0.1:4317");
+    expect(dashboardUrl("http://127.0.0.1:8787")).toBe("http://127.0.0.1:4317");
+    expect(dashboardUrl("")).toBe("http://127.0.0.1:4317");
   });
 
   it("uses the worker URL itself for a deployed worker (it serves the dashboard)", () => {
@@ -326,11 +466,11 @@ describe("dashboardUrl", () => {
 });
 
 describe("evaluateHooks", () => {
-  it("ok when all six events are bound", () => {
+  it("ok when all eight events are bound", () => {
     const settings = mergeHooks({}, "/bin").settings;
     const check = evaluateHooks(settings);
     expect(check.ok).toBe(true);
-    expect(check.present).toHaveLength(6);
+    expect(check.present).toHaveLength(8);
     expect(check.missing).toEqual([]);
   });
 
@@ -340,13 +480,13 @@ describe("evaluateHooks", () => {
     delete (partial.hooks as Record<string, unknown>).PostToolUseFailure;
     const check = evaluateHooks(partial);
     expect(check.ok).toBe(false);
-    expect(check.present).toHaveLength(5);
+    expect(check.present).toHaveLength(7);
     expect(check.missing).toEqual(["PostToolUseFailure"]);
   });
 
-  it("not-ok with all six missing on an empty/null settings object", () => {
+  it("not-ok with all eight missing on an empty/null settings object", () => {
     expect(evaluateHooks({}).ok).toBe(false);
-    expect(evaluateHooks(null).missing).toHaveLength(6);
+    expect(evaluateHooks(null).missing).toHaveLength(8);
   });
 });
 

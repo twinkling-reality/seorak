@@ -218,7 +218,7 @@ describe('the identity sentence composes for whichever rhythm insight leads', ()
     const p = compileSnapshotToPresentation(snap, AT_UTC);
 
     const daypart = p.insights.find((i) => i.id === 'daypart');
-    expect(daypart?.linkedTerm).toBe('evening developer');
-    expect(proseText(p.prose as never)).toMatch(/you’ve been an/);
+    expect(daypart?.linkedTerm).toBe('evening window');
+    expect(proseText(p.prose as never)).toMatch(/your sessions ran in an/);
   });
 });

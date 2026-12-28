@@ -24,9 +24,23 @@ export type ChatSurface = "web" | "terminal" | "mobile";
 
 export type ChatRole = "user" | "assistant" | "system";
 
-/** The aggregate windows chat can ground against — the same 7/30/90 set as the
- *  dashboard date picker and `GET /overview?days=`. */
-export type ChatWindowDays = 7 | 30 | 90;
+/** The aggregate windows chat can ground against — 1d (today / trailing 24h)
+ *  plus the 7/30/90 dashboard windows (`GET /overview?days=`). */
+export type ChatWindowDays = 1 | 7 | 30 | 90;
+
+/** Which tier produced a grounded chat answer. */
+export type ChatGroundingMode = "deterministic" | "local-model" | "byok" | "hosted";
+
+/** Dashboard routes a citation chip can navigate to directly. */
+export type ChatCitationRoute =
+  | "overview"
+  | "project"
+  | "replay"
+  | "agents"
+  | "compare"
+  | "model"
+  | "footprint"
+  | "settings";
 
 /**
  * StatCitation — one stat an answer is grounded in. `signalId` keys into
@@ -47,6 +61,14 @@ export interface StatCitation {
   windowDays?: ChatWindowDays;
   /** Set when the citation is about one session (drill anchor). */
   sessionId?: SessionId;
+  /** Optional machine-salted repo id when the citation anchors one project. */
+  repoId?: string;
+  /** Optional dashboard view to drill into directly. */
+  route?: ChatCitationRoute;
+  /** Optional section/tab/detail anchor within `route` (e.g. "models", "accounts", "cost"). */
+  section?: string;
+  /** Optional secondary repoId when linking to a repo-vs-repo Compare view. */
+  compareRepoId?: string;
 }
 
 export interface ChatMessage {
@@ -59,6 +81,12 @@ export interface ChatMessage {
   createdAt: IsoTimestamp;
 }
 
+/** Compact prior turn sent by a client for multi-turn follow-up resolution. */
+export interface ChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 /** Per-request grounding context a surface sends alongside the question. */
 export interface ChatContext {
   /** The window the surface is currently showing (the dashboard range pills);
@@ -68,6 +96,13 @@ export interface ChatContext {
   /** Surface-local route/screen for context (e.g. "overview"), never a path
    *  from the user's machine. */
   route?: string;
+  /** Optional active repoId when asking from a project, replay, or scoped model screen. */
+  repoId?: string;
+  /** Optional active sessionId when asking from a single session replay. */
+  sessionId?: SessionId;
+  /** The IANA time zone that "today" and "yesterday" mean. Without one the local chat takes
+   *  UTC days, and the hosted chat answers for the last seven days and says so. */
+  timeZone?: string;
 }
 
 export interface ChatRequest {
@@ -75,9 +110,48 @@ export interface ChatRequest {
   /** Continue an existing thread; omitted on the first turn. */
   conversationId?: string;
   context?: ChatContext;
+  /** Optional bounded recent turns for multi-turn context resolution. */
+  history?: ChatHistoryTurn[];
 }
 
 export interface ChatResponse {
   message: ChatMessage;
   conversationId: string;
+  /** Synthesis tier that answered this turn. */
+  mode?: ChatGroundingMode;
+  /** Context-aware follow-up questions grounded in the current answer. */
+  suggestedFollowUps?: string[];
+  /** Content-free Seorak read surfaces consulted for this turn (e.g. "/overview"). */
+  groundedSources?: string[];
+  /** Present when optional model synthesis failed and degraded transparently to Layer A. */
+  fallbackNote?: string;
+}
+
+/** Optional local loopback synthesis provider configuration (stored mode 0600 on disk). */
+export type LocalChatProviderKind =
+  | "deterministic"
+  | "ollama"
+  | "openai-compatible"
+  | "openai"
+  | "anthropic";
+
+/** Public non-secret view returned by `GET /chat/config` on the loopback plane. */
+export interface LocalChatConfigView {
+  provider: LocalChatProviderKind;
+  /** Base URL for local Ollama or OpenAI-compatible servers. */
+  endpoint: string | null;
+  model: string | null;
+  /** Whether a local BYOK key is stored on disk; the secret is never returned. */
+  hasApiKey: boolean;
+  /** Masked tail hint (e.g. "...4a9f") for visual confirmation. */
+  keyHint: string | null;
+}
+
+/** Patch body accepted by `PUT /chat/config` on the loopback plane. */
+export interface LocalChatConfigPatch {
+  provider?: LocalChatProviderKind;
+  endpoint?: string | null;
+  model?: string | null;
+  /** Non-empty string sets a key, null clears it, undefined leaves it unchanged. */
+  apiKey?: string | null;
 }

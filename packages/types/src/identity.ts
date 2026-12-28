@@ -109,6 +109,8 @@ export const TOOL_IDENTITY: Record<string, ToolIdentityEntry> = {
   windsurf: { label: "Windsurf", brandColor: "#0f8b7b" },
   vscode: { label: "VS Code", brandColor: "#0078d4" },
   codex: { label: "Codex", brandColor: "#10a37f" },
+  antigravity: { label: "Antigravity", brandColor: "#6366f1" },
+  geminicli: { label: "Gemini CLI", brandColor: "#3b82f6" },
   aider: { label: "Aider", brandColor: "#297a4a" },
   amazonq: { label: "Amazon Q", brandColor: "#5b36d6" },
   jetbrains: { label: "JetBrains", brandColor: "#f97316" },
@@ -165,6 +167,9 @@ export const TOOL_ALIASES: Record<string, string> = {
   visualstudiocode: "vscode",
   githubcopilot: "copilot",
   codexcli: "codex",
+  gemini: "geminicli",
+  googleantigravity: "antigravity",
+  antigravitycli: "antigravity",
   goosebyblock: "goose",
   ampbysourcegraph: "amp",
   codybysourcegraph: "cody",
@@ -181,6 +186,8 @@ export const TOOL_ALIASES: Record<string, string> = {
  *  ("jetbrainsaiassistant"). Longest first: order is the tie-break, so this must
  *  stay a list and never become an object. Prefer an ALIAS when one will do. */
 export const TOOL_PARTIAL_MATCHES: ReadonlyArray<{ substring: string; key: string }> = [
+  { substring: "antigravity", key: "antigravity" },
+  { substring: "geminicli", key: "geminicli" },
   { substring: "jetbrains", key: "jetbrains" },
   { substring: "amazonq", key: "amazonq" },
   { substring: "windsurf", key: "windsurf" },
@@ -250,6 +257,48 @@ export function resolveToolIdentity(toolId: string | null | undefined): Resolved
 /** True when `toolId` resolves to a tool we actually know (not a fallback). */
 export function isKnownTool(toolId: string | null | undefined): boolean {
   return resolveToolIdentity(toolId).known;
+}
+
+/**
+ * Distinct 2-character monograms for shipped agents so tools sharing an initial
+ * ("Claude Code", "Codex", "Cursor") never collapse to a single "C" glyph.
+ * Keyed by canonical `TOOL_IDENTITY` id.
+ */
+export const TOOL_MONOGRAMS: Readonly<Record<string, string>> = {
+  claude: "CC",
+  codex: "CX",
+  antigravity: "AG",
+  geminicli: "GM",
+  cursor: "CU",
+  opencode: "OC",
+};
+
+/**
+ * Resolve a deterministic 2-character uppercase monogram for any agent or
+ * external orchestrator id, with zero vendored trademark imagery.
+ */
+export function resolveToolMonogram(toolId: string | null | undefined): string {
+  const resolved = resolveToolIdentity(toolId);
+  const canonical = TOOL_MONOGRAMS[resolved.id];
+  if (canonical) return canonical;
+
+  const source = resolved.known ? resolved.label : String(toolId || resolved.label);
+  const words = source
+    .trim()
+    .split(/[\s._-]+/)
+    .filter((word) => word.length > 0);
+  if (words.length >= 2) {
+    return `${words[0]!.charAt(0)}${words[1]!.charAt(0)}`.toUpperCase();
+  }
+  const single = words[0] ?? "";
+  if (single.length === 0) return "AG";
+  for (let i = 1; i < single.length; i += 1) {
+    const ch = single.charAt(i);
+    if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9")) {
+      return `${single.charAt(0)}${ch}`.toUpperCase();
+    }
+  }
+  return single.slice(0, 2).toUpperCase();
 }
 
 /** Registry self-check: alias and partial-match targets that name no entry.

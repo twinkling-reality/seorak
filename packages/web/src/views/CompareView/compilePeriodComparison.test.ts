@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { OverviewSnapshot, ProjectRollup } from '@seorak/types';
-import { DEFAULT_THRESHOLDS } from '@seorak/types';
+import {
+  DEFAULT_THRESHOLDS,
+  emptyIntegrityReading,
+  emptyMachineReading,
+  emptyPerformanceSnapshot,
+} from '@seorak/types';
 
 import { compilePeriodComparison } from './compilePeriodComparison.js';
 
@@ -69,6 +74,9 @@ function overviewWithRange(days: 7 | 30 | 90): OverviewSnapshot {
       commitStats: null,
       filesInPlay: null,
     },
+    machine: emptyMachineReading(),
+    integrity: emptyIntegrityReading(),
+    performance: emptyPerformanceSnapshot(),
   };
 }
 

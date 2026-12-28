@@ -16,7 +16,23 @@ import type { ResolvedSessionCapabilities } from "./capabilities.ts";
 import type { InterventionThresholds } from "./intervention.ts";
 import type { SessionSummary } from "./summary.ts";
 import type { UsageAllowance } from "./usage-allowance.ts";
+import type { UsagePartial } from "./usage-partial.ts";
 import type { NotificationAvailability } from "./notification-availability.ts";
+import type { MachineReadingSnapshot } from "./machine.ts";
+import type {
+  IntegrityReadingSnapshot,
+  ProjectIntegrityRollup,
+} from "./integrity.ts";
+import type { PeriodDelta } from "./primitives.ts";
+export type { PeriodDelta } from "./primitives.ts";
+
+/** What a period cost, beside the period before it. */
+export interface CostDelta extends PeriodDelta {
+  /** What `previous` lacks. Absent when it lacks nothing, or when there is none. With this or
+   *  with the mark of the period itself the two are no measure of a rise or a fall. */
+  previousPartial?: UsagePartial;
+}
+import type { PerformanceSnapshot } from "./performance.ts";
 
 /**
  * OverviewSnapshot — a people-ranking-free aggregate family for the web
@@ -57,6 +73,20 @@ export interface OverviewSnapshot {
   activity: ActivitySnapshot;
   tools: ToolsSnapshot;
   codebase: CodebaseSnapshot;
+  /** Whole-machine hardware, saturation windows, project/agent CPU spend, and heavy
+   *  commands over `rangeDays`. Always present as a plain object; leaf fields stay
+   *  honest-empty (`null` / `[]`) until local machine observations arrive. */
+  machine: MachineReadingSnapshot;
+  /** Deterministic run verification receipts, diff hygiene totals, cross-agent
+   *  rescues, live file collisions, and subagent execution trees over `rangeDays`
+   *  (ADR 010). Always present as a plain object; honest-empty until measured. */
+  integrity: IntegrityReadingSnapshot;
+  /** Six compounding agentic performance stats over `rangeDays`: context-depth
+   *  inflection and cache-expiry tax, autonomy span and time split, exploration
+   *  ratio and orientation cost, verification loop depth and outcome-conditioned
+   *  undo context, subagent fleet fan-out economics, and the cost of runs that
+   *  landed a commit. Always present; leaf fields remain honest-empty until measured. */
+  performance: PerformanceSnapshot;
 
   /** Content-free watch applicability from resident session capability facts.
    * Optional only for rolling compatibility with a worker predating the field;
@@ -84,36 +114,34 @@ export interface OverviewSnapshot {
 /** Per-day point. Filled from the retained D1 event log (assembleDailyTrends over
  *  session.start + tool.call rows); the array is empty (not zero-filled) only until
  *  in-window rows accrue — widgets render an honest empty state, never a fake flat
- *  line. Carries ONLY the two
- *  members a rendered widget needs: `sessions` (the `sessions` trend) and
- *  `costUsd` (the `cost` trend). Per-day `tokensTotal`/`toolCalls` members were
- *  REMOVED — no widget renders a daily token or daily tool-call trend, so they
- *  would be unrendered fields. Re-add only alongside a named trend widget. */
+ *  line. The web draws `sessions` (the `sessions` trend) and `costUsd` (the `cost`
+ *  trend); `tokensTotal` names its own readers. A per-day `toolCalls` member was
+ *  removed because nothing renders it. Re-add it only alongside a named trend widget. */
 export interface DailyPoint {
   /** ISO date YYYY-MM-DD. Bucketed by EACH EVENT's own `at` date, NOT by session
-   *  start — a midnight-spanning session splits across days. */
+   *  start: a midnight-spanning session splits across days. The date is in UTC, or in the
+   *  zone that the answer's `dayList` names. */
   day: string;
   sessions: number;
   /** null when no cost was measured that day (never 0 as a stand-in). */
   costUsd: number | null;
   /** Input+output tokens that day (cache excluded), summed across per-call
    *  `models[]` rows AND each tool's session carrier; 0 means neither carrier
-   *  measured tokens that day. Optional because the web widget layer never
-   *  carried it, and NOTHING READS IT AT ALL since the menu bar went on
-   *  2026-08-08. Still emitted; dropping it is a wire-contract decision
-   *  (reference/menubar-purpose-decision.md, "What the removal orphaned"). */
+   *  measured tokens that day. Absent when all usage of the day was left out
+   *  (`usageCountedSince`), and in the web widget layer, which never carried it.
+   *  The phone draws a project's days (apps/mobile/src/lib/statMark.ts), and the
+   *  chat adds up the global ones. */
   tokensTotal?: number;
-}
-
-export interface PeriodDelta {
-  current: number;
-  /** null suppresses the delta pill entirely (first period / no prior). */
-  previous: number | null;
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
 }
 
 export interface UsageSnapshot {
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
   /** Immediate scalars, summed over the sessions currently held in KV within the
-   *  window. `sessions` feeds the `sessions` scalar; `toolCalls` feeds the
+   *  window. `toolCalls` counts only the calls of the window, also of a session
+   *  that began before it. `sessions` feeds the `sessions` scalar; `toolCalls` feeds the
    *  tool-mix summary row. A window `tokensTotal` aggregate was REMOVED — no
    *  widget renders a window token total (token throughput is a live-surface /
    *  mobile metric, not a web widget). Per-session token/cache figures remain on
@@ -162,7 +190,8 @@ export interface UsageSnapshot {
     /** sessions that reported any cost (for the "--" honesty gate). */
     sessionsWithCost: number;
     /** True when a session that COULD price its work (cost:'estimated') was excluded
-     *  from `totalUsd` because no price could be derived (an unpriced model). The
+     *  from `totalUsd` because no price could be derived (an unpriced model), or
+     *  because usage that an older version counted was left out of it. The
      *  total then UNDERSTATES spend; surfaces mark it "partial", never present it as
      *  complete. Intentionally omitted when false so a complete total carries no
      *  redundant marker; the web normalizes that sparse current representation. */
@@ -191,9 +220,11 @@ export interface UsageSnapshot {
      *  held in KV; delta.previous is filled from the retained D1 event log — the
      *  prior window [now-2*range, now-range) is summed via windowedCostFromRows
      *  (KV holds latest state only and cannot reconstruct a prior window). `previous`
-     *  is null (whole pill suppressed) only when the prior or current window had no
-     *  measured cost — never as a stand-in for a missing log. */
-    delta: PeriodDelta | null;
+     *  is null (whole pill suppressed) when the prior window had no measured cost, when
+     *  either lacks usage, and when `cacheWritesCompare` says that the same work has another
+     *  price in the two. Without a measured cost of the
+     *  current window the whole delta is null. */
+    delta: CostDelta | null;
   };
   /** Edit-tool line delta over the window, summed from tool.call rows that carry
    *  the collector's ON-MACHINE derivation (ToolCallEvent.linesAdded/linesRemoved
@@ -241,7 +272,7 @@ export interface UsageSnapshot {
   /** Window cost ÷ edit-family tool.calls (rows carrying the on-machine line
    *  derivation). null — never $0 — when either side is unmeasured (no costed
    *  rows, or no edit calls in window). A deliberate 2026-06-09 reversal of the
-   *  CAPTURE-PRINCIPLE "stays refused" call — decided by Glendon. @grounding cost */
+   *  CAPTURE-PRINCIPLE "stays refused" call — explicit product decision. @grounding cost */
   costPerEdit: number | null;
 }
 
@@ -328,6 +359,8 @@ export interface ProjectRollup {
    *  silent-zero ban, mirroring AgentRollup.costUsd. A repo whose sessions are all
    *  `cost: 'none'` (or measured exactly $0) reads honest-empty, not a fabricated $0. */
   costUsd: number | null;
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
   lastEventAt: IsoTimestamp;
   /** Per-repo tool error rate (errored ÷ calls-that-returned a flag), the same
    *  definition as the global `tools.callStats.errorRate` grouped by repo. null
@@ -352,7 +385,7 @@ export interface ProjectRollup {
    *  the hybrid `costUsd` headline). null when this repo had no priced row in the
    *  current window (no trend to show); `previous` null when the prior window had none
    *  (the delta pill is suppressed, never a fabricated 0). */
-  costDelta: { current: number; previous: number | null } | null;
+  costDelta: CostDelta | null;
   /** Per-repo session end-reason breakdown (the same lifecycle reasons as the
    *  global `outcomes.endReasons`, grouped by this repo). Honest-empty [] until a
    *  session in this repo ends with a recorded reason. */
@@ -473,9 +506,11 @@ export interface ProjectRollup {
    *  dirHeat top-N cap — the true denominator so a merged directory `share` divides by
    *  the real total, not the sum of capped rows. 0 until a dir-signalled edit accrues. */
   dirEditsTotal?: number;
-  /** Commits landed during this repo's tracked sessions (session.delta commitsLanded
-   *  summed — the same rows shipRate judges). null (never 0) when no in-window delta
-   *  measured it, mirroring the global CommitStats.commitsFromSessions honest-empty. */
+  /** Commits landed in the window during this repo's tracked sessions (the same
+   *  session.delta rows shipRate judges). A session counts each of its commits once,
+   *  however often it ended; two sessions open at once both count a commit that landed
+   *  then. null (never 0) when no session's commits are known, mirroring the global
+   *  CommitStats.commitsFromSessions honest-empty. */
   commitsFromSessions?: number | null;
   /** Edit-tool line volume over this repo's window (added / removed) plus the prior
    *  window's added leg for the delta pill — the same definition as the global
@@ -487,6 +522,8 @@ export interface ProjectRollup {
   workMix?: RepoWorkMix;
   /** Intervention fires in this repo over the window (attention pillar); 0 is real. */
   interventionFires?: number;
+  /** Per-repo run verification & rescue summary over `rangeDays` (ADR 010). */
+  integrity?: ProjectIntegrityRollup;
 }
 
 /**
@@ -565,8 +602,8 @@ export interface CommitStats {
   linesAdded: number;
   linesDeleted: number;
   generatedLinesExcluded: number;
-  /** Commits landed during tracked sessions (session.delta.commitsLanded summed
-   *  over the overview window). null when no delta row measured it. */
+  /** Commits landed in the overview window during tracked sessions, each session
+   *  counting each of its own once. null when no session's commits are known. */
   commitsFromSessions: number | null;
 }
 
@@ -599,7 +636,8 @@ export interface OutcomesSnapshot {
    *  denominator is `endedCount`. */
   endReasons: EndReasonCount[];
   /** Sessions currently active vs ended in window. Summed from the sessions
-   *  currently held in KV. */
+   *  currently held in KV. 30 minutes of silence end a session here, also one that
+   *  waits for the developer and is still on the live board. */
   activeCount: number;
   endedCount: number;
   /** Becomes populated when the worker computes stuck (cron). Until then
@@ -642,11 +680,11 @@ export interface OutcomesSnapshot {
    *  imply a success rate. null only until a qualifying ended session accrues
    *  (never 0 as a stand-in). */
   oneShotRate: number | null;
-  /** Share of ENDED sessions that SHIPPED — a commit landed during the session
-   *  (`session.delta.commitsLanded > 0`) — over sessions whose delta could
-   *  determine it. The first git ground-truth "did the work land?" 0..1 (UI ×100);
-   *  null until session.delta events with a known start HEAD land (never 0 as a
-   *  stand-in). @grounding outcome */
+  /** Share of the sessions that ENDED in the window and landed a commit in it, over
+   *  those whose commits in it are known. A session counts once however often it ended.
+   *  The first git ground-truth "did the work land?" 0..1 (UI ×100); null until
+   *  session.delta events with a known start HEAD land (never 0 as a stand-in).
+   *  @grounding outcome */
   shipRate: number | null;
   /** On-branch LINE-survival — "did the work LAST?", one layer deeper than
    *  shipRate's "did it land?". The daemon re-checks each matured session's
@@ -741,7 +779,7 @@ export interface LineSurvivalRollup {
  * within a day, only reasons with count > 0 are listed. LIFECYCLE, not completion.
  */
 export interface DailyEndReasons {
-  /** ISO date YYYY-MM-DD. */
+  /** ISO date YYYY-MM-DD: in UTC, or in the zone that the answer's `dayList` names. */
   day: string;
   reasons: EndReasonCount[];
 }
@@ -866,9 +904,9 @@ export interface RepoTemperature {
 }
 
 export interface ActivitySnapshot {
-  /** 7×24 session-count grid from each session.start's `at`. Filled from the
-   *  retained D1 event log via queryHourlyDistribution; empty only until in-window
-   *  session.start rows accrue. */
+  /** 7×24 grid of the sessions that started in the window. Each counts once, at its first
+   *  session.start in the window, however often it is resumed or compacted. One that goes on
+   *  the next day marks only that first hour. Empty until in-window starts accrue. */
   hourlyDistribution: HourBucket[];
   /** Per-agent clock-hour activity: tool.call counts bucketed by UTC hour, from
    *  the SAME single tool.call scan the other aggregates ride (zero extra reads).
@@ -909,12 +947,11 @@ export interface ToolsSnapshot {
    *  (fabrication). `[]` only until in-window tool.call rows accrue; the `tool-mix`
    *  widget renders empty until then. */
   byTool: ToolCallRollup[];
-  /** Aggregate call stats. `totalCalls` is the only one of these summed from the
-   *  sessions currently held in KV (sum of `toolCallCount` over resident
-   *  sessions). `errorRate` is derived from the retained D1 event log's tool.call
+  /** Aggregate call stats. `totalCalls` is the calls of the period, of every session
+   *  that `usage.totals.sessions` looks at. `errorRate` is derived from the retained D1 event log's tool.call
    *  rows (errorRateFromRows over the collector's boolean `errored` flag, which
-   *  keys off which hook fired — PostToolUse vs PostToolUseFailure — not output
-   *  parsing). null only until a call has returned an honest boolean flag (rows
+   *  keys off which hook fired, PostToolUse or PostToolUseFailure, and is absent on
+   *  a check without a known result). null only until a call has returned an honest boolean flag (rows
    *  from pre-`errored` collectors carry no signal); never 0 as a stand-in. */
   callStats: {
     totalCalls: number;
@@ -976,16 +1013,19 @@ export interface ToolsSnapshot {
    *  collector's verificationKind/verificationPassed flags in the retained log.
    *
    *  A RATE NEEDS BOTH LEGS. Claude Code's Bash `tool_response` carries no
-   *  exit_code, but which-hook-fired IS the result signal: PostToolUse fires only
-   *  on exit 0, and a non-zero exit routes to PostToolUseFailure instead
+   *  exit_code, but the hook that fired tells the result: PostToolUseFailure for a
+   *  non-zero exit, PostToolUse for the rest, where a command that went to the
+   *  background or was cut off says so and counts without a result
    *  (anthropics/claude-code#6371, closed "not planned"). Until 2026-07-09 the
    *  collector recorded only the FAILURE leg, so `passRate` was pinned at 0/null
    *  (measured: 3,034 passing runs carried no `verificationPassed` at all against
-   *  37 recorded failures). `classifyVerificationCall` now records both legs.
+   *  37 recorded failures). The collector now records both legs.
    *
-   *  TRANSITION: rows already in the retained log carry no result for passing
-   *  runs, so `passRate` is a LOWER BOUND until the retention window has rolled
-   *  past 2026-07-09. It understates, never overstates.
+   *  A call says its result with `errored`, with `verificationPassed`, or with both,
+   *  and `errored: true` overrules a claimed pass. So the passing runs from before
+   *  2026-07-09, which carry only `errored: false`, count as passed. Hosted rollups
+   *  folded before `errored` was read leave them out, and there `passRate` is a
+   *  LOWER BOUND.
    *
    *  MULTI-TOOL: a tool that can observe only ONE leg must not populate this at
    *  all. Codex is the mirror hazard: its PostToolUse fires only on success and it
@@ -1000,8 +1040,8 @@ export interface VerificationRollup {
   /** 0..1 fraction of runs that PASSED, over runs that returned a result (UI
    *  multiplies by 100); null when no run of this kind reported a result. Both
    *  legs are recorded as of 2026-07-09 (PostToolUse => pass, PostToolUseFailure
-   *  => fail), so this is a real rate going forward, and a LOWER BOUND over rows
-   *  logged before then. See the ToolsSnapshot.verification comment. */
+   *  => fail), so this is a real rate. It can be a LOWER BOUND over hosted rollups
+   *  of earlier rows. See the ToolsSnapshot.verification comment. */
   passRate: number | null;
   /** Runs of this kind that returned a result (the honest denominator). */
   runs: number;
@@ -1054,6 +1094,8 @@ export interface AgentModelRollup {
   calls: number;
   tokensTotal: number;
   costUsd: number | null;
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
 }
 
 /** One (agent, day) activity point for the Agents history chart. PAST ACTIVITY
@@ -1063,13 +1105,16 @@ export interface AgentModelRollup {
  *  session.tokens carrier). Null when unmeasured; 0 only when measured zero. */
 export interface AgentDailyPoint {
   agent: AgentId;
-  /** ISO date YYYY-MM-DD, bucketed by each event's OWN `at` date (UTC). */
+  /** ISO date YYYY-MM-DD, bucketed by each event's OWN `at` date: in UTC, or in the zone
+   *  that the answer's `dayList` names. */
   day: string;
   /** Distinct sessions STARTED that day. */
   sessions: number;
   lines: { added: number; removed: number } | null;
   /** Input+output tokens that day for this agent. Null when unmeasured. */
   tokensTotal: number | null;
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
 }
 
 /**
@@ -1142,7 +1187,8 @@ export interface AgentOutcomeRollup {
    *  when the agent cannot price its work at all (`capabilities.cost === 'none'`, which is
    *  Codex today) or when no rated session reported a price. */
   ratedCostUsd: number | null;
-  /** ratedCostUsd / linesSurviving. `null` whenever either leg is missing. NEVER $0: a
+  /** ratedCostUsd / linesSurviving. `null` whenever either leg is missing, or when a rated
+   *  session used a model without a price, so that the cost is only a part. NEVER $0: a
    *  `$0.00 per surviving line` for an agent that cannot report cost would read as "free",
    *  which is the most damaging lie available on this surface (ADR-H8). */
   costPerSurvivingLine: number | null;
@@ -1175,6 +1221,8 @@ export interface AgentRollup {
   tokensTotal: number;
   /** null when no session for this agent reported cost — never 0 as a stand-in. */
   costUsd: number | null;
+  /** What its sums lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
   /**
    * Edit-tool line volume for this agent (on-machine derivation from `tool.call`
    * linesAdded/linesRemoved). The fairest cross-tool compare surface

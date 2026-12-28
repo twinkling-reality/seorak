@@ -25,8 +25,8 @@ on:
         type: choice
         # Dependency order. The collector CLI (published as the unscoped
         # `seorak`, formerly `@seorak/collector`) depends on @seorak/dashboard at
-        # an exact 0.1.0 and on @seorak/types at ^0.1.0, so it publishes last or
-        # a registry install of it resolves nothing.
+        # an exact version and on @seorak/types by caret range, so it publishes
+        # last or a registry install of it resolves nothing.
         options:
           - "@seorak/types"
           - "@seorak/dashboard"

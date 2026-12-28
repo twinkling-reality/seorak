@@ -156,5 +156,7 @@ export function buildDemoReplay(session: SessionSummary): ReplaySession {
       promptCount: moments.filter((moment) => moment.kind === 'session.prompt').length,
       filesTouchedUncommitted: 11,
     },
+    ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+    ...(session.rootSessionId ? { rootSessionId: session.rootSessionId } : {}),
   };
 }

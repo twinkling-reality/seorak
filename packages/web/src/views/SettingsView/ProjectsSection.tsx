@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { DEFAULT_PROJECT_MERGES, type ProjectMerges } from '@seorak/types';
 import {
@@ -6,10 +6,16 @@ import {
   fetchProjectMerges,
   updateProjectMerges,
 } from '../../lib/api.js';
+import {
+  resetProjectIcon,
+  uploadProjectIcon,
+  useProjectIconsInventory,
+} from '../../lib/projectIconsApi.js';
 import { usePollingStore } from '../../lib/stores/polling.js';
 import { useWorkspaceContext } from '../../lib/workspaceContext.js';
 import { useSettingsSection } from '../../hooks/useSettingsSection.js';
 import OutlineActionButton from '../../components/controls/OutlineActionButton.js';
+import ProjectSquircle from '../../components/ProjectSquircle/ProjectSquircle.js';
 import styles from './SettingsView.module.css';
 
 /*
@@ -62,6 +68,50 @@ export default function ProjectsSection() {
   const [manualTarget, setManualTarget] = useState('');
   const overview = usePollingStore((s) => s.overviewData);
   const projects = (overview?.usage.projects as ProjectRow[] | undefined) ?? EMPTY_PROJECTS;
+  const projectIcons = useProjectIconsInventory();
+  const [iconBusyRepo, setIconBusyRepo] = useState<string | null>(null);
+  const [iconNote, setIconNote] = useState<string | null>(null);
+  const iconFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingUploadRepoRef = useRef<string | null>(null);
+
+  function triggerIconUpload(repoId: string): void {
+    pendingUploadRepoRef.current = repoId;
+    if (iconFileInputRef.current) {
+      iconFileInputRef.current.value = '';
+      iconFileInputRef.current.click();
+    }
+  }
+
+  async function handleIconFileSelected(file: File | undefined): Promise<void> {
+    const repoId = pendingUploadRepoRef.current;
+    pendingUploadRepoRef.current = null;
+    if (!repoId || !file) return;
+    setIconBusyRepo(repoId);
+    setIconNote(null);
+    const result = await uploadProjectIcon(repoId, file);
+    setIconBusyRepo(null);
+    if (!result.ok) {
+      setIconNote(result.error);
+      return;
+    }
+    setIconNote('Custom icon saved locally.');
+  }
+
+  async function handleIconReset(repoId: string): Promise<void> {
+    setIconBusyRepo(repoId);
+    setIconNote(null);
+    const result = await resetProjectIcon(repoId);
+    setIconBusyRepo(null);
+    if (!result.ok) {
+      setIconNote(result.error);
+      return;
+    }
+    setIconNote(
+      result.source === 'repo'
+        ? 'Custom icon cleared. Using the repo icon from disk.'
+        : 'Custom icon cleared. Using the project monogram.',
+    );
+  }
 
   function write(
     optimistic: ProjectMerges,
@@ -137,12 +187,28 @@ export default function ProjectsSection() {
     [projects],
   );
 
+  function unmergeOne(sourceRepoId: string): void {
+    if (state.kind !== 'ready') return;
+    const nextByRepo = { ...state.data.byRepo };
+    delete nextByRepo[sourceRepoId];
+    write(
+      { byRepo: nextByRepo },
+      { byRepo: { [sourceRepoId]: null } },
+      'Unmerged. The card splits on the next refresh.',
+    );
+  }
+
   function unmergeAll(): void {
     if (state.kind !== 'ready') return;
     const patch: Record<string, string | null> = {};
     for (const key of Object.keys(state.data.byRepo)) patch[key] = null;
     write({ byRepo: {} }, { byRepo: patch }, 'Unmerged. The cards split on the next refresh.');
   }
+
+  const labelForRepo = (repoId: string): string => {
+    const match = projects.find((p) => p.repoId === repoId);
+    return match ? `${match.project} (${repoId.slice(0, 6)})` : repoId.slice(0, 10);
+  };
 
   if (state.kind === 'unavailable') {
     return <span className={styles.settingsUnavailable}>{state.reason}</span>;
@@ -266,13 +332,96 @@ export default function ProjectsSection() {
               {mergeCount} project {mergeCount === 1 ? 'card is' : 'cards are'} merged into another.
             </span>
             <OutlineActionButton size="sm" disabled={controlsDisabled} onClick={unmergeAll}>
-              Unmerge all
+              Unmerge All
             </OutlineActionButton>
+          </div>
+          <div className={styles.settingsRowDetail}>
+            <ul className={styles.mergePairList}>
+              {Object.entries(state.data.byRepo).map(([sourceId, targetId]) => (
+                <li key={sourceId} className={styles.mergePairRow}>
+                  <span className={styles.mergePairLabel}>
+                    {labelForRepo(sourceId)} {'->'} {labelForRepo(targetId)}
+                  </span>
+                  <OutlineActionButton
+                    size="sm"
+                    disabled={controlsDisabled}
+                    onClick={() => unmergeOne(sourceId)}
+                  >
+                    Unmerge
+                  </OutlineActionButton>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       ) : null}
 
       {state.note ? <span className={styles.feedback}>{state.note}</span> : null}
+
+      {projectIcons.supported && sortedProjects.length > 0 ? (
+        <div className={styles.settingsRowGroup} data-testid="projects-local-icons">
+          <div className={styles.settingsRow} style={{ cursor: 'default' }}>
+            <span className={styles.settingsRowLabel}>
+              Project icons stay strictly on this machine. Seorak reads standard repo icons from
+              disk automatically, or you can set a local custom override (PNG, SVG, WebP, or ICO up
+              to 128 KB).
+            </span>
+          </div>
+          <div className={styles.settingsRowDetail}>
+            <input
+              ref={iconFileInputRef}
+              type="file"
+              accept=".svg,.png,.webp,.ico,image/svg+xml,image/png,image/webp,image/x-icon"
+              className={styles.hiddenFileInput}
+              aria-label="Choose custom project icon"
+              onChange={(e) => void handleIconFileSelected(e.target.files?.[0])}
+            />
+            <ul className={styles.projectIconList}>
+              {sortedProjects.map((p) => {
+                const source = projectIcons.available[p.repoId];
+                const hasOverride = projectIcons.overrides.includes(p.repoId);
+                const busy = iconBusyRepo === p.repoId;
+                const sourceLabel =
+                  source === 'custom'
+                    ? 'Custom Override'
+                    : source === 'repo'
+                      ? 'Repo Icon'
+                      : 'Monogram';
+                return (
+                  <li key={p.repoId} className={styles.projectIconRow}>
+                    <span className={styles.projectIconIdentity}>
+                      <ProjectSquircle projectKey={p.repoId} label={p.project} size="md" />
+                      <span className={styles.projectIconText}>
+                        <span className={styles.projectIconName}>{p.project}</span>
+                        <span className={styles.projectIconSource}>{sourceLabel}</span>
+                      </span>
+                    </span>
+                    <span className={styles.projectIconActions}>
+                      <OutlineActionButton
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => triggerIconUpload(p.repoId)}
+                      >
+                        {hasOverride ? 'Replace Icon' : 'Set Icon'}
+                      </OutlineActionButton>
+                      {hasOverride ? (
+                        <OutlineActionButton
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void handleIconReset(p.repoId)}
+                        >
+                          Reset
+                        </OutlineActionButton>
+                      ) : null}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {iconNote ? <span className={styles.feedback}>{iconNote}</span> : null}
+          </div>
+        </div>
+      ) : null}
 
     </div>
   );

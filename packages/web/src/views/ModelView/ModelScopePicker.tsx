@@ -13,12 +13,11 @@ import ProjectDropdown, {
   ProjectDropdownItemCount,
   ProjectDropdownItemLabel,
   ProjectDropdownItemName,
-  ProjectDropdownSwatch,
   ProjectDropdownToggle,
   ProjectDropdownTriggerLabel,
 } from '../../components/ProjectDropdown/ProjectDropdown.js';
 import type { ProjectOption } from '../../hooks/useOverview.js';
-import { projectGradient } from '../../lib/projectGradient.js';
+import ProjectSquircle, { projectSquircleKey } from '../../components/ProjectSquircle/ProjectSquircle.js';
 
 const ALL_KEY = 'all-projects';
 
@@ -32,7 +31,7 @@ interface Props {
 export default function ModelScopePicker({ projects, selected, onChange }: Props) {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const active = projects.find((p) => p.repoId === selected) ?? null;
-  const label = active?.project ?? 'All repos';
+  const label = active?.project ?? 'All Projects';
 
   const focusItem = useCallback((index: number) => {
     const count = itemRefs.current.length;
@@ -60,7 +59,7 @@ export default function ModelScopePicker({ projects, selected, onChange }: Props
   // "All repos" is an option in the list, not a clear button, so returning to the
   // merged portrait is the same gesture as choosing any other scope.
   const rows: Array<{ key: string; repoId: string | null; name: string; count: string }> = [
-    { key: ALL_KEY, repoId: null, name: 'All repos', count: `${projects.length}` },
+    { key: ALL_KEY, repoId: null, name: 'All Projects', count: `${projects.length}` },
     ...projects.map((p) => ({
       key: p.repoId,
       repoId: p.repoId as string | null,
@@ -74,9 +73,13 @@ export default function ModelScopePicker({ projects, selected, onChange }: Props
       ariaLabel={`Scope this read to a project: ${label}`}
       trigger={
         <>
-          <ProjectDropdownSwatch
-            style={{ background: projectGradient(active?.repoId ?? ALL_KEY) }}
-          />
+          {active ? (
+            <ProjectSquircle
+              projectKey={projectSquircleKey(active.repoId, active.project)}
+              label={active.project}
+              size="xs"
+            />
+          ) : null}
           <ProjectDropdownTriggerLabel>{label}</ProjectDropdownTriggerLabel>
         </>
       }
@@ -94,7 +97,13 @@ export default function ModelScopePicker({ projects, selected, onChange }: Props
             role="menuitemradio"
             aria-checked={on}
           >
-            <ProjectDropdownSwatch style={{ background: projectGradient(row.repoId ?? ALL_KEY) }} />
+            {row.repoId ? (
+              <ProjectSquircle
+                projectKey={projectSquircleKey(row.repoId, row.name)}
+                label={row.name}
+                size="xs"
+              />
+            ) : null}
             <ProjectDropdownItemLabel>
               <ProjectDropdownItemName>{row.name}</ProjectDropdownItemName>
               <ProjectDropdownItemCount>{row.count}</ProjectDropdownItemCount>

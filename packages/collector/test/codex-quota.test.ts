@@ -87,6 +87,14 @@ describe("V1 — the slots are a LIST, not a schema", () => {
     expect(quota!.windows[0]!.usedPercent).toBe(2);
   });
 
+  it("drops a window whose reset no event can carry", () => {
+    const line = tokenCountRow({
+      at: "2026-07-13T01:51:26.018Z",
+      rateLimits: { primary: { used_percent: 2.0, window_minutes: 300, resets_at: 253402300800 } },
+    });
+    expect(quotaOf(parseRolloutLine(line, 0, FILE, state()))).toBeUndefined();
+  });
+
   it("the RETIRED 299/10079 pair now yields NO window; exact 300/10080 still does", () => {
     // The tolerance was there for 0.46.0, which emits 299 and 10079. Measured 2026-07-27
     // over 410 files and 259,332 rows: those are the ONLY non-exact window lengths in the
@@ -186,7 +194,8 @@ describe("V1 — the slots are a LIST, not a schema", () => {
     });
     const quota = quotaOf(parseRolloutLine(line, 0, FILE, state()));
 
-    expect(quota!.windows[0]!.resetsAt).toBe("2026-07-19T19:24:52.000Z");
+    // To the nearest minute, so that one window dated some seconds apart stays one.
+    expect(quota!.windows[0]!.resetsAt).toBe("2026-07-19T19:25:00.000Z");
   });
 
   it("survives a null `primary` (the real `limit_id: premium` rows)", () => {

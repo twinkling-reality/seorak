@@ -59,8 +59,9 @@ export type DurationCapability = "measured" | "inferred";
  * WHERE a tool's cost data lives. Not whether it can price (that is `cost`), but at what
  * GRAIN the number exists.
  *
- *   - `call`    — on each tool.call. Claude Code's hook fires per call with a real
- *                 per-call usage delta, so every row carries its own money.
+ *   - `call`    : on the tool.call rows. Claude Code's hook fires per call and stores the
+ *                 replies that the agent's transcript gained since the last read. That is
+ *                 the usage up to the call, not what the call itself cost.
  *   - `session` — on a session-scoped carrier only. Codex's `token_count` rows carry NO
  *                 call id, so per-call cost does not exist for it; the money rides
  *                 `session.tokens`.
@@ -99,7 +100,7 @@ export type CostScope = "call" | "session";
  * has a usage window" and "Codex has a usage window" are both true and mean opposite
  * things, and a surface that cannot tell them apart will render one as the other.
  */
-export type UsageWindowCapability = "count" | "ratio" | "none";
+export type UsageWindowCapability = "count" | "ratio" | "both" | "none";
 
 /**
  * SessionCapabilities — written once at `session.start` by the active adapter and
@@ -135,9 +136,9 @@ export interface SessionCapabilities {
   duration?: DurationCapability;
   /** Which legs of a VERIFICATION run (test/build/typecheck/lint) the adapter can
    *  observe. Same both-legs rule as `toolResult`: only `both` may back a pass
-   *  rate. Codex passive capture is `none` — the rollout's success-only patch
-   *  events would pin a fabricated 100%, so the leg stays off permanently until
-   *  a real result signal exists. */
+   *  rate. Codex is `none` in the registry, because some of its versions
+   *  hide the commands of a check; a session of a version that records them
+   *  declares `both` itself. */
   verification?: ToolResultCapability;
   /** At what grain this tool's cost EXISTS (see CostScope). Defaults to 'call', which
    *  is what every pre-Codex row means: absent = the historical claude-code shape. */
@@ -179,6 +180,7 @@ export const COST_SCOPES: readonly CostScope[] = ["call", "session"];
 export const USAGE_WINDOW_CAPABILITIES: readonly UsageWindowCapability[] = [
   "count",
   "ratio",
+  "both",
   "none",
 ];
 
@@ -220,8 +222,9 @@ export const NO_CAPABILITIES: ResolvedSessionCapabilities = {
  * separate, which is the "none and unknown are different cells" rule.
  *
  * Still false, and one of them permanently:
- * - `verification` stays 'none' — the rollout's success-only patch events would pin a
- *   fabricated 100% pass rate. It needs a real result signal (Phase 3).
+ * - `verification` is 'none' for a session that declares nothing, because the results of
+ *   its checks were never stored. The adapter declares 'both' for every session it reads
+ *   whose CLI version writes how a command ended (`codexCapabilities` in codex.ts).
  * - `endReason` is false FOREVER. Codex writes no session-end record at all; the file
  *   simply stops. We can infer WHEN a session went idle (the reaper does) but never WHY.
  *   A `turn_aborted` is a TURN abort, not a session end, and Claude's SessionEndReason
@@ -233,11 +236,11 @@ export const NO_CAPABILITIES: ResolvedSessionCapabilities = {
  * fabricates a rate meanwhile.
  *
  * 2026-07-14 (measured): Codex 0.144.3+ routes ALL interactive shell work through the
- * custom_tool_call exec JS sandbox, so exec_command/shell function_call rows (the only
- * errored-stampable shapes, ADR-C5) no longer occur on current versions. `toolResult` stays 'both': the
- * capability describes what the tool CAN report, and rates key on presence, so the
- * rate reads honest-null while the coverage ledger discloses the gap (ADR-C14
- * forbids stamping the sandbox).
+ * custom_tool_call exec JS sandbox, whose own result has no exit code (ADR-C14 forbids
+ * stamping it). From 0.148.0 on the rollout also has an `item_completed` row with the exit
+ * code of each command that a script ran (measured 2026-12-24), so only the versions
+ * between leave a gap. `toolResult` is 'both' throughout: the capability describes what
+ * the tool CAN report, rates key on presence, and the coverage ledger discloses the gap.
  */
 export const CAPABILITY_REGISTRY: Readonly<
   Record<string, ResolvedSessionCapabilities>
@@ -250,12 +253,12 @@ export const CAPABILITY_REGISTRY: Readonly<
     endReason: true,
     duration: "measured",
     verification: "both",
-    // Claude's hook fires per tool call with a real per-call usage delta
-    // (consumeUsageSince), so every tool.call row carries its own money.
+    // Claude's hook fires per tool call and stores what the agent's transcript gained
+    // since the last read (consumeUsageSince), so the money is on the tool.call rows.
     costScope: "call",
-    // A numerator with no denominator: the tokens are ours to sum, the ceiling is not
-    // published and is not in the local files, so a % never renders for Claude.
-    usageWindow: "count",
+    // Claude reports captured token counts passively and can optionally emit
+    // provider-reported ratio readings via local opt-in usage polling.
+    usageWindow: "both",
   },
   codex: {
     hasTokens: true,
@@ -276,7 +279,103 @@ export const CAPABILITY_REGISTRY: Readonly<
     // so a token count never renders for Codex. It rides `agent.quota` (ADR-C15).
     usageWindow: "ratio",
   },
+  "gemini-cli": {
+    hasTokens: true,
+    hasCacheTokens: true,
+    cost: "estimated",
+    toolResult: "both",
+    endReason: true,
+    duration: "measured",
+    verification: "both",
+    // Gemini CLI chat session files record per-turn model token breakdowns; carrying
+    // cumulative totals on `session.tokens` avoids inventing splits across multi-tool turns.
+    costScope: "session",
+    usageWindow: "count",
+  },
+  antigravity: {
+    hasTokens: true,
+    hasCacheTokens: true,
+    cost: "estimated",
+    toolResult: "both",
+    endReason: false,
+    duration: "inferred",
+    verification: "both",
+    // Antigravity `PLANNER_RESPONSE` rows carry per-step cache-exclusive token counts
+    // at turn scope; `GENERIC` status + `run_command` exit header expose both outcome legs.
+    costScope: "session",
+    usageWindow: "count",
+  },
+  cursor: {
+    hasTokens: false,
+    hasCacheTokens: false,
+    cost: "none",
+    toolResult: "both",
+    endReason: false,
+    duration: "measured",
+    verification: "both",
+    // Cursor hooks expose lifecycle, file diffs, and since 2.4 (`postToolUse`) how a shell
+    // command ended (`both` legs), and zero token or dollar figures locally. `cost: "none"` prevents fabricated $0s.
+    costScope: "call",
+    usageWindow: "none",
+  },
+  opencode: {
+    hasTokens: true,
+    hasCacheTokens: true,
+    cost: "estimated",
+    toolResult: "both",
+    endReason: false,
+    duration: "inferred",
+    verification: "both",
+    // OpenCode `opencode.db` records assistant-turn token/cache counts per model and
+    // tool block completion/error status + shell exit metadata (`both` legs).
+    costScope: "session",
+    usageWindow: "count",
+  },
 };
+
+/** What a session can wait for the person for. */
+export type HumanWaitKind = "approval" | "idlePrompt" | "turnEnd";
+
+/**
+ * The waits that every session of an agent reports when they happen, so that none of
+ * them means that there was none. It is a fact about the agent and no session declares
+ * it. An agent that is not here counts by what its sessions sent.
+ *
+ * claude-code: its Notification hook reports permission prompts and idle prompts. The
+ * end of a turn is not here: a collector set up before it read the Stop hook sends none.
+ *
+ * gemini-cli is not here for the same reason: its Notification hook reports permission
+ * prompts only, and a setup from before Seorak bound it left every session without one.
+ */
+export const WAITS_REPORTED_BY: ReadonlyMap<AgentId, readonly HumanWaitKind[]> = new Map([
+  ["claude-code", ["approval", "idlePrompt"]],
+]);
+
+/**
+ * The agents whose `tool.call` carries the time when the call had ended, because a hook
+ * tells of it then, with the calls of theirs that also carry a duration.
+ *
+ * claude-code: `duration_ms` on every call. A version that does not send it gets one
+ * counted from the reply that asked for the call, which also holds the calls in front.
+ * cursor: a duration on every call but the edits (`afterFileEdit`).
+ * gemini-cli: no duration at all, so nothing tells when a call began.
+ *
+ * codex, antigravity and opencode are not here: their logs give the time of the request
+ * or of the reply that holds it.
+ * Nor is an open ingest agent, which does not say which of the two it sends.
+ */
+export const CALLS_DATED_AT_END: ReadonlyMap<AgentId, "all" | "not-edits" | "none"> = new Map([
+  ["claude-code", "all"],
+  ["cursor", "not-edits"],
+  ["gemini-cli", "none"],
+]);
+
+/**
+ * The agents whose own transcripts are read, a conversation from its beginning. An event of
+ * theirs can be older than the record, so only the time it was stored proves that there was
+ * one. The hooks of the other agents write while the work is done.
+ */
+export const TRANSCRIPT_READ_AGENTS: readonly AgentId[] = ["codex", "antigravity", "opencode"];
 
 /**
  * The authority on what a session could measure.
@@ -398,15 +497,15 @@ export function canMeasureCacheReuse(c: SessionCapabilities): boolean {
  * ratio into a token count is a category error, not a phasing question.
  */
 export function canCountUsageWindow(c: SessionCapabilities): boolean {
-  return (c.usageWindow ?? "none") === "count";
+  return (c.usageWindow ?? "none") === "count" || c.usageWindow === "both";
 }
 
 /**
  * Does this tool report a PROVIDER-GIVEN percentage of its window? The gate on the
- * ratio builder, and the thing that lets a surface tell "Codex has not reported its
- * limits yet" (honest-empty, data pending) apart from "this tool has no limits to
+ * ratio builder, and the thing that lets a surface tell "this tool has not reported
+ * its limits yet" (honest-empty, data pending) apart from "this tool has no limits to
  * report" (permanently absent, show no gauge at all).
  */
 export function hasProviderUsageRatio(c: SessionCapabilities): boolean {
-  return (c.usageWindow ?? "none") === "ratio";
+  return (c.usageWindow ?? "none") === "ratio" || c.usageWindow === "both";
 }

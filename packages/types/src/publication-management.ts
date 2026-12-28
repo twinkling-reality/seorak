@@ -195,6 +195,7 @@ export interface PublicActivityProjectionDto extends PublicPublicationStamp {
 /**
  * One calendar day of published token usage. Counts are input+output tokens.
  * Null totals mean the day cannot be claimed; never treat unavailable as zero.
+ * The day that was running at `generatedAt` is `partial` and holds the tokens up to then.
  */
 export interface PublicTokenUsageDay {
   date: IntegrationDate;
@@ -210,6 +211,7 @@ export interface PublicTokenUsageTotals {
   byAgent: Partial<Record<PublicTokenUsageAgent, number>>;
   availability: IntegrationAvailability;
   sampleSize: number;
+  /** `complete` when every day has a total, the running day with its tokens so far. */
   coverage: {
     period: IntegrationDateRange;
     complete: boolean;

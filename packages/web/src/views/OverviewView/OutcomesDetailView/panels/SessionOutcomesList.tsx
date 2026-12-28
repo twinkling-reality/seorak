@@ -71,7 +71,7 @@ export function SessionOutcomesList({ rows }: Props) {
       columns={columns}
       rows={rows}
       rowKey={(row) => row.sessionId}
-      onRowClick={(row) => navigateToReplay(row.sessionId, row.repoId)}
+      onRowClick={(row) => navigateToReplay(row.sessionId, row.repoId, 7)}
       rowLabel={(row) => `Open replay for ${row.project || 'this session'}`}
       actionLabel="Replay"
       ariaLabel="Recent session outcomes"

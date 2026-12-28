@@ -14,19 +14,25 @@ import { stopPolling, usePollingStore } from '../../lib/stores/polling.js';
 import { COLOR_PALETTE, getColorHex } from '../../lib/utils.js';
 import { useTheme } from '../../lib/useTheme.js';
 import { isDemoActive } from '../../lib/demoMode.js';
-import { currentDataPlane, currentPlaneServes } from '../../lib/dataPlane.js';
+import {
+  currentDataPlane,
+  currentPlaneServes,
+  entersWithoutSignIn,
+} from '../../lib/dataPlane.js';
 import {
   continueControlPlaneAccountDeletion,
   continueControlPlaneLogout,
   hasConfiguredControlPlane,
 } from '../../lib/controlPlane.js';
 import { useTabs } from '../../hooks/useTabs.js';
+import { navigate, setQueryParam } from '../../lib/router.js';
 import ViewHeader from '../../components/ViewHeader/ViewHeader.jsx';
 import { DetailSection } from '../../components/DetailView/index.js';
 import StatTabs from '../../components/StatTabs/StatTabs.js';
 import RangePills from '../../components/RangePills/RangePills.js';
 import OutlineActionButton from '../../components/controls/OutlineActionButton.js';
 import CaptureSection from './CaptureSection.js';
+import AccountsSection from './AccountsSection.js';
 import NotificationsSection from './NotificationsSection.js';
 import DeliveryHealthSection from './DeliveryHealthSection.js';
 import ManagedPlanSection from './ManagedPlanSection.js';
@@ -58,7 +64,7 @@ const THEME_LABELS: Record<ThemePreference, string> = {
   dark: 'Dark',
 };
 
-const SECTION_IDS = ['profile', 'public', 'capture', 'alerts', 'projects'] as const;
+const SECTION_IDS = ['profile', 'accounts', 'public', 'capture', 'alerts', 'projects'] as const;
 type SectionId = (typeof SECTION_IDS)[number];
 
 /**
@@ -81,9 +87,13 @@ type SectionId = (typeof SECTION_IDS)[number];
  * keeps every deployment predating the contract exactly as it was.
  */
 function servedSectionIds(): readonly SectionId[] {
-  return DIRECTORY_EXPERIENCE_ENABLED && currentPlaneServes('publication')
-    ? SECTION_IDS
-    : SECTION_IDS.filter((id) => id !== 'public');
+  const showPublic = DIRECTORY_EXPERIENCE_ENABLED && currentPlaneServes('publication');
+  const showAccounts = isDemoActive() || currentPlaneServes('accounts');
+  return SECTION_IDS.filter((id) => {
+    if (id === 'public') return showPublic;
+    if (id === 'accounts') return showAccounts;
+    return true;
+  });
 }
 
 function parseSectionFromUrl(sections: readonly SectionId[]): SectionId {
@@ -95,10 +105,7 @@ function parseSectionFromUrl(sections: readonly SectionId[]): SectionId {
 }
 
 function syncSectionToUrl(section: SectionId): void {
-  const url = new URL(window.location.href);
-  if (section === 'profile') url.searchParams.delete('section');
-  else url.searchParams.set('section', section);
-  window.history.replaceState(null, '', url);
+  setQueryParam('section', section === 'profile' ? null : section);
 }
 
 function validateHandleInput(value: string): string | null {
@@ -128,6 +135,8 @@ interface ColorFormState {
 export default function SettingsView() {
   const user = useAuthStore((s) => s.user);
   const managedAccount = hasConfiguredControlPlane();
+  const localLoopback = useMemo(() => entersWithoutSignIn(currentDataPlane()), []);
+  const servesFootprint = useMemo(() => currentPlaneServes('footprint'), []);
   const sectionIds = useMemo(servedSectionIds, []);
   // Read once, like the tab list above, so the panel cannot appear and vanish
   // mid-session on a re-render that happens to land between probes.
@@ -155,14 +164,18 @@ export default function SettingsView() {
   const { theme, setTheme } = useTheme();
   const [captureSettings, setCaptureSettings] =
     useState<CaptureSettings>(DEFAULT_CAPTURE_SETTINGS);
+  const [loadedCaptureSettings, setLoadedCaptureSettings] = useState<CaptureSettings | null>(null);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(
     DEFAULT_NOTIFICATION_SETTINGS,
   );
+  const [loadedNotificationSettings, setLoadedNotificationSettings] =
+    useState<NotificationSettings | null>(null);
   const overview = usePollingStore((s) => s.overviewData);
   const notificationAvailability = useMemo(
     () => resolveNotificationAvailability(
       overview?.notificationAvailability,
       overview?.tools.byAgent ?? [],
+      { machineLoad: (overview?.machine?.machines?.length ?? 0) > 0 },
     ),
     [overview],
   );
@@ -216,10 +229,16 @@ export default function SettingsView() {
     if (isDemoActive()) return;
     const controller = new AbortController();
     fetchCaptureSettings({ signal: controller.signal })
-      .then(setCaptureSettings)
+      .then((data) => {
+        setCaptureSettings(data);
+        setLoadedCaptureSettings(data);
+      })
       .catch(() => {});
     fetchNotificationSettings({ signal: controller.signal })
-      .then(setNotificationSettings)
+      .then((data) => {
+        setNotificationSettings(data);
+        setLoadedNotificationSettings(data);
+      })
       .catch(() => {});
     return () => controller.abort();
   }, []);
@@ -378,8 +397,8 @@ export default function SettingsView() {
                           </OutlineActionButton>
                         </div>
                       ) : (
-                        <OutlineActionButton onClick={startEditHandle} aria-label="Set username">
-                          Set username
+                        <OutlineActionButton onClick={startEditHandle} aria-label="Set Username">
+                          Set Username
                         </OutlineActionButton>
                       )}
                     </div>
@@ -443,6 +462,23 @@ export default function SettingsView() {
                 <ManagedPlanSection className={styles.profileRowSection} />
               </div>
 
+              {localLoopback ? (
+                <div className={clsx(styles.profileRow, styles.profileRowAlignStart)}>
+                  <DetailSection label="Local Disk Scanner" className={styles.profileRowSection}>
+                    <div className={styles.localScannerRow}>
+                      <p className={styles.localScannerCopy}>
+                        {servesFootprint
+                          ? 'Footprint surface is active on this local plane. Enable SEORAK_RESOURCES=1 on the collector to scan disk footprint, and run seorak reclaim doctor to verify the separate app.seorak.actions runner.'
+                          : 'This collector does not expose the local footprint surface yet.'}
+                      </p>
+                      <OutlineActionButton size="sm" onClick={() => navigate('footprint')}>
+                        Open Footprint
+                      </OutlineActionButton>
+                    </div>
+                  </DetailSection>
+                </div>
+              ) : null}
+
               {servesIntegrations ? (
                 <div className={clsx(styles.profileRow, styles.profileRowAlignStart)}>
                   <PrivateIntegrationsSection
@@ -452,30 +488,32 @@ export default function SettingsView() {
                 </div>
               ) : null}
 
-              <div className={clsx(styles.profileRow, styles.settingsAction)}>
-                <DetailSection label="Sign out" className={styles.profileRowSection}>
-                  <div className={styles.profileControlFit}>
-                    <OutlineActionButton
-                      size="sm"
-                      tone="danger"
-                      onClick={() => void handleLogout()}
-                      aria-label="Sign out"
-                      disabled={logoutState.pending}
-                    >
-                      {logoutState.pending ? 'Signing out…' : 'Sign out'}
-                    </OutlineActionButton>
-                    {logoutState.error ? (
-                      <span className={styles.feedback} role="alert">
-                        {logoutState.error}
-                      </span>
-                    ) : null}
-                  </div>
-                </DetailSection>
-              </div>
+              {!localLoopback ? (
+                <div className={clsx(styles.profileRow, styles.settingsAction)}>
+                  <DetailSection label="Sign Out" className={styles.profileRowSection}>
+                    <div className={styles.profileControlFit}>
+                      <OutlineActionButton
+                        size="sm"
+                        tone="danger"
+                        onClick={() => void handleLogout()}
+                        aria-label="Sign Out"
+                        disabled={logoutState.pending}
+                      >
+                        {logoutState.pending ? 'Signing Out…' : 'Sign Out'}
+                      </OutlineActionButton>
+                      {logoutState.error ? (
+                        <span className={styles.feedback} role="alert">
+                          {logoutState.error}
+                        </span>
+                      ) : null}
+                    </div>
+                  </DetailSection>
+                </div>
+              ) : null}
 
               {managedAccount ? (
                 <div className={clsx(styles.profileRow, styles.settingsAction)}>
-                  <DetailSection label="Delete account" className={styles.profileRowSection}>
+                  <DetailSection label="Delete Account" className={styles.profileRowSection}>
                     <div className={styles.accountDeletionControl}>
                       <p className={styles.accountDeletionCopy}>
                         Permanently delete your Personal history and your data in Shared
@@ -485,9 +523,9 @@ export default function SettingsView() {
                         size="sm"
                         tone="danger"
                         onClick={continueControlPlaneAccountDeletion}
-                        aria-label="Delete Seorak account"
+                        aria-label="Delete Seorak Account"
                       >
-                        Delete Seorak account
+                        Delete Seorak Account
                       </OutlineActionButton>
                     </div>
                   </DetailSection>
@@ -496,8 +534,16 @@ export default function SettingsView() {
             </div>
           ) : null}
 
+          {activeTab === 'accounts' ? <AccountsSection /> : null}
+
           {activeTab === 'capture' ? (
-            <CaptureSection onSettingsChange={setCaptureSettings} />
+            <CaptureSection
+              initialData={loadedCaptureSettings}
+              onSettingsChange={(next) => {
+                setCaptureSettings(next);
+                setLoadedCaptureSettings(next);
+              }}
+            />
           ) : null}
 
           {activeTab === 'public' ? <PublicPresenceSection /> : null}
@@ -505,7 +551,13 @@ export default function SettingsView() {
           {activeTab === 'alerts' ? (
             <>
               <DeliveryHealthSection />
-              <NotificationsSection onSettingsChange={setNotificationSettings} />
+              <NotificationsSection
+                initialData={loadedNotificationSettings}
+                onSettingsChange={(next) => {
+                  setNotificationSettings(next);
+                  setLoadedNotificationSettings(next);
+                }}
+              />
             </>
           ) : null}
 

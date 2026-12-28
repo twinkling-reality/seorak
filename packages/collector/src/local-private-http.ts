@@ -1,13 +1,15 @@
 import {
   INTEGRATION_REPLAY_LENSES,
+  INTEGRATION_RESOLVABLE_AGENTS,
   parsePrivateSessionResolveInput,
-  type IntegrationScope,
+  type LocalIntegrationScope,
   type PrivateSessionResolveInput,
 } from "@seorak/types";
 import {
   authorizeLocalIntegrationCredential,
   InvalidLocalIntegrationCursorError,
   LocalIntegrationAuthorityChangedError,
+  LocalIntegrationCredentialEndedError,
   LocalIntegrationCursorCapacityError,
   LocalIntegrationPageChangedError,
   recordLocalIntegrationQueryAudit,
@@ -16,11 +18,35 @@ import {
 } from "./local-integration-store.ts";
 import type { LocalPlaneRoute } from "./local-plane-routes.ts";
 import {
+  capacityInputFrom,
+  footprintInputFrom,
+  leakRangeFrom,
+  LocalResourceInputError,
+  LocalResourceRestrictedError,
+  assertMachineWideReader,
+  noInputFrom,
+  queryDaemonCapacity,
+  queryDaemonFootprint,
+  queryLocalLeaks,
+  queryLocalResources,
+  queryLocalSessionFootprint,
+  resourcePageInputFrom,
+  resourceReturnedCount,
+  type DaemonCapacityReader,
+} from "./local-resource-queries.ts";
+import { ResourceQueryError } from "./resources/query.ts";
+import {
+  queryLocalPrivateLive,
   queryLocalPrivateOutcome,
   queryLocalPrivatePeriod,
+  queryLocalPrivatePreflight,
+  queryLocalPrivateProjects,
   queryLocalPrivateReplayLens,
+  queryLocalPrivateRepoScoreboard,
   queryLocalPrivateResolveSession,
   queryLocalPrivateSessions,
+  queryLocalPrivateUsageLimits,
+  queryLocalPrivateVerifyRun,
 } from "./local-private-queries.ts";
 import {
   LocalReplayTooLargeError,
@@ -37,7 +63,7 @@ export interface LocalPrivateHttpResponse {
 
 function denied(
   reason: LocalIntegrationDenialReason,
-  scope: IntegrationScope,
+  scope: LocalIntegrationScope,
 ): LocalPrivateHttpResponse {
   if (reason === "scope") {
     return {
@@ -71,17 +97,41 @@ function audit(
 ): void {
   const value = response.value as {
     coverage?: { includedSessionCount?: unknown };
+    readings?: unknown;
+    projects?: unknown;
   };
-  const returned = value?.coverage?.includedSessionCount;
+  // The usage-limit, projects, and resource reads have no session coverage;
+  // what each returns is readings, projects, or (shared with MCP) resource items.
+  const returned = isResourceRoute(route)
+    ? resourceReturnedCount(RESOURCE_OPERATIONS[route.route], response.value)
+    : route.route === "usage-limits"
+    ? Array.isArray(value?.readings) ? value.readings.length : undefined
+    : route.route === "projects"
+    ? Array.isArray(value?.projects) ? value.projects.length : undefined
+    : value?.coverage?.includedSessionCount;
   recordLocalIntegrationQueryAudit(principal, {
-    operation: route.route === "period"
+    operation: Object.hasOwn(RESOURCE_OPERATIONS, route.route)
+      ? RESOURCE_OPERATIONS[route.route as keyof typeof RESOURCE_OPERATIONS]
+      : route.route === "period"
       ? "period_summary"
+      : route.route === "usage-limits"
+      ? "usage_limits"
       : route.route === "sessions"
       ? "list_sessions"
       : route.route === "outcome"
       ? "get_session_outcome"
       : route.route === "resolve"
       ? "resolve_session"
+      : route.route === "preflight"
+      ? "preflight"
+      : route.route === "verify"
+      ? "verify_run"
+      : route.route === "scoreboard"
+      ? "repo_scoreboard"
+      : route.route === "live"
+      ? "live_sessions"
+      : route.route === "projects"
+      ? "list_projects"
       : "replay_lens",
     result,
     httpStatus: response.status,
@@ -92,6 +142,45 @@ function audit(
     ...(options.directory === undefined ? {} : { directory: options.directory }),
     nowMs: options.nowMs,
   });
+}
+
+/** The audit operation of each local-only resource route: its MCP tool's name. */
+const RESOURCE_OPERATIONS = {
+  capacity: "capacity_check",
+  footprint: "machine_footprint",
+  resources: "list_resources",
+  "session-footprint": "session_footprint",
+  leaks: "leak_report",
+} as const;
+
+type ResourceRoute = Extract<ApiRoute, { route: keyof typeof RESOURCE_OPERATIONS }>;
+
+/** Dispatch one local-only resource read. Input errors throw for the caller to answer 400. */
+async function resourceRead(
+  principal: LocalIntegrationPrincipal,
+  route: ResourceRoute,
+  options: { directory?: string; now: Date; readCapacity?: DaemonCapacityReader },
+): Promise<object> {
+  // A restricted credential is refused before its input is looked at.
+  assertMachineWideReader(principal);
+  if (route.route === "capacity") {
+    return await queryDaemonCapacity(principal, capacityInputFrom(route.url), options);
+  }
+  if (route.route === "footprint") {
+    return await queryDaemonFootprint(principal, footprintInputFrom(route.url), options);
+  }
+  if (route.route === "resources") {
+    return queryLocalResources(principal, resourcePageInputFrom(route.url), options);
+  }
+  if (route.route === "session-footprint") {
+    noInputFrom(route.url);
+    return queryLocalSessionFootprint(principal, route.sessionRef, options);
+  }
+  return queryLocalLeaks(principal, leakRangeFrom(route.url), options);
+}
+
+function isResourceRoute(route: ApiRoute): route is ResourceRoute {
+  return Object.hasOwn(RESOURCE_OPERATIONS, route.route);
 }
 
 function resultKind(value: unknown): "ok" | "unavailable" {
@@ -139,7 +228,7 @@ function resolveInput(
         status: 400,
         value: {
           error:
-            "resolve request must be exactly { agent: \"claude-code\" | \"codex\", nativeSessionId }",
+            `resolve request must be exactly { agent: ${INTEGRATION_RESOLVABLE_AGENTS.map((agent) => `"${agent}"`).join(" | ")}, nativeSessionId }`,
         },
       },
     };
@@ -155,12 +244,18 @@ function cursorRefusal(error: unknown): boolean {
 }
 
 /** Authenticate and dispatch one already-classified private HTTP API read. */
-export function handleLocalPrivateApi(
+export async function handleLocalPrivateApi(
   route: ApiRoute,
   authorization: string | undefined,
   audience: string,
-  options: { directory?: string; now?: () => Date; body?: LocalPrivateApiBody } = {},
-): LocalPrivateHttpResponse {
+  options: {
+    directory?: string;
+    now?: () => Date;
+    body?: LocalPrivateApiBody;
+    /** Injected by tests and gates so the capacity read never samples this machine. */
+    readCapacity?: DaemonCapacityReader;
+  } = {},
+): Promise<LocalPrivateHttpResponse> {
   const now = options.now?.() ?? new Date();
   const admission = authorizeLocalIntegrationCredential(authorization, {
     audience,
@@ -176,9 +271,19 @@ export function handleLocalPrivateApi(
     ...(options.directory === undefined ? {} : { directory: options.directory }),
     now,
   };
+  // These wait for their fold, so they get the clock and not the instant.
+  const foldOptions = { ...queryOptions, now: options.now ?? (() => new Date()) };
   let response: LocalPrivateHttpResponse;
   try {
-    if (route.route === "period") {
+    if (isResourceRoute(route)) {
+      response = {
+        status: 200,
+        value: await resourceRead(principal, route, {
+          ...queryOptions,
+          ...(options.readCapacity === undefined ? {} : { readCapacity: options.readCapacity }),
+        }),
+      };
+    } else if (route.route === "period") {
       const days = Number(route.url.searchParams.get("days"));
       if (days !== 7 && days !== 30 && days !== 90) {
         response = { status: 400, value: { error: "days must be 7, 30, or 90" } };
@@ -190,7 +295,22 @@ export function handleLocalPrivateApi(
       }
       response = {
         status: 200,
-        value: queryLocalPrivatePeriod(principal, days, queryOptions),
+        value: await queryLocalPrivatePeriod(principal, days, foldOptions),
+      };
+    } else if (route.route === "usage-limits") {
+      response = {
+        status: 200,
+        value: queryLocalPrivateUsageLimits(principal, queryOptions),
+      };
+    } else if (route.route === "live") {
+      response = {
+        status: 200,
+        value: queryLocalPrivateLive(principal, queryOptions),
+      };
+    } else if (route.route === "projects") {
+      response = {
+        status: 200,
+        value: queryLocalPrivateProjects(principal, queryOptions),
       };
     } else if (route.route === "sessions") {
       const rawLimit = route.url.searchParams.get("limit");
@@ -228,10 +348,82 @@ export function handleLocalPrivateApi(
         status: 200,
         value: queryLocalPrivateResolveSession(principal, parsed.input, queryOptions),
       };
+    } else if (route.route === "preflight") {
+      const projectRef = route.url.searchParams.get("projectRef");
+      const unsupportedParam = [...route.url.searchParams.keys()].some(
+        (key) => key !== "projectRef",
+      );
+      if (
+        unsupportedParam ||
+        (projectRef !== null && !/^prj_[0-9a-f]{32}$/.test(projectRef))
+      ) {
+        response = {
+          status: 400,
+          value: { error: "projectRef must be a valid external project reference" },
+        };
+        audit(principal, route, response, "protocol_error", {
+          ...queryOptions,
+          nowMs: now.getTime(),
+        });
+        return response;
+      }
+      response = {
+        status: 200,
+        value: queryLocalPrivatePreflight(
+          principal,
+          { ...(projectRef === null ? {} : { projectRef }) },
+          queryOptions,
+        ),
+      };
+    } else if (route.route === "verify") {
+      response = {
+        status: 200,
+        value: await queryLocalPrivateVerifyRun(principal, route.sessionRef, foldOptions),
+      };
+    } else if (route.route === "scoreboard") {
+      const unsupportedParam = [...route.url.searchParams.keys()].some(
+        (key) => key !== "days" && key !== "projectRef",
+      );
+      const rawDays = route.url.searchParams.get("days");
+      const days = rawDays === null ? 30 : Number(rawDays);
+      const projectRef = route.url.searchParams.get("projectRef");
+      if (days !== 7 && days !== 30 && days !== 90) {
+        response = { status: 400, value: { error: "days must be 7, 30, or 90" } };
+        audit(principal, route, response, "protocol_error", {
+          ...queryOptions,
+          nowMs: now.getTime(),
+        });
+        return response;
+      }
+      if (
+        unsupportedParam ||
+        (projectRef !== null && !/^prj_[0-9a-f]{32}$/.test(projectRef))
+      ) {
+        response = {
+          status: 400,
+          value: { error: "projectRef must be a valid external project reference" },
+        };
+        audit(principal, route, response, "protocol_error", {
+          ...queryOptions,
+          nowMs: now.getTime(),
+        });
+        return response;
+      }
+      response = {
+        status: 200,
+        value: await queryLocalPrivateRepoScoreboard(
+          principal,
+          {
+            rangeDays: days,
+            ...(projectRef === null ? {} : { projectRef }),
+          },
+          foldOptions,
+        ),
+      };
     } else if (route.route === "outcome") {
       response = {
         status: 200,
-        value: queryLocalPrivateOutcome(principal, route.sessionRef, queryOptions),
+        value: await queryLocalPrivateOutcome(principal, route.sessionRef, foldOptions),
       };
     } else {
       if (!(INTEGRATION_REPLAY_LENSES as readonly string[]).includes(route.lens)) {
@@ -244,15 +436,42 @@ export function handleLocalPrivateApi(
       }
       response = {
         status: 200,
-        value: queryLocalPrivateReplayLens(
+        value: await queryLocalPrivateReplayLens(
           principal,
           route.sessionRef,
           route.lens as (typeof INTEGRATION_REPLAY_LENSES)[number],
-          queryOptions,
+          foldOptions,
         ),
       };
     }
   } catch (error) {
+    if (error instanceof LocalResourceRestrictedError) {
+      response = { status: 403, value: { error: error.message } };
+      audit(principal, route, response, "refused", {
+        ...queryOptions,
+        nowMs: now.getTime(),
+      });
+      return response;
+    }
+    if (error instanceof LocalResourceInputError || error instanceof ResourceQueryError) {
+      // A cursor that fails to open says only that, whatever failed inside it.
+      const invalidCursor =
+        error instanceof LocalResourceInputError && error.code === "invalid_cursor";
+      response = { status: 400, value: { error: invalidCursor ? "invalid_cursor" : error.message } };
+      audit(principal, route, response, "protocol_error", {
+        ...queryOptions,
+        nowMs: now.getTime(),
+      });
+      return response;
+    }
+    if (error instanceof LocalIntegrationCredentialEndedError) {
+      response = denied(error.reason, route.scope);
+      audit(principal, route, response, "refused", {
+        ...queryOptions,
+        nowMs: now.getTime(),
+      });
+      return response;
+    }
     if (cursorRefusal(error)) {
       response = {
         status: 409,

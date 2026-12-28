@@ -27,7 +27,7 @@
 import { AGENT_SURVIVAL_FLOOR } from '@seorak/types';
 
 import type { AgentOutcomeRollup, AgentRollup } from '../../../lib/apiSchemas.js';
-import { getToolMeta } from '../../../lib/toolMeta.js';
+import { formatAgentLabel } from '../../../lib/agentLabels.js';
 import { count, fmtCount, formatCost, naturalList } from '../../../lib/voice/index.js';
 
 import { blank, text, type MatrixRow } from './cells.js';
@@ -91,7 +91,7 @@ export function buildAgentsOutcomes(
   // back to the activity ranking for an agent with no outcome row yet, so the
   // columns stay in the same order as every other panel on the page.
   const order = rankAgents(byAgent).map((a) => a.agent);
-  const agents = order.map((id) => ({ id, label: getToolMeta(id).label }));
+  const agents = order.map((id) => ({ id, label: formatAgentLabel(id) }));
   const rowFor = (id: string) => outcomes.find((o) => o.agent === id) ?? null;
 
   // Nothing has matured anywhere: the panel has nothing to show at all.
@@ -254,7 +254,7 @@ function survivalNote(outcomes: AgentOutcomeRollup[]): AgentsNote {
       'Seorak traces each committed line back to the tool that edited that file, then re-blames it against a live branch three days later. It comes from git, so it never asks a tool how it did.',
     cites: ['lines-lasted', 'survival', 'commits'],
     citations: outcomes.map((o) => {
-      const label = getToolMeta(o.agent).label;
+      const label = formatAgentLabel(o.agent);
       if (o.linesAuthored === 0) return `${label} has no rated committed work yet`;
       const legs = `${fmtCount(o.linesSurviving)} of ${fmtCount(o.linesAuthored)} committed lines still on the branch`;
       const rate = shownSurvivalRate(o);

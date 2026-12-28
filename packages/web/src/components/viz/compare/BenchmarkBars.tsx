@@ -62,7 +62,7 @@ export default function BenchmarkBars({ items, reference, ariaLabel }: Props) {
             <div className={styles.head}>
               <span className={styles.identity}>
                 {item.projectKey ? (
-                  <ProjectSquircle projectKey={item.projectKey} size="xs" />
+                  <ProjectSquircle projectKey={item.projectKey} label={item.label} size="xs" />
                 ) : null}
                 <span className={styles.label} title={item.label}>
                   {item.label}

@@ -1,5 +1,15 @@
 import { useMemo } from 'react';
-import type { SessionSummary } from '@seorak/types';
+import {
+  emptyAutonomySlice,
+  emptyIntegrityReading,
+  emptyMachineReading,
+  emptyPerformanceSnapshot,
+  type IntegrityReadingSnapshot,
+  type MachineReadingSnapshot,
+  type PerformanceSnapshot,
+  type ProjectIntegrityRollup,
+  type SessionSummary,
+} from '@seorak/types';
 import { useOverview } from '../../hooks/useOverview.js';
 import { useRoute } from '../../lib/router.js';
 import type { OverviewSnapshot, ProjectRollup } from '../../lib/apiSchemas.js';
@@ -72,6 +82,197 @@ function repoCommitStats(
     linesDeleted: m.linesDeleted,
     generatedLinesExcluded: m.generatedLinesExcluded,
     commitsFromSessions,
+  };
+}
+
+/** Narrow the machine reading to one repo. Hardware, the live sample, and the
+ *  load summary describe the machine, so they stay whole; the repo's own time
+ *  while the machine was full is its `byProject` row. Agent core time is not
+ *  split by project in the snapshot and outside-repo load belongs to no repo,
+ *  so both stay empty here rather than being guessed. */
+function scopeMachineReading(
+  machine: MachineReadingSnapshot | undefined,
+  repoId: string,
+): MachineReadingSnapshot {
+  if (!machine) return emptyMachineReading();
+  const byProject = machine.byProject.filter((p) => p.repoId === repoId);
+  const heavyCommands = machine.heavyCommands.filter((c) => c.repoId === repoId);
+  const machines = machine.machines.map((d) => ({
+    ...d,
+    windows: d.windows.filter((w) => w.repoIds.includes(repoId)),
+  }));
+  const hasRepoWindows = machines.some((d) => d.windows.length > 0);
+  if (byProject.length === 0 && heavyCommands.length === 0 && !hasRepoWindows) {
+    return emptyMachineReading();
+  }
+  return {
+    machines,
+    byProject,
+    byAgent: [],
+    unattributedCoreSeconds: null,
+    heavyCommands,
+  };
+}
+
+/** Narrow the ADR 010 integrity reading to one repo. Uses ProjectRollup.integrity
+ *  when present for exact window totals, and filters recentReceipts, rescues,
+ *  file collisions, concurrent repo notices, and subagent trees strictly to repoId
+ *  so no cross-repo counts leak under a single-project header. */
+function scopeIntegrityReading(
+  integrity: IntegrityReadingSnapshot | undefined,
+  repoId: string,
+  projectIntegrity: ProjectIntegrityRollup | null | undefined,
+): IntegrityReadingSnapshot {
+  if (!integrity) return emptyIntegrityReading();
+  const recentReceipts = integrity.recentReceipts.filter((r) => r.repoId === repoId);
+  const activeFileCollisions = integrity.contention.activeFileCollisions.filter(
+    (c) => c.repoId === repoId,
+  );
+  const concurrentRepos = integrity.contention.concurrentRepos.filter((c) => c.repoId === repoId);
+  const subagentTrees = integrity.contention.subagentTrees.filter((t) => t.repoId === repoId);
+
+  const sessionsEvaluated = projectIntegrity?.sessionsEvaluated ?? recentReceipts.length;
+  const cleanCount =
+    projectIntegrity?.cleanCount ??
+    recentReceipts.filter((r) => r.receipt.status === 'clean').length;
+  const staleVerificationCount =
+    projectIntegrity?.staleVerificationCount ??
+    recentReceipts.filter((r) => r.receipt.status === 'stale_verification').length;
+  const hygieneWarningCount =
+    projectIntegrity?.hygieneWarningCount ??
+    recentReceipts.filter((r) => r.receipt.status === 'hygiene_warning').length;
+  const unverifiedCount =
+    projectIntegrity?.unverifiedCount ??
+    recentReceipts.filter((r) => r.receipt.status === 'unverified').length;
+
+  let totalUnverifiedEditsAfterCheck = 0;
+  let diffInspectedSessions = 0;
+  let testFilesDeleted = 0;
+  let testCasesDeleted = 0;
+  let skipsAdded = 0;
+  let suppressionsAdded = 0;
+  let editThrashFiles = 0;
+  let assertionsWeakened = 0;
+  let gateFilesModified = 0;
+  let emptyCatchesAdded = 0;
+
+  const rescuesByAgent = new Map<
+    string,
+    { agent: string; rescuesPerformed: number; rescuesNeeded: number; rescuedFiles: number }
+  >();
+  let rescueTotalFromReceipts = 0;
+
+  for (const row of recentReceipts) {
+    totalUnverifiedEditsAfterCheck += row.receipt.unverifiedEditsAfterCheck;
+    const h = row.receipt.hygiene;
+    if (h.diffInspected) diffInspectedSessions += 1;
+    testFilesDeleted += h.testFilesDeleted;
+    testCasesDeleted += h.testCasesDeleted;
+    skipsAdded += h.skipsAdded;
+    suppressionsAdded += h.suppressionsAdded;
+    editThrashFiles += h.editThrashFiles;
+    assertionsWeakened += h.assertionsWeakened;
+    gateFilesModified += h.gateFilesModified;
+    emptyCatchesAdded += h.emptyCatchesAdded;
+
+    if (row.rescuedFromAgent) {
+      rescueTotalFromReceipts += 1;
+      const rescuer = rescuesByAgent.get(row.agent) ?? {
+        agent: row.agent,
+        rescuesPerformed: 0,
+        rescuesNeeded: 0,
+        rescuedFiles: 0,
+      };
+      rescuer.rescuesPerformed += 1;
+      rescuer.rescuedFiles += row.rescuedFilesCount;
+      rescuesByAgent.set(row.agent, rescuer);
+
+      const rescued = rescuesByAgent.get(row.rescuedFromAgent) ?? {
+        agent: row.rescuedFromAgent,
+        rescuesPerformed: 0,
+        rescuesNeeded: 0,
+        rescuedFiles: 0,
+      };
+      rescued.rescuesNeeded += 1;
+      rescuesByAgent.set(row.rescuedFromAgent, rescued);
+    }
+  }
+
+  return {
+    sessionsEvaluated,
+    cleanCount,
+    staleVerificationCount,
+    hygieneWarningCount,
+    unverifiedCount,
+    totalUnverifiedEditsAfterCheck,
+    hygieneTotals: {
+      diffInspectedSessions,
+      testFilesDeleted,
+      testCasesDeleted,
+      skipsAdded,
+      suppressionsAdded,
+      editThrashFiles,
+      assertionsWeakened,
+      gateFilesModified,
+      emptyCatchesAdded,
+    },
+    recentReceipts,
+    rescues: {
+      totalCount: projectIntegrity?.rescueCount ?? rescueTotalFromReceipts,
+      byAgent: [...rescuesByAgent.values()],
+    },
+    contention: {
+      activeFileCollisions,
+      concurrentRepos,
+      subagentTrees,
+    },
+  };
+}
+
+/** Narrow performance stats to a single repo without leaking cross-repo numbers.
+ *  Per-project autonomy and exploration legs are promoted into the scoped
+ *  headline; global-only facets (contextDepth, timeSplit, verificationLoops,
+ *  fleet) remain honest-empty under single-repo scope. */
+function scopePerformanceSnapshot(
+  performance: PerformanceSnapshot | undefined,
+  repoId: string,
+): PerformanceSnapshot {
+  const empty = emptyPerformanceSnapshot();
+  if (!performance) return empty;
+  const projectAutonomy = performance.autonomy.byProject.find((p) => p.repoId === repoId);
+  const projectExploration = performance.exploration.byProject.find((p) => p.repoId === repoId);
+  return {
+    contextDepth: empty.contextDepth,
+    autonomy: {
+      overall: projectAutonomy
+        ? {
+            medianCallsPerPrompt: projectAutonomy.medianCallsPerPrompt,
+            medianActiveMinutesPerPrompt: projectAutonomy.medianActiveMinutesPerPrompt,
+            sessionsObserved: projectAutonomy.sessionsObserved,
+            promptsTotal: projectAutonomy.promptsTotal,
+            toolCallsTotal: projectAutonomy.toolCallsTotal,
+          }
+        : emptyAutonomySlice(),
+      byAgent: [],
+      byProject: projectAutonomy ? [projectAutonomy] : [],
+      timeSplit: null,
+    },
+    exploration: projectExploration
+      ? {
+          readCalls: projectExploration.readCalls,
+          editCalls: projectExploration.editCalls,
+          readsPerEdit: projectExploration.readsPerEdit,
+          readsPerEditDelta: projectExploration.readsPerEditDelta,
+          medianCallsToFirstEdit: projectExploration.medianCallsToFirstEdit,
+          medianTokensToFirstEdit: projectExploration.medianTokensToFirstEdit,
+          sessionsWithEdit: projectExploration.sessionsWithEdit,
+          sessionsWithTokensToFirstEdit: projectExploration.sessionsWithTokensToFirstEdit,
+          daily: [],
+          byProject: [projectExploration],
+        }
+      : empty.exploration,
+    verificationLoops: empty.verificationLoops,
+    fleet: empty.fleet,
   };
 }
 
@@ -222,6 +423,9 @@ export function scopeToProject(
       // git counts under a repo header (SCOPE.md Phase 0).
       commitStats: repoCommitStats(overview.usage.momentum, repoId, rollup?.commitsFromSessions ?? null),
     },
+    machine: scopeMachineReading(overview.machine, repoId),
+    integrity: scopeIntegrityReading(overview.integrity, repoId, rollup?.integrity),
+    performance: scopePerformanceSnapshot(overview.performance, repoId),
   };
 }
 
@@ -256,18 +460,24 @@ export function useProjectData(rangeDays: 7 | 30 | 90 = 7): UseProjectDataReturn
     [overview.usage.projects, projectId],
   );
 
+  const machineProject = useMemo(
+    () => overview.machine?.byProject.find((p) => p.repoId === projectId) ?? null,
+    [overview.machine?.byProject, projectId],
+  );
+
   const scopedOverview = useMemo(
     () => scopeToProject(overview, projectId, liveSessions, rollup),
     [overview, projectId, liveSessions, rollup],
   );
 
-  const hasProject = rollup !== null || liveSessions.length > 0;
+  const hasProject = rollup !== null || liveSessions.length > 0 || machineProject !== null;
 
   return {
     projectId,
     // The route id is a salted hash; the human label is the basename off the rollup
-    // (or the live board when this repo has sessions but no rollup row yet).
-    projectLabel: rollup?.project ?? liveSessions[0]?.project ?? 'this repo',
+    // (or the live/machine board when this repo has activity without a session rollup).
+    projectLabel:
+      rollup?.project ?? liveSessions[0]?.project ?? machineProject?.project ?? 'this repo',
     hasProject,
     liveSessions,
     rollup,

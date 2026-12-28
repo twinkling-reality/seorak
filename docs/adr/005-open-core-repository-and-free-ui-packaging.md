@@ -214,10 +214,29 @@ marketing tree, blog and pricing and legal, on `127.0.0.1`.
 
 ### 1. Two repositories, one direction, no mirror
 
+**Amended 2026-12-27.** Active development remains in the private monorepo, and
+releases export the verified public tree to `twinkling-reality/seorak` through
+the assembly and verification pipeline rather than deleting public packages
+from the private repository.
+
+Why this amendment replaces a two-repo development split without repeating the
+`posthog-foss` failure mode recorded below: for one maintainer shipping
+cross-cutting changes across shared contracts, collector, cloud services, and
+dashboard, an npm-publish-and-pin roundtrip on every contract edit stalled
+public updates for three months. `posthog-foss` broke because its sync stripped
+CI and never built the exported tree; Seorak's public export includes the full
+workspace set, root `LICENSE`, `.github/workflows/ci.yml`,
+`.github/workflows/publish.yml`, and its own pruned lockfile, and is verified
+by running `npm install`, `npm run build:dashboard`, every boundary and unit
+suite, and `publication:check` in the standalone tree before push. The one-way
+boundary remains strictly enforced on every change.
+
+The original decision and reasoning are kept below for record.
+
 | Repository | Visibility | Source of truth for |
 |---|---|---|
-| `seorak` (public) | public | the open core |
-| the cloud repository | private | the managed cloud |
+| `seorak` (public) | public | the open core release tree and npm provenance |
+| the cloud repository | private | single development monorepo + managed cloud |
 
 Neither repository is a copy or a mirror of the other. Each is authoritative for
 what it holds. The public core **never** imports the private cloud. The private
@@ -819,9 +838,21 @@ runs. Four claims are arguments rather than placements and stay here:
 - The control-plane module publishes as an interface with a runtime-resolved
   origin. Its hardcoded default was a removal, not a reason to withhold the
   module.
-- The chat surface is a local stub with a shipped test proving it makes no
-  network call, which is the only reason it is safe to publish a chat surface at
-  all.
+- The chat surface (amended 2026-12-27: now ships grounded local stat chat
+  reading local history via the loopback plane, with deterministic default mode
+  and optional local/BYOK model configuration; originally a zero-network local
+  stub).
+
+**Scope additions after 2026-08-04 (ADRs 007 to 011).** The public core now
+also covers multi-agent capture (Claude Code, Codex, Gemini CLI, Antigravity,
+Cursor, OpenCode, plus Open Local Ingest `POST /v1/ingest`, `seorak emit`, and
+the zero-dependency TypeScript/Python SDKs), the whole-machine load and
+process-tree observer (ADR 009), deterministic run verification and live file
+collision detection (ADR 010), 13 read-only loopback MCP tools (8 shared plus
+5 local resource tools), opt-in local footprint and approved on-demand reclaim
+(ADR 011), and opt-in multi-account quota tracking, serving 15 of 17 data-plane
+surfaces locally. `packages/collector` pins `@modelcontextprotocol/server@2.4.0`.
+Marketing third-party notices and asset certificates stay private.
 
 **The vendored AI-tool marks did not survive their own provenance check.** They
 were load-bearing, mapped from every detected agent, so the public dashboard

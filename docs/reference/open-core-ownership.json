@@ -96,6 +96,7 @@
     ],
     "rootFiles": [
       "CLAUDE.md",
+      "DESIGN.md",
       "README.md",
       "SETUP.md",
       "LICENSING-POLICY.md",
@@ -157,6 +158,10 @@
           "mode": "production"
         },
         {
+          "path": "sdk",
+          "mode": "production"
+        },
+        {
           "path": "test",
           "mode": "development"
         },
@@ -174,7 +179,7 @@
         "@seorak/dashboard"
       ],
       "moduleLoaders": "forbidden",
-      "why": "CLAUDE.md rule 1 and ADR 005 decision 2. Imports @seorak/types, node: builtins, and the exact MIT-licensed @modelcontextprotocol/server@2.0.0 for the mounted local private-MCP resource server; authentication, query execution, and replay reduction remain collector-owned. B6 added @seorak/dashboard, which is not an import edge at all: it is static assets with no module to load, named once as a resolution target so the plane can serve the interface the published collector otherwise did not carry."
+      "why": "CLAUDE.md rule 1 and ADR 005 decision 2. Imports @seorak/types, node: builtins, and the exact MIT-licensed @modelcontextprotocol/server@2.4.0 for the mounted local private-MCP resource server; authentication, query execution, and replay reduction remain collector-owned. B6 added @seorak/dashboard, which is not an import edge at all: it is static assets with no module to load, named once as a resolution target so the plane can serve the interface the published collector otherwise did not carry."
     },
     {
       "package": "@seorak/dashboard",
@@ -498,16 +503,22 @@
       "why": "Seorak brand."
     },
     {
-      "pattern": "packages/web/THIRD_PARTY_NOTICES.md",
-      "visibility": "public",
+      "pattern": "packages/web/public/assets/hero/**",
+      "visibility": "private",
       "source": "adr-005",
-      "why": "ADR 005 decision 6: licences have to travel with the artifact, so the notices file ships in the dashboard tarball's files array."
+      "why": "Marketing site hero walkthrough captures of the local Seorak dashboard."
+    },
+    {
+      "pattern": "packages/web/THIRD_PARTY_NOTICES.md",
+      "visibility": "split",
+      "source": "adr-005",
+      "why": "ADR 005 decision 6: licences have to travel with the artifact, and the notices file in the public tree covers only the third-party assets the public tree carries (Figtree, IBM Plex Mono, Simple Icons). Seorak's private marketing notices (ambient audio bed, Seoraksan terrain) stay in the private half, and the public half is at open-core/packages/web/THIRD_PARTY_NOTICES.md."
     },
     {
       "pattern": "packages/web/LICENSES/**",
-      "visibility": "public",
+      "visibility": "private",
       "source": "adr-005",
-      "why": "The same decision 6, one step further: the notices file above is public and cites the download certificate for the ambient audio bed, so the certificate has to be reachable in the public tree or the notices file ships a dead link to it. A licence that names a licensor and a download date is the evidence the notice summarises; leaving it private would publish the claim without the proof."
+      "why": "Holds private marketing asset download certificates (such as the Pixabay ambient-audio certificate with its licensee identifier). Public dashboard licences live under packages/dashboard/LICENSES/** and travel inside the @seorak/dashboard tarball."
     },
     {
       "pattern": "packages/web/DESIGN_LANGUAGE.md",
@@ -634,6 +645,12 @@
       "visibility": "public",
       "source": "adr-005",
       "why": "The public collector's local-plane responsiveness gate, placed on the same reasoning as `check-local-private-mcp*` and `check-local-integration-activation*` beside it: its whole subject is `packages/collector/**`, which is public whole. It proves that a plane route folds no window on the thread that answers requests, that a read which materialises rows declares a budget, and that every recurring tick in the daemon refuses to overlap itself."
+    },
+    {
+      "pattern": "scripts/check-actions-boundary*",
+      "visibility": "public",
+      "source": "adr-005",
+      "why": "The public collector's action boundary gate (ADR 011 decision 11), placed on the same reasoning as `check-plane-work*` beside it: its whole subject is `packages/collector/**`, which is public whole. It checks, in the plain forms its header names, that nothing the daemons reach reaches the action runner or signals a process it did not spawn, and that no collector module outside the runner removes a path it did not make or runs a removing command."
     },
     {
       "pattern": "scripts/check-local-integration-activation*",
@@ -816,6 +833,12 @@
       "why": "Read by `scripts/check-plane-work.mjs` as its only escape hatch, and public for the same reason that gate is. It also carries the declared half of rule 3, the per-tick time-budget classification, which is a statement about public collector code."
     },
     {
+      "pattern": "docs/reference/actions-boundary-acceptance.json",
+      "visibility": "public",
+      "source": "adr-005",
+      "why": "Read by `scripts/check-actions-boundary.mjs` as its only escape hatch, and public for the same reason that gate is. Each entry says what a collector removal, signal or spawn owns, which is a statement about public collector code."
+    },
+    {
       "pattern": "docs/reference/shared-union-acceptance.json",
       "visibility": "public",
       "source": "c0",
@@ -882,6 +905,12 @@
       "why": "Same row. The committed capability contract for adding a second capture tool, which agent-standards names as the document to read before doing it and which the collector's adapters cite by path."
     },
     {
+      "pattern": "docs/specs/open-local-ingest.md",
+      "visibility": "public",
+      "source": "adr-005",
+      "why": "Same row. The content-free local and self-hosted event ingest contract (POST /v1/ingest, seorak emit, seorak mcp setup, and the zero-dependency emitter SDKs) for external multi-agent orchestrators."
+    },
+    {
       "pattern": "docs/specs/replay.md",
       "visibility": "public",
       "source": "adr-005",
@@ -899,6 +928,12 @@
       "source": "c0",
       "relocatedTo": "the public repository's root, without the open-core/ prefix",
       "why": "The public repository's own root manifest and lockfile, which `package.json` and `package-lock.json` are `split` FOR. The root manifest cannot be divided in place the way B4 divided the Vite entries, because both halves must be called package.json and sit at the root; this directory is where the public half is written down and reviewed instead of being reconstructed by hand at every audit. `scripts/assemble-public-tree.mjs` copies each file here to the tree root and drops the split original, and it fails if a file here does not correspond to a root file this map places split."
+    },
+    {
+      "pattern": "DESIGN.md",
+      "visibility": "public",
+      "source": "adr-005",
+      "why": "Canonical Operate-mode design system for Seorak's primary dashboard UI, which ships in the public core under Apache-2.0."
     },
     {
       "pattern": "CLAUDE.md",

@@ -1,6 +1,6 @@
 {
   "name": "@seorak/types",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Twinkling Reality",
   "license": "Apache-2.0",
   "files": [
@@ -91,7 +91,7 @@
     "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "zod": "4.3.6"
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "@mobile-surfaces/surface-contracts": "9.0.0"

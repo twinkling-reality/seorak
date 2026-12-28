@@ -9,6 +9,7 @@ import type {
 } from '@seorak/types';
 import { AGENT_SURVIVAL_FLOOR, resolveCapabilities } from '@seorak/types';
 import { hash } from '../rng.js';
+import { DEMO_PROJECT_INTEGRITY } from './integrity.js';
 import { buildByTool, buildByModel, buildHourlyDistribution } from './usage.js';
 
 // Per-repo compare story (DEMO ONLY). The web repo-compare view
@@ -231,16 +232,28 @@ export function rollupProjects(sessions: SessionSummary[]): ProjectRollup[] {
           added: Math.max(20, Math.round(a.sessions * 38)),
           removed: Math.max(4, Math.round(a.sessions * 9)),
         };
-      } else if (a.agent === 'codex') {
+      } else {
         a.lines = {
           added: Math.max(12, Math.round(a.toolCalls * 1.8)),
           removed: Math.max(3, Math.round(a.toolCalls * 0.4)),
         };
       }
+      if (!a.capabilities.hasTokens) {
+        a.tokensTotal = 0;
+      }
+      if (a.capabilities.cost === 'none') {
+        a.costUsd = null;
+      }
     }
   }
   return [...byRepo.values()]
-    .map((p) => ({ ...p, ...COMPARE_STORY[p.repoId] }))
+    .map((p) => ({
+      ...p,
+      ...COMPARE_STORY[p.repoId],
+      ...(DEMO_PROJECT_INTEGRITY[p.repoId]
+        ? { integrity: DEMO_PROJECT_INTEGRITY[p.repoId] }
+        : {}),
+    }))
     .map(enrichProjectDemoFields)
     .sort((a, b) => b.sessions - a.sessions);
 }
@@ -378,21 +391,36 @@ function enrichProjectDemoFields(p: ProjectRollup): ProjectRollup {
     day: today,
     sessions: Math.max(1, a.sessions),
     lines: a.lines,
-    tokensTotal: Math.max(0, a.tokensTotal),
+    tokensTotal: a.capabilities.hasTokens ? Math.max(0, a.tokensTotal) : 0,
   }));
   const agentHourly: AgentHourPoint[] = p.byAgent.map((a) => ({
-    // Codex concentrated late, Claude in the working day — mirrors the global demo cadence.
     agent: a.agent,
-    hour: a.agent === 'codex' ? 22 : 15,
+    hour: a.agent === 'codex' || a.agent === 'opencode' ? 22 : 15,
     calls: Math.max(1, a.toolCalls),
   }));
-  const agentModels: AgentModelRollup[] = p.byAgent.map((a) => ({
-    agent: a.agent,
-    model: a.agent === 'codex' ? 'gpt-5.6-sol' : 'claude-opus-4-8',
-    calls: Math.max(1, a.toolCalls),
-    tokensTotal: Math.max(1, a.tokensTotal),
-    costUsd: a.costUsd,
-  }));
+  const defaultModelForAgent = (agent: string): string => {
+    switch (agent) {
+      case 'codex':
+        return 'gpt-5.6-sol';
+      case 'antigravity':
+        return 'gemini-4-argon';
+      case 'gemini-cli':
+        return 'gemini-3.1-pro';
+      case 'opencode':
+        return 'claude-sonnet-4-6';
+      default:
+        return 'claude-opus-4-8';
+    }
+  };
+  const agentModels: AgentModelRollup[] = p.byAgent
+    .filter((a) => a.capabilities.hasTokens)
+    .map((a) => ({
+      agent: a.agent,
+      model: defaultModelForAgent(a.agent),
+      calls: Math.max(1, a.toolCalls),
+      tokensTotal: Math.max(1, a.tokensTotal),
+      costUsd: a.costUsd,
+    }));
   const agentOutcomes: AgentOutcomeRollup[] = p.byAgent.map((a) => {
     // Scale authored lines to the agent's edit volume so a substantial demo project
     // clears the survival floor and a tiny one honestly reads null beside real counts.

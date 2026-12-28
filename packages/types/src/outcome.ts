@@ -15,8 +15,8 @@ import type {
  * CLOSED ENUMS ONLY: no SHAs, paths, prompts, diffs, branch names, or lines.
  *
  * Honesty: renders on-branch `lineSurvival` ONLY (the revert-blind
- * commit-reachability rollup was retired 2026-07-12); excludes `verification.passRate` (a lower bound until the
- * retention window rolls past 2026-07-09, and ungated on the `toolResult`
+ * commit-reachability rollup was retired 2026-07-12); excludes `verification.passRate` (it can be a lower bound
+ * over hosted rollups of rows from before 2026-07-09, and is ungated on the `toolResult`
  * capability — see ToolsSnapshot.verification); every field is null until its rows
  * accrue — an immature session is "outcome pending", never zero-filled. Passive
  * only (ADR-OA8): never a push trigger.
@@ -29,9 +29,10 @@ export interface SessionOutcome {
   /** When the worker computed this read. */
   generatedAt: IsoTimestamp;
 
-  /** Commits that landed during the session (`session.delta.commitsLanded`);
-   *  "shipped" = > 0. null when no `session.delta` row could determine it (start
-   *  HEAD unknown, or the session emitted no delta yet) — never a fabricated 0. */
+  /** Commits that landed during the session, each once, however often it ended
+   *  (`session.delta.commitsLanded`); "shipped" = > 0. null, never a fabricated 0,
+   *  when that cannot be told: no `session.delta` row yet, or no commit known and a
+   *  stretch whose start HEAD was unknown. */
   commitsLanded: number | null;
 
   /** Uncommitted working-tree churn at session end — the "thrash vs ship" signal.
@@ -50,7 +51,7 @@ export interface SessionOutcome {
    *  sweep has not emitted a `session.linesurvival` row yet (the "outcome pending
    *  — matures in ~3 d" state). */
   lineSurvival: {
-    /** The fixed maturation rung (closed enum; "3d" in v1). */
+    /** The fixed maturation rung (`3d | 7d | 30d`). */
     rung: LineSurvivalRung;
     /** retained | overwritten (RATED) | unreachable | unknown (EXCLUDED). */
     fate: LineSurvivalFate;
@@ -67,7 +68,9 @@ export interface SessionOutcome {
   /** `tool.call.errored === true` count for the session. null = NO tool.call
    *  carried the boolean `errored` flag (signal unavailable: legacy/KV-only rows,
    *  or a tool whose `toolResult` cannot observe failures) — a null is "unknown", never
-   *  "0 errors". A 0 is an honest "no errors observed". */
+   *  "0 errors". A 0 is an honest "no errors observed". It counts the calls known to
+   *  have failed, so a check without a result (behind a pipe, in the background, cut
+   *  off) is passed over. Any other call without the flag makes it null. */
   errorCount: number | null;
   /** The earliest errored tool.call's timestamp; null when `errorCount` is 0 or null. */
   firstErrorAt: IsoTimestamp | null;

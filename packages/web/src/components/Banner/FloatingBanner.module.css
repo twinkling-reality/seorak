@@ -2,10 +2,15 @@
 
 .shell {
   order: 1;
-  width: max-content;
-  max-width: min(680px, calc(100vw - 48px));
+  width: auto;
+  max-width: min(760px, calc(100vw - 48px));
   flex-shrink: 1;
-  animation: floatingBannerIn 0.3s var(--motion) both;
+  overflow: hidden;
+  background: var(--surface-island);
+  backdrop-filter: var(--surface-glass-blur);
+  -webkit-backdrop-filter: var(--surface-glass-blur);
+  border-radius: 12px;
+  animation: floatingBannerIn var(--motion-base) var(--motion) both;
 }
 
 .shell > div {

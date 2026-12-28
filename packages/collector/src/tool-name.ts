@@ -48,10 +48,12 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<KnownToolName> = new Set<KnownToolName>([
  * sanitizeToolName(raw) — map a raw tool name to the closed emit set:
  *   - a known built-in → itself (Edit/Write/Bash/…), so projections are unchanged.
  *   - `mcp__<server>__<tool>` → `"mcp"` (the private server name never ships).
+ *   - `Agent`, what Claude Code calls its launcher of subagents today, → `"Task"`.
  *   - anything else (a future built-in, a typo, a custom tool) → `"other"`.
  */
 export function sanitizeToolName(raw: string): KnownToolName | "mcp" | "other" {
   if (BUILTIN_TOOL_NAMES.has(raw as KnownToolName)) return raw as KnownToolName;
   if (raw.startsWith("mcp__")) return "mcp";
+  if (raw === "Agent") return "Task";
   return "other";
 }

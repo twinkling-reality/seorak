@@ -10,15 +10,16 @@ export const POLL_MS = 30_000;
  *  back-pressure while still recovering quickly on the first success. */
 export const SLOW_POLL_MS = 60_000;
 
-/** Live-board cadence WHILE a session is live. GET /live is the fresh, zero-D1
- *  head (DATA-LAYER §ADR-002/006): KV-only, so it is safe to poll fast for the
- *  live feel — ~8s active over a day is ~10.8k KV reads, well under the 100k/day
- *  free cap. The heavy /overview body stays on the slow 30s cadence behind a 304. */
+/** Live-board cadence WHILE a session works or began to wait for the developer in
+ *  the last 30 minutes. GET /live reads bounded pages of the D1 projection and no KV:
+ *  about 10,800 requests from one tab that stays visible for a day. The heavy
+ *  /overview body stays on the slow 30s cadence behind a 304. */
 export const LIVE_POLL_MS = 8_000;
 
-/** Live-board cadence WHILE nothing is live. Slow enough to stay idle-cheap
- *  (~1.4k reads/day), fast enough to notice a NEW session within a minute — the
- *  activity gate that keeps an idle open tab off the free-tier cap (§ADR-006). */
+/** Live-board cadence WHILE nothing is live, or only sessions that have waited for
+ *  the developer for 30 minutes. Slow enough to stay idle-cheap
+ *  (~1.4k requests/day), fast enough to notice a NEW session within a minute: the
+ *  activity gate that keeps an idle open tab cheap (§ADR-006). */
 export const LIVE_IDLE_POLL_MS = 60_000;
 
 // --- Display limits ---

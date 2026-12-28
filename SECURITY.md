@@ -23,10 +23,9 @@ Include whatever you have. What helps most, in order:
 4. Whether you have told anyone else, and whether you have a disclosure date in
    mind.
 
-**Do not open a public issue for a vulnerability.** Once the public repository
-exists, GitHub private vulnerability reporting will be enabled on it and will
-become the preferred channel; until then, email is the only private channel and
-this file will be updated when that changes.
+**Do not open a public issue for a vulnerability.** Report vulnerabilities privately
+using GitHub private vulnerability reporting on `twinkling-reality/seorak` or by
+emailing the address above.
 
 Please do not run availability tests, brute-force attempts, or automated scans
 against infrastructure Seorak operates. There is nothing to gain from it and it

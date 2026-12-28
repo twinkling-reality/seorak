@@ -1,15 +1,19 @@
 # What's new in seorak
 
-Shown once, in the terminal, the first time you open a session after upgrading.
-Everything here ships INSIDE the package, so nothing phones home to find out
-what to say and the notes work offline.
+The release notes of this package. No command prints them. They ship INSIDE the
+package, so nothing phones home for them and they work offline.
 
 Format: one `## <version>` heading per release, matching `package.json`, newest
 first. Bullets under it are the lines a reader sees. Keep them short, second
 person, and about what changed for THEM, not what changed in the code.
 
-Lines must fit the entry card: keep each under about 60 characters or it
-will be clipped with an ellipsis.
+## 0.4.0
+
+- Captures Gemini CLI, Antigravity, Cursor, and OpenCode.
+- Open local ingest (`POST /v1/ingest`, `seorak emit`, SDKs).
+- Adds run verification, collision radar, and 13 MCP tools.
+- Adds whole-machine load, footprint/reclaim, and local chat.
+- Ships updated dashboard UI and clears MCP/zod advisories.
 
 ## 0.3.0
 

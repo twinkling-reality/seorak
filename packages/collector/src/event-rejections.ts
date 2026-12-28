@@ -7,6 +7,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname } from "node:path";
+import { isMissing } from "./fs-utils.ts";
 import {
   readEventLogGeneration,
   withEventLogLock,
@@ -90,6 +91,17 @@ export class EventRejectionCheckpointError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "EventRejectionCheckpointError";
+  }
+}
+
+/**
+ * The replay window tells of refused records that are not what the log has now. The
+ * log was replaced, its cursor was lost, or this version refuses for another reason.
+ */
+export class StaleRejectionReplayError extends EventRejectionCheckpointError {
+  constructor(message: string) {
+    super(message);
+    this.name = "StaleRejectionReplayError";
   }
 }
 
@@ -491,6 +503,8 @@ export async function advanceEventRejectionCheckpoint(
 export async function readCurrentEventRejections(): Promise<CurrentEventRejections> {
   const paths = resolveEventLogPathContext();
   let generation = await readEventLogGeneration(paths);
+  // No state folder: nothing was refused, and `seorak status` must not make one to say so.
+  if (isMissing(paths.directory)) return { kind: "current", generation, count: 0 };
   try {
     return await withEventLogLock(paths, async () => {
       generation = await readEventLogGeneration(paths);
@@ -516,6 +530,50 @@ function sameReplayEntry(
     left.bytes === right.bytes &&
     left.reason === right.reason
   );
+}
+
+/**
+ * Forget which refused records a retry would meet again, because the log is read
+ * from its top. They stand at places in a log that is not there any more, and the
+ * records there now would look like the same ones changed. Their counts stay. A
+ * checkpoint that cannot be read is left to the next rejection to report.
+ */
+export async function forgetRejectionReplay(): Promise<void> {
+  const paths = resolveEventLogPathContext();
+  await withEventLogLock(paths, async () => {
+    const checkpoint = await loadCheckpoint(paths).catch(() => null);
+    if (checkpoint === null || checkpoint.current.replay === null) return;
+    checkpoint.current.replay = null;
+    await writeCheckpoint(paths, checkpoint);
+  });
+}
+
+/**
+ * Make room for a refused record that does not fit the replay window: drop what the
+ * window has before it or in its place and `refusedAt`, the records refused on the way
+ * from the start of the chunk, does not. What it has further on may still be met. All
+ * counts stay, and nothing that is met again unchanged is counted twice.
+ */
+export async function dropStaleRejections(
+  rejection: LocalEventRejection,
+  refusedAt: ReadonlySet<number>,
+): Promise<void> {
+  const paths = resolveEventLogPathContext();
+  await withEventLogLock(paths, async () => {
+    const checkpoint = await loadCheckpoint(paths);
+    const replay = checkpoint?.current.replay;
+    if (checkpoint === null || !replay) return;
+    const kept = replay.rejections
+      .filter((entry) =>
+        refusedAt.has(entry.offset) ||
+        entry.offset >= rejection.nextOffset ||
+        sameReplayEntry(entry, rejection))
+      .sort((left, right) => left.offset - right.offset)
+      .slice(0, EVENT_REJECTION_REPLAY_LIMIT - 1);
+    checkpoint.current.replay =
+      kept.length === 0 ? null : { startOffset: rejection.chunkStartOffset, rejections: kept };
+    await writeCheckpoint(paths, checkpoint);
+  });
 }
 
 /**
@@ -571,10 +629,13 @@ export async function journalEventRejection(
     ) {
       replay = {
         startOffset: rejection.chunkStartOffset,
-        rejections: [],
+        // As a rule none: only a window kept over a lost cursor reaches past its chunk.
+        rejections: (replay?.rejections ?? []).filter(
+          (entry) => entry.offset >= rejection.chunkStartOffset,
+        ),
       };
     } else if (replay.startOffset > rejection.chunkStartOffset) {
-      throw new EventRejectionCheckpointError(
+      throw new StaleRejectionReplayError(
         "rejection replay moved behind its durable cursor",
       );
     }
@@ -583,12 +644,12 @@ export async function journalEventRejection(
     );
     if (atOffset !== undefined) {
       if (sameReplayEntry(atOffset, candidate)) return;
-      throw new EventRejectionCheckpointError(
+      throw new StaleRejectionReplayError(
         "rejection classification changed at a replayed offset",
       );
     }
     if (replay.rejections.length >= EVENT_REJECTION_REPLAY_LIMIT) {
-      throw new EventRejectionCheckpointError(
+      throw new StaleRejectionReplayError(
         "event rejection replay window is full",
       );
     }

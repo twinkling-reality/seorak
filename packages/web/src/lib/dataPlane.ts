@@ -42,6 +42,7 @@ const DESCRIPTOR_PATHS = [
 ] as const;
 
 let probed: DataPlaneStatus | null = null;
+let inFlightProbe: Promise<DataPlaneStatus | null> | null = null;
 
 /** One path, answered or not. A miss and a transport failure are the same fact
  *  here: this plane did not describe itself at this path. */
@@ -64,22 +65,31 @@ async function readDescriptor(path: string): Promise<DataPlaneStatus | null> {
 /**
  * Read the plane descriptor, or null when this deployment serves one at neither
  * path (every worker predating the contract, and any transport failure).
+ * Concurrent callers share one in-flight probe so sibling surfaces never burst
+ * duplicate `/data-plane` requests on boot.
  */
 export async function probeDataPlane(): Promise<DataPlaneStatus | null> {
-  // EVERY path writes the cache, including the failures. A probe that only
-  // recorded its successes would leave the previous descriptor standing after
-  // the plane went away or changed underneath the app, and every later
-  // "does this plane serve X?" would be answered by an authority that is no
-  // longer there. A stale yes is worse than an honest unknown.
-  for (const path of DESCRIPTOR_PATHS) {
-    const status = await readDescriptor(path);
-    if (status) {
-      probed = status;
-      return probed;
+  if (inFlightProbe) return inFlightProbe;
+  const run = (async (): Promise<DataPlaneStatus | null> => {
+    // EVERY path writes the cache, including the failures. A probe that only
+    // recorded its successes would leave the previous descriptor standing after
+    // the plane went away or changed underneath the app, and every later
+    // "does this plane serve X?" would be answered by an authority that is no
+    // longer there. A stale yes is worse than an honest unknown.
+    for (const path of DESCRIPTOR_PATHS) {
+      const status = await readDescriptor(path);
+      if (status) {
+        probed = status;
+        return probed;
+      }
     }
-  }
-  probed = null;
-  return null;
+    probed = null;
+    return null;
+  })().finally(() => {
+    if (inFlightProbe === run) inFlightProbe = null;
+  });
+  inFlightProbe = run;
+  return run;
 }
 
 /** The last successfully parsed descriptor, for surfaces that need to say what

@@ -5,4 +5,6 @@ export {
   buildDemoProjects,
   rollupProjects,
   createBaselineOverview,
+  buildBaselineMachine,
+  buildOvernightMachine,
 } from './baseline/index.js';

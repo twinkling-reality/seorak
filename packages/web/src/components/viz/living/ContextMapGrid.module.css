@@ -1,0 +1,372 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  border-radius: 15px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  padding: 6px;
+  gap: 6px;
+  box-shadow: 0 1px 3px rgba(18, 21, 28, 0.04);
+}
+
+.frameHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 2px;
+  min-height: 26px;
+}
+
+.frameHeadLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mapIcon {
+  display: grid;
+  grid-template-columns: 6px 5px;
+  grid-template-rows: 5px 5px;
+  gap: 1.5px;
+  flex-shrink: 0;
+}
+
+.mapIcon span:nth-child(1) {
+  grid-row: span 2;
+  border-radius: 1.5px;
+  background: var(--viz-cat-source);
+}
+
+.mapIcon span:nth-child(2) {
+  border-radius: 1.5px;
+  background: var(--viz-cat-data);
+}
+
+.mapIcon span:nth-child(3) {
+  border-radius: 1.5px;
+  background: var(--viz-cat-config);
+}
+
+.frameTitle {
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.activeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--ink) 2.5%, var(--page-bg));
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activeChipVal {
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.frameHeadRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.headRightPrimary {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.headRightPill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--ink) 3%, var(--page-bg));
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas {
+  position: relative;
+  width: 100%;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 1.4%, var(--page-bg));
+  overflow: hidden;
+}
+
+.tile {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 3px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: default;
+  animation: mapTileIn 220ms var(--motion) both;
+  animation-delay: var(--tile-delay, 0ms);
+  transition: opacity var(--motion-fast) var(--motion);
+}
+
+.tileClickable {
+  cursor: pointer;
+}
+
+.tileDimmed {
+  opacity: 0.36;
+}
+
+.tileInner {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 2px;
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+  container-type: size;
+  transition:
+    transform 160ms var(--motion),
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.tileActive .tileInner,
+.tile:hover .tileInner {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.tile:focus-visible {
+  outline: none;
+}
+
+.tile:focus-visible .tileInner {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* Vivid optical mineral surfaces on crisp white porcelain (Light) and backlit obsidian tints (Dark) */
+.tone_sky .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-source) 18%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-source) 42%, transparent);
+  --tile-title-color: #035388;
+}
+
+.tone_lavender .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-data) 17%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-data) 40%, transparent);
+  --tile-title-color: #5b21b6;
+}
+
+.tone_emerald .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-test) 17%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-test) 40%, transparent);
+  --tile-title-color: #046c4e;
+}
+
+.tone_amber .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-config) 20%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-config) 46%, transparent);
+  --tile-title-color: #92400e;
+}
+
+.tone_rose .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-styles) 17%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-styles) 40%, transparent);
+  --tile-title-color: #9d174d;
+}
+
+.tone_aqua .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-docs) 18%, #ffffff);
+  border-color: color-mix(in srgb, var(--viz-cat-docs) 42%, transparent);
+  --tile-title-color: #155e75;
+}
+
+.tone_hatched .tileInner {
+  background: var(--hatch-free), var(--surface-2);
+  border: 1px dashed var(--border-default);
+  --tile-title-color: var(--ink);
+}
+
+:global([data-theme='dark']) .tone_sky .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-source) 20%, #0f1622);
+  border-color: color-mix(in srgb, var(--viz-cat-source) 38%, transparent);
+  --tile-title-color: #7dd3fc;
+}
+
+:global([data-theme='dark']) .tone_lavender .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-data) 21%, #131120);
+  border-color: color-mix(in srgb, var(--viz-cat-data) 38%, transparent);
+  --tile-title-color: #c4b5fd;
+}
+
+:global([data-theme='dark']) .tone_emerald .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-test) 19%, #0e1915);
+  border-color: color-mix(in srgb, var(--viz-cat-test) 38%, transparent);
+  --tile-title-color: #6ee7b7;
+}
+
+:global([data-theme='dark']) .tone_amber .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-config) 20%, #1a140d);
+  border-color: color-mix(in srgb, var(--viz-cat-config) 38%, transparent);
+  --tile-title-color: #fcd34d;
+}
+
+:global([data-theme='dark']) .tone_rose .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-styles) 20%, #1a1017);
+  border-color: color-mix(in srgb, var(--viz-cat-styles) 38%, transparent);
+  --tile-title-color: #f9a8d4;
+}
+
+:global([data-theme='dark']) .tone_aqua .tileInner {
+  background: color-mix(in srgb, var(--viz-cat-docs) 19%, #0d181c);
+  border-color: color-mix(in srgb, var(--viz-cat-docs) 38%, transparent);
+  --tile-title-color: #67e8f9;
+}
+
+.tileTitleRow {
+  display: none;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tileLabel {
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--tile-title-color, var(--ink));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.tileValue {
+  display: none;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (min-width: 52px) and (min-height: 28px) {
+  .tileTitleRow {
+    display: flex;
+  }
+}
+
+@container (max-width: 104px) {
+  .tileLabel {
+    font-size: 12px;
+  }
+}
+
+@container (min-width: 58px) and (min-height: 44px) {
+  .tileValue {
+    display: block;
+  }
+}
+
+.liveTag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--live);
+  flex-shrink: 0;
+}
+
+.readout {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-height: 20px;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.readoutName {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.readoutVal {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutSub {
+  color: var(--soft);
+}
+
+.readoutPct {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes mapTileIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile {
+    animation: none !important;
+  }
+  .tileActive .tileInner,
+  .tile:hover .tileInner {
+    transform: none;
+  }
+}

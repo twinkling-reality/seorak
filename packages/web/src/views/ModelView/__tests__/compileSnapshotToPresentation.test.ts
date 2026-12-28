@@ -157,8 +157,8 @@ describe('compileSnapshotToPresentation', () => {
   });
 
   it('prepends inline identity lead when handle is set', () => {
-    const p = compile(BASE, 'Glendon');
-    expect(p.prose[0]).toEqual({ type: 'identityLead', displayName: 'Glendon', greeting: 'Glendon, ' });
+    const p = compile(BASE, 'Alex');
+    expect(p.prose[0]).toEqual({ type: 'identityLead', displayName: 'Alex', greeting: 'Alex, ' });
     expect(p.prose[1]).toEqual({
       type: 'text',
       text: 'run your first agent sessions and this read starts filling in: ',
@@ -192,8 +192,8 @@ describe('compileSnapshotToPresentation', () => {
         endReasons: [{ reason: 'clear', count: 5 }],
       },
     };
-    const joined = allProse(snapshot, 'Glendon');
-    expect(joined.startsWith('Glendon, lately')).toBe(true);
+    const joined = allProse(snapshot, 'Alex');
+    expect(joined.startsWith('Alex, lately')).toBe(true);
   });
 });
 
@@ -215,16 +215,16 @@ describe('rhythm reads the developer clock, not UTC', () => {
   };
   const PACIFIC = 480; // Date.getTimezoneOffset() for UTC-8
 
-  it('calls a UTC-0 reader working at 05:00 a morning developer', () => {
+  it('calls a UTC-0 reader working at 05:00 a morning window', () => {
     const text = allProse(LATE_EVENING_PACIFIC, 'Test', UTC);
-    expect(text).toContain('morning developer');
+    expect(text).toContain('morning window');
     expect(text).toContain('Tuesdays and Wednesdays');
   });
 
-  it('calls the SAME buckets an evening developer for a UTC-8 reader', () => {
+  it('calls the SAME buckets an evening window for a UTC-8 reader', () => {
     const text = allProse(LATE_EVENING_PACIFIC, 'Test', PACIFIC);
-    expect(text).toContain('evening developer');
-    expect(text).not.toContain('morning developer');
+    expect(text).toContain('evening window');
+    expect(text).not.toContain('morning window');
   });
 
   it('moves the steadiest weekdays with the shift, because the day moves too', () => {
@@ -235,7 +235,7 @@ describe('rhythm reads the developer clock, not UTC', () => {
     expect(text).not.toContain('Wednesdays');
   });
 
-  it('can name an afternoon developer, which the two-band read could never say', () => {
+  it('can name an afternoon window, which the two-band read could never say', () => {
     // Old bands were evening 18-23 and morning 5-11, so an afternoon or night
     // developer matched neither and the rhythm sentence simply vanished.
     const afternoon: DeveloperModelSnapshot = {
@@ -248,7 +248,7 @@ describe('rhythm reads the developer clock, not UTC', () => {
         endReasonsByHour: [],
       },
     };
-    expect(allProse(afternoon, 'Test', UTC)).toContain('an afternoon developer');
+    expect(allProse(afternoon, 'Test', UTC)).toContain('an afternoon window');
   });
 
   it('picks the article from the daypart it is about to name', () => {
@@ -259,7 +259,7 @@ describe('rhythm reads the developer clock, not UTC', () => {
         endReasonsByHour: [],
       },
     };
-    expect(allProse(night, 'Test', UTC)).toContain('a night developer');
+    expect(allProse(night, 'Test', UTC)).toContain('a night window');
   });
 
   it('closes the daypart sentence when there are no steady days to continue into', () => {
@@ -274,8 +274,8 @@ describe('rhythm reads the developer clock, not UTC', () => {
       },
     };
     const text = allProse(single, 'Test', UTC);
-    expect(text).toContain('evening developer. ');
-    expect(text).not.toContain('developerMost');
+    expect(text).toContain('evening window. ');
+    expect(text).not.toContain('windowMost');
   });
 
   it('stays silent rather than naming a daypart no part of the week supports', () => {
@@ -296,6 +296,6 @@ describe('rhythm reads the developer clock, not UTC', () => {
     // A live portrait (focus carries it), with no rhythm claim in it at all.
     expect(p.forming).toBeNull();
     expect(p.insights.some((i) => i.facet === 'rhythm')).toBe(false);
-    expect(allProse(scattered, 'Test', UTC)).not.toContain('developer');
+    expect(allProse(scattered, 'Test', UTC)).not.toContain('window');
   });
 });

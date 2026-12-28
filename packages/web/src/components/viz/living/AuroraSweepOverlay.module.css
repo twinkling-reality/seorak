@@ -1,0 +1,44 @@
+.root {
+  pointer-events: none;
+}
+
+.sweepBeam {
+  will-change: transform, opacity;
+  animation: auroraSweep 440ms var(--motion) both;
+}
+
+.cursorPool {
+  animation: poolFadeIn 140ms var(--motion) both;
+}
+
+@keyframes auroraSweep {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  24% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(var(--sweep-dist, 760px));
+  }
+}
+
+@keyframes poolFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sweepBeam {
+    display: none;
+  }
+  .cursorPool {
+    animation: none;
+  }
+}

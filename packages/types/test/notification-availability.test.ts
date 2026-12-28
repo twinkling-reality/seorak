@@ -29,57 +29,107 @@ test("every watch declares the evidence it needs", () => {
   }
 });
 
-test("Claude-only coverage can fire all eight watches", () => {
-  const availability = deriveNotificationAvailability([
-    evidence("claude-code", CAPABILITY_REGISTRY["claude-code"]!),
-  ]);
+const OBSERVED = { machineLoad: true };
+
+test("Claude-only coverage with a machine reading can fire every watch", () => {
+  const availability = deriveNotificationAvailability(
+    [evidence("claude-code", CAPABILITY_REGISTRY["claude-code"]!)],
+    OBSERVED,
+  );
   assert.deepEqual(states(availability, "available"), SIGNAL_IDS);
   assert.deepEqual(availability.agents, ["claude-code"]);
+  assert.deepEqual(availability.signals.full_machine.supportedBy, []);
 });
 
-test("Codex-only coverage exposes exactly its five honest watches", () => {
-  const availability = deriveNotificationAvailability([
-    evidence("codex", CAPABILITY_REGISTRY.codex!),
+test("the machine-full watch waits for the observer, not for an agent", () => {
+  const unobserved = deriveNotificationAvailability([
+    evidence("claude-code", CAPABILITY_REGISTRY["claude-code"]!),
   ]);
+  assert.equal(unobserved.signals.full_machine.state, "unavailable");
+  assert.equal(unobserved.signals.cost_spike.state, "available");
+  assert.match(
+    notificationAvailabilityExplanation("full_machine", "unavailable")!,
+    /No machine load reading has arrived/,
+  );
+
+  const observerOnly = deriveNotificationAvailability([], OBSERVED);
+  assert.equal(observerOnly.signals.full_machine.state, "available");
+  assert.equal(observerOnly.signals.cost_spike.state, "unknown");
+
+  assert.equal(deriveNotificationAvailability([]).signals.full_machine.state, "unknown");
+});
+
+test("Codex-only coverage exposes its honest watches including whole-machine load, memory pressure, and file contention", () => {
+  const availability = deriveNotificationAvailability(
+    [evidence("codex", CAPABILITY_REGISTRY.codex!)],
+    OBSERVED,
+  );
   assert.deepEqual(states(availability, "available"), [
     "long_session",
     "stuck_loop",
     "went_cold",
+    "full_machine",
+    "machine_memory",
+    "file_collision",
     "daily_cost_cap",
     "first_error",
+    "project_spend_share",
+    "token_budget",
+    "account_quota_high",
+    "account_quota_reset",
   ]);
   assert.deepEqual(states(availability, "unavailable"), [
     "cost_spike",
     "high_burn_rate",
+    "stale_verification",
     "session_ended",
   ]);
 });
 
 test("mixed coverage keeps a watch when either installed agent can fire it", () => {
-  const availability = deriveNotificationAvailability([
-    evidence("codex", CAPABILITY_REGISTRY.codex!),
-    evidence("claude-code", CAPABILITY_REGISTRY["claude-code"]!),
-  ]);
+  const availability = deriveNotificationAvailability(
+    [
+      evidence("codex", CAPABILITY_REGISTRY.codex!),
+      evidence("claude-code", CAPABILITY_REGISTRY["claude-code"]!),
+    ],
+    OBSERVED,
+  );
   assert.deepEqual(states(availability, "available"), SIGNAL_IDS);
   assert.deepEqual(availability.signals.session_ended.supportedBy, ["claude-code"]);
   assert.deepEqual(availability.signals.daily_cost_cap.supportedBy, ["claude-code", "codex"]);
 });
 
-test("an unknown agent fails closed except for timing proven by its resident session", () => {
-  const availability = deriveNotificationAvailability([
-    evidence("future-agent", NO_CAPABILITIES),
+test("an unknown agent fails closed except for resident timing and whole-machine watches", () => {
+  const availability = deriveNotificationAvailability(
+    [evidence("future-agent", NO_CAPABILITIES)],
+    OBSERVED,
+  );
+  assert.deepEqual(states(availability, "available"), [
+    "long_session",
+    "went_cold",
+    "full_machine",
+    "machine_memory",
   ]);
-  assert.deepEqual(states(availability, "available"), ["long_session", "went_cold"]);
   assert.deepEqual(states(availability, "unavailable"), [
     "cost_spike",
     "high_burn_rate",
     "stuck_loop",
+    "file_collision",
+    "stale_verification",
     "session_ended",
     "daily_cost_cap",
     "first_error",
+    "project_spend_share",
+    "token_budget",
+    "account_quota_high",
+    "account_quota_reset",
   ]);
   assert.match(
     notificationAvailabilityExplanation("session_ended", "unavailable")!,
+    /cannot fire/,
+  );
+  assert.match(
+    notificationAvailabilityExplanation("full_machine", "unavailable")!,
     /cannot fire/,
   );
 });

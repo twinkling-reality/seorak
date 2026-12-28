@@ -26,6 +26,13 @@ describe("lineCount", () => {
     expect(lineCount("a")).toBe(1);
     expect(lineCount("a\nb\nc")).toBe(3);
   });
+
+  it("counts the newline at the end of the last line as part of that line", () => {
+    expect(lineCount("hello\n")).toBe(1);
+    expect(lineCount("a\nb\n")).toBe(2);
+    expect(lineCount("a\n\n")).toBe(2);
+    expect(lineCount("\n")).toBe(1);
+  });
 });
 
 describe("diffLineCounts", () => {
@@ -43,6 +50,13 @@ describe("diffLineCounts", () => {
 
   it("empty old (insertion-style edit) counts all new lines as added", () => {
     expect(diffLineCounts("", "x\ny")).toEqual({ added: 2, removed: 0 });
+  });
+
+  it("whole lines that are inserted, deleted or replaced count once each", () => {
+    expect(diffLineCounts("", "a\nb\n")).toEqual({ added: 2, removed: 0 });
+    expect(diffLineCounts("a\nb\n", "")).toEqual({ added: 0, removed: 2 });
+    expect(diffLineCounts("a\n", "a\nb\n")).toEqual({ added: 1, removed: 0 });
+    expect(diffLineCounts("a\n", "x\ny\n")).toEqual({ added: 2, removed: 1 });
   });
 
   it("full replacement counts both sides", () => {
@@ -84,7 +98,7 @@ describe("claude-code adapter editLines derivation", () => {
       tool_name: "Edit",
       tool_input: { file_path: "/secret/path.ts", old_string: "a\nb\nc", new_string: "a\nB\nc\nd" },
     });
-    expect(canonical.editLines).toEqual({ added: 2, removed: 1 });
+    expect(canonical?.editLines).toEqual({ added: 2, removed: 1 });
     // The strings/paths must not ride the canonical input anywhere.
     expect(JSON.stringify(canonical)).not.toContain("secret");
     expect(JSON.stringify(canonical)).not.toContain("old_string");
@@ -103,7 +117,7 @@ describe("claude-code adapter editLines derivation", () => {
         ],
       },
     });
-    expect(canonical.editLines).toEqual({ added: 2, removed: 2 });
+    expect(canonical?.editLines).toEqual({ added: 2, removed: 2 });
   });
 
   it("Write counts content lines as added, removed 0 (replaced content unknowable)", () => {
@@ -113,7 +127,7 @@ describe("claude-code adapter editLines derivation", () => {
       tool_name: "Write",
       tool_input: { file_path: "/x.ts", content: "l1\nl2\nl3" },
     });
-    expect(canonical.editLines).toEqual({ added: 3, removed: 0 });
+    expect(canonical?.editLines).toEqual({ added: 3, removed: 0 });
   });
 
   it("derives NOTHING for a failed call — the edit never applied", () => {
@@ -123,7 +137,7 @@ describe("claude-code adapter editLines derivation", () => {
       tool_name: "Edit",
       tool_input: { old_string: "a", new_string: "b" },
     });
-    expect(canonical.editLines).toBeUndefined();
+    expect(canonical?.editLines).toBeUndefined();
   });
 
   it("derives NOTHING for non-edit tools (absent, never {0,0})", () => {
@@ -133,6 +147,6 @@ describe("claude-code adapter editLines derivation", () => {
       tool_name: "Bash",
       tool_input: { command: "rm -rf /" },
     });
-    expect(canonical.editLines).toBeUndefined();
+    expect(canonical?.editLines).toBeUndefined();
   });
 });

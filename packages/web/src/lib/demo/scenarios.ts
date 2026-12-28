@@ -17,20 +17,25 @@
 // richness never leaks into the live path. The empty/no-live-sessions scenarios
 // here model that honest empty state.
 
-import { resolveCapabilities, type DeveloperModelSnapshot } from '@seorak/types';
+import { emptyMachineReading, resolveCapabilities, type DeveloperModelSnapshot } from '@seorak/types';
 
 import type { OverviewSnapshot } from '../apiSchemas.js';
 import { createEmptyDeveloperModel } from '../schemas/developer-model.js';
-import { createBaselineOverview, buildDemoProjects } from './baseline.js';
+import {
+  createBaselineOverview,
+  buildDemoProjects,
+  buildOvernightMachine,
+} from './baseline.js';
 import { createBaselineDeveloperModel } from './developerModel.js';
 import { createEmptyOverviewDemo } from './empty.js';
 
-export type DemoScenarioId =
-  | 'healthy'
-  | 'empty'
-  | 'solo-cc'
-  | 'no-live-sessions'
-  | 'high-cost';
+import {
+  DEFAULT_SCENARIO,
+  DEMO_SCENARIO_IDS,
+  isDemoScenarioId,
+  type DemoScenarioId,
+} from './meta.js';
+export { DEFAULT_SCENARIO, DEMO_SCENARIO_IDS, isDemoScenarioId, type DemoScenarioId };
 
 /** Catalog grouping in the switcher / browse table. */
 export type DemoCategory = 'baseline' | 'empty-states' | 'coverage' | 'outcomes';
@@ -214,6 +219,61 @@ function soloCC(rangeDays?: number): DemoData {
       })),
       verification: projects[0]?.verification ?? [],
     },
+    machine: {
+      machines: base.machine.machines.slice(0, 1).map((m) => {
+        const hourStartMs = Math.floor(Date.parse(session.lastEventAt) / 3_600_000) * 3_600_000;
+        return {
+          deviceKey: m.deviceKey,
+          hardware: m.hardware,
+          live: {
+            observedAt: session.lastEventAt,
+            load1m: 6.2,
+            swapUsedBytes: 0,
+            saturated: false,
+          },
+          saturation: {
+            observedSeconds: 3_600,
+            saturatedSeconds: 0,
+            peakLoad1m: 8.4,
+            peakAt: session.lastEventAt,
+            peakSwapBytes: 0,
+          },
+          windows: [],
+          hours: [
+            {
+              hour: new Date(hourStartMs).toISOString(),
+              cpuCores: m.hardware.cpuCores,
+              observedSeconds: 3_600,
+              saturatedSeconds: 0,
+              peakLoad1m: 8.4,
+              peakSwapBytes: 0,
+            },
+          ],
+        };
+      }),
+      byProject: base.machine.byProject
+        .filter((p) => p.repoId === session.repoId)
+        .map((p) => ({
+          ...p,
+          loggedCoreSeconds: 1_800,
+          unloggedCoreSeconds: 0,
+          peakCores: 4.2,
+          peakMemoryBytes: 2_147_483_648,
+          saturatedSeconds: 0,
+          heavyCommandCount: 0,
+        })),
+      byAgent: [
+        {
+          agent: session.agent,
+          coreSeconds: 1_800,
+          peakCores: 4.2,
+          heavyCommandCount: 0,
+          startedIntoFullMachineCount: 0,
+        },
+      ],
+      unattributedCoreSeconds: 1_100,
+      heavyCommands: [],
+    },
   };
 
   return {
@@ -245,6 +305,10 @@ function noLiveSessions(rangeDays?: number): DemoData {
     codebase: {
       ...base.codebase,
       filesInPlay: { files: [], distinctFiles: 0 },
+    },
+    machine: {
+      ...base.machine,
+      machines: base.machine.machines.map((m) => ({ ...m, live: null })),
     },
   };
   return {
@@ -329,6 +393,52 @@ function highCost(rangeDays?: number): DemoData {
   };
 }
 
+// Last night's unattended runs on an 18-core, 64 GB Apple M5 Max: about 85
+// threads running or waiting at the peak and about 30 GB of swap, with Claude
+// Code and Codex test suites joined to their sessions beside an unlogged local
+// model server and headless browser.
+function overnightMachine(rangeDays?: number): DemoData {
+  const range = normalizeModelRange(rangeDays);
+  const base = createBaselineOverview(range);
+  const overview = {
+    ...base,
+    machine: buildOvernightMachine(Date.now(), range),
+  };
+  return {
+    overview,
+    developerModel: createBaselineDeveloperModel(range, overview),
+  };
+}
+
+// Sessions and history, but the machine observer has sent nothing yet: the
+// machine card and reading must say so instead of drawing a calm machine.
+function noMachineReadings(rangeDays?: number): DemoData {
+  const range = normalizeModelRange(rangeDays);
+  const base = createBaselineOverview(range);
+  const overview = { ...base, machine: emptyMachineReading() };
+  return { overview, developerModel: createBaselineDeveloperModel(range, overview) };
+}
+
+// Heavy commands were seen, but no load was sampled and the machine profile
+// could not be read: nothing may be said in cores, and nothing called calm.
+function machineUnsampled(rangeDays?: number): DemoData {
+  const range = normalizeModelRange(rangeDays);
+  const base = createBaselineOverview(range);
+  const overview = {
+    ...base,
+    machine: {
+      ...emptyMachineReading(),
+      heavyCommands: base.machine.heavyCommands.map((c) => ({
+        ...c,
+        load1mAtStart: null,
+        startedIntoFullMachine: false,
+        ranDuringSaturation: false,
+      })),
+    },
+  };
+  return { overview, developerModel: createBaselineDeveloperModel(range, overview) };
+}
+
 // ── Registry ────────────────────────────────────────────────────────
 
 export const DEMO_SCENARIOS: Record<DemoScenarioId, DemoScenario> = {
@@ -384,6 +494,40 @@ export const DEMO_SCENARIOS: Record<DemoScenarioId, DemoScenario> = {
     whatToCheck: 'Cost headline, sparklines, byAgent, and Model tools all scale together.',
     build: highCost,
   },
+  'overnight-machine': {
+    id: 'overnight-machine',
+    label: 'Overnight machine load',
+    category: 'outcomes',
+    dimensions: ['intervention', 'honesty'],
+    views: ['overview', 'project', 'compare', 'replay'],
+    summary:
+      'Example night of unattended runs on an 18-core, 64 GB Apple M5 Max: about 85 threads running or waiting at the peak and 29.8 GB of swap.',
+    whatToCheck:
+      'Machine card, Summary, and Activity Machine: last night drawn against 18 cores, logged and unlogged work kept apart, commands that ran while full, the machine-full nudge, and no control to act on a process.',
+    build: overnightMachine,
+  },
+  'no-machine-readings': {
+    id: 'no-machine-readings',
+    label: 'No machine readings yet',
+    category: 'empty-states',
+    dimensions: ['honesty'],
+    views: ['overview', 'project', 'compare', 'replay'],
+    summary: 'Sessions and history are present, but the machine observer has sent nothing yet.',
+    whatToCheck:
+      'Machine card and Activity Machine say there are no readings and what fills them, with no calm-machine claim and no zero core time.',
+    build: noMachineReadings,
+  },
+  'machine-unsampled': {
+    id: 'machine-unsampled',
+    label: 'Commands seen, load not sampled',
+    category: 'empty-states',
+    dimensions: ['honesty'],
+    views: ['overview', 'project', 'compare', 'replay'],
+    summary: 'Heavy commands were seen, but no load was sampled and the machine profile was not read.',
+    whatToCheck:
+      'Activity Machine says it cannot tell when the machine was full, states nothing in cores, and still lists the commands.',
+    build: machineUnsampled,
+  },
 };
 
 export const DEMO_CATEGORY_ORDER: DemoCategory[] = [
@@ -417,14 +561,6 @@ export const DEMO_VIEW_LABELS: Record<DemoView, string> = {
   replay: 'Replay',
   model: 'Model',
 };
-
-export const DEMO_SCENARIO_IDS = Object.keys(DEMO_SCENARIOS) as DemoScenarioId[];
-
-export const DEFAULT_SCENARIO: DemoScenarioId = 'healthy';
-
-export function isDemoScenarioId(value: string | null | undefined): value is DemoScenarioId {
-  return typeof value === 'string' && value in DEMO_SCENARIOS;
-}
 
 export function getDemoData(id?: string | null, rangeDays?: number): DemoData {
   if (isDemoScenarioId(id)) return DEMO_SCENARIOS[id].build(rangeDays);

@@ -1,8 +1,10 @@
-import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react';
+import type { ReactNode } from 'react';
 import clsx from 'clsx';
 import DetailHeader from '../DetailHeader/DetailHeader.js';
-import StatTabs from '../StatTabs/StatTabs.js';
+import StatTabs, { type TabControl } from '../StatTabs/StatTabs.js';
 import styles from './DetailView.module.css';
+
+export type { TabControl };
 
 export interface DetailTabDef<T extends string> {
   id: T;
@@ -17,12 +19,6 @@ export interface DetailTabDef<T extends string> {
   delta?: { text: string; color?: string; title?: string };
   /** Opt-in accent color for live data. Omit for historical views. */
   tone?: 'accent';
-}
-
-export interface TabControl<T extends string> {
-  activeTab: T;
-  setActiveTab: Dispatch<SetStateAction<T>>;
-  ref: RefObject<HTMLDivElement | null>;
 }
 
 interface Props<T extends string> {

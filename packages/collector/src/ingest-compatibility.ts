@@ -3,6 +3,7 @@ import {
   parseWorkerHealthResponse,
   seorakRoutes,
 } from "@seorak/types";
+import { signalWithTimeout } from "./abort.ts";
 import { readBoundedJsonResponse } from "./bounded-json-response.ts";
 import type { DrainEventQueueResult } from "./ingest-queue.ts";
 
@@ -70,10 +71,7 @@ export async function probeWorkerIngestCompatibility(
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error("timeoutMs must be a positive integer");
   }
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = shutdownSignal
-    ? AbortSignal.any([shutdownSignal, timeout])
-    : timeout;
+  const signal = signalWithTimeout(shutdownSignal, timeoutMs);
   try {
     const requestInit = {
       signal,

@@ -89,6 +89,24 @@ Schema changes use expand, release, then contract:
    one stable collector release and 90 days, and the release and status
    documentation names the resulting block and remedy.
 
+A new optional field of an event stays inside its schema number, and the health
+check cannot see it: an event is validated strictly, so an older worker answers a
+batch that holds the field with `invalid_event` and the queue stands still until the
+worker is newer. Deploy the worker first, release the collector after it, and do not
+roll the worker back behind the field while a collector sends it. An older worker that
+reads stored rows passes over each call with the field, in `verify_run` and replay too,
+and leaves it out of a statistics row that a newer one trusts. `alsoPassedKinds` and
+`unresolvedKinds` of `tool.call` are such fields, and so is `cacheWrite1hTokens` of its
+`models[]`.
+
+On the machine itself an update reaches the hooks at once and the daemon only when it
+starts again. An older daemon refuses an event with such a field and goes on behind it in
+the log: the local history has the call, the hosted one never gets it. Until it starts again
+it also passes over the stored call in its own answers, `verify_run` too, and a check that
+failed in it is missing there. So stop the daemon before the update (`seorak stop`) and start
+it after. The same holds for a step back to an older collector while events with the field
+wait in the log.
+
 Do not add a speculative N-1 parser or serializer before a real transition
 exists. A list of accepted numbers is a compatibility claim only when the worker
 can actually parse each version.

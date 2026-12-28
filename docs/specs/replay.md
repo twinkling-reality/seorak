@@ -77,7 +77,7 @@ This boundary applies to worker labels, web narrative copy, tooltips, legends, d
 | `first-error` | First `tool.call` with `errored === true` |
 | `verification-failed` | First failed verification event |
 | `peak-burn` | Highest-cost tool-call moment |
-| `biggest-commit` | `session.delta` commit milestone |
+| `biggest-commit` | `session.delta` commit milestone: the commits since the session last ended |
 | `session-end` | `session.end` |
 
 `biggest-commit` uses commit/file counts, not raw LOC or content.

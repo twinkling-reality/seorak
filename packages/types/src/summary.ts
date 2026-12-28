@@ -1,5 +1,7 @@
+import type { AccountRef } from "./accounts.ts";
 import type { IsoTimestamp, SessionId } from "./events.ts";
 import type { SessionStatus } from "./session.ts";
+import type { UsagePartial } from "./usage-partial.ts";
 import type { WorkspaceMember } from "./workspace.ts";
 
 /**
@@ -22,10 +24,18 @@ export interface SessionSummary {
   /** Stable salted per-repo id — the keying id; never the absolute path. */
   repoId: string;
   agent: string;
+  /** Optional opaque machine-salted account reference when attributed locally. */
+  accountRef?: AccountRef;
   status: SessionStatus;
   /** Server-derived responsible person in a Shared workspace. Absent for
    * Personal history and never supplied by collector event payloads. */
   member?: WorkspaceMember;
+  /** Optional parent session id when spawned as a subagent or forked thread. */
+  parentSessionId?: SessionId;
+  /** Optional root session id anchoring the top-level orchestrator in a DAG. */
+  rootSessionId?: SessionId;
+  /** Non-negative DAG depth (0 for root sessions, >= 1 for subagents). */
+  depth?: number;
 
   startedAt: IsoTimestamp;
   lastEventAt: IsoTimestamp;
@@ -38,8 +48,8 @@ export interface SessionSummary {
   /** Live "needs you" flag — the agent is blocked awaiting the human (a
    *  permission_prompt), mirrored from `SessionState.awaitingInput` so the hero
    *  live board can glance "needs you" (the wedge's most actionable live state).
-   *  Present (`true`) only while blocked; ABSENT ⇒ not waiting (cleared on the next
-   *  tool.call or session.end). A LIVE per-session field ONLY — it must NEVER enter
+   *  Present (`true`) only while blocked; ABSENT ⇒ not waiting (`SessionState` says
+   *  what clears it). A LIVE per-session field ONLY: it must NEVER enter
    *  an aggregate rollup (bucketing a transient live status into an aggregate is the
    *  same category error the EndReasonCount guard forbids). */
   awaitingInput?: boolean;
@@ -60,6 +70,8 @@ export interface SessionSummary {
    * number|null contract the aggregate rollups already carry.
    */
   costUsd: number | null;
+  /** What its tokens and its cost lack, absent when nothing is known to be missing. */
+  partial?: UsagePartial;
   /** costUsd per active minute; 0 before any elapsed time; `null` when cost is null. */
   burnRateUsdPerMin: number | null;
 }

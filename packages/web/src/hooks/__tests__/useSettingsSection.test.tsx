@@ -13,6 +13,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { updateCaptureSettings } from '../../lib/api.js';
+import { probeDataPlane } from '../../lib/dataPlane.js';
 import { useSettingsSection, type SettingsSectionConfig } from '../useSettingsSection.js';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -253,6 +255,46 @@ describe('useSettingsSection — optimistic rollback', () => {
     // A rolled back against the LATEST data, so B survives.
     expect(flags(h.container)).toEqual({ a: false, b: true });
 
+    h.unmount();
+  });
+
+  it.each([
+    [
+      'the daemon on this machine',
+      { authority: 'local', operator: 'local-machine', credentialRequired: false },
+      'Save failed: local-settings.json is damaged, so nothing was saved.',
+    ],
+    [
+      'a worker',
+      { authority: 'remote', operator: 'self-hosted', credentialRequired: true },
+      'Save failed, worker unreachable. Try again.',
+    ],
+  ])('says why %s refused a save only where that is meant for the reader', async (_who, plane, note) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (init?.method === 'PUT') {
+        return Response.json({ error: 'local-settings.json is damaged, so nothing was saved' }, { status: 503 });
+      }
+      const isLocal = plane.authority === 'local';
+      if (String(input).endsWith('/sync/v1/data-plane') === isLocal) return new Response(null, { status: 404 });
+      const descriptor = { protocolVersion: 1, surfaces: ['settings'], ...plane };
+      return Response.json({ schemaVersion: 1, descriptor, coverage: null, lifecycle: null, rebaseline: null });
+    });
+    expect((await probeDataPlane())?.descriptor.authority).toBe(plane.authority);
+    const h = mountSection(baseConfig({}));
+    await flush();
+
+    await act(async () => {
+      await h.api.applyChange({
+        optimistic: { a: true, b: false },
+        write: () => updateCaptureSettings({}),
+        rollback: (latest: Flags) => ({ ...latest, a: false }),
+        savedNote: 'Saved.',
+      } as never);
+    });
+    await flush();
+
+    expect(probe(h.container).dataset.note).toBe(note);
+    expect(probe(h.container).dataset.readonly).toBe('false');
     h.unmount();
   });
 

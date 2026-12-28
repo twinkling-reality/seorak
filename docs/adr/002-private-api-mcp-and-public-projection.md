@@ -4,7 +4,17 @@
   planes and in the owner cell; hosted private OAuth rollout pending. Section 3's
   catalog is amended by
   [ADR 007](./007-native-session-resolve-and-launcher-labels.md), which adds a
-  fifth tool and one HTTP read without changing section 1's identifier rule
+  fifth tool and one HTTP read without changing section 1's identifier rule.
+  Section 2's scope list is amended 2026-09-30 by a fourth scope, `limits:read`,
+  for the provider usage-limit read, 2026-10-29 by a fifth (`live:read`) and
+  sixth (`repos:read`, shipped behind the default-off `githubRepository` capture
+  toggle), and 2026-12-06 by [ADR 011](./011-machine-footprint-ownership-and-approved-reclaim.md),
+  which adds two loopback-only scopes (`footprint:read`, `resources:read`) and
+  five loopback-only MCP tools. Section 3's shared tool catalog is also amended
+  by [ADR 010](./010-independent-performance-and-verification-layer.md)
+  (`preflight`, `verify_run`, `repo_scoreboard`, bringing the catalog to 8
+  shared tools and 13 total on loopback). Public MCP expanded to 8 tools
+  (`PUBLIC_MCP_TOOL_NAMES`) when activity and token-usage projections were added.
 - **Date:** 2026-08-02
 - **Decision owners:** product and backend
 
@@ -52,7 +62,18 @@ Integrations do not reuse root, browser, collector, mobile, installed-client
 `read`, or provider credentials. An integration grant has:
 
 - exactly the issued subset of `period:read`, `sessions:read`, and
-  `replay:read`;
+  `replay:read`, and, amended 2026-09-30, `limits:read`, which reaches only the
+  account-wide provider usage-limit HTTP read, has no MCP tool, and is a scope
+  of its own so that no existing grant widens to it and the authorization audit,
+  which records scope rather than operation, can tell a limits read apart; and,
+  amended 2026-10-29, `live:read`, which reaches only the live session HTTP read
+  (presence and state for the last 24 hours, no cost, outcome, or native id), has
+  no MCP tool, and is a scope of its own for the same two reasons; and, proposed
+  2026-10-29 and pending the owner's review of whether repository names may leave
+  the machine at all, `repos:read`, which reaches only the project repository names HTTP
+  read, answers only while the owner's default-off `githubRepository` capture
+  setting is on, has no MCP tool, and is a scope of its own because a repository
+  name is a new data class that leaves the machine only by the owner's choice;
 - an exact audience, mandatory expiry, hashed opaque bearer and independent
   revocation;
 - optional repository and time bounds that are intersected with every query;
@@ -70,6 +91,26 @@ invisibly, which the honesty rule forbids. The cost is deliberate: a session
 straddling the edge of a credential's window is invisible to it, not partly
 visible.
 
+Amended 2026-12-24: the span is that of the stored events, not only of the
+start and the last sign of life on the session's row. Work that was stored late
+and is dated outside the bound (a prompt, a call, a notification, a turn, a token
+total, an end) puts the session outside. So does a finding from before the first
+day (a landed change, a receipt, a survival check), because the later ones count
+from it. A finding written after the last day is left out of the answers, and the
+session stays: a survival check always comes days after the work.
+
+Amended 2026-12-24: the same rule holds for every sum. The period, the scoreboard
+and the preflight of a credential with a date bound count only the sessions that
+it contains, so no difference between two answers tells of another one. A rescue
+counts only when both of its sessions are contained, and a parent that is not is
+not named. The preflight of such a credential holds no provider limit, as
+`limits:read` answers none to it: a share of a week tells of all its days.
+
+Two limits of that rule are accepted. The ceilings on how much one hosted read may
+load (10,000 sessions, 150,000 rollup rows) count all stored work, so the refusal
+of a period can tell a date-bound credential that much lies outside its days. And
+late work that retention has deleted no longer puts its session outside.
+
 Owner-issued `srkx_` credentials support the optional project/date intersection
 for both collector HTTP and collector MCP. Collector MCP is a preconfigured,
 out-of-band static bearer with a distinct exact `/mcp/private` audience and
@@ -78,8 +119,9 @@ exact-resource, scope-limited `srmcp_` OAuth access tokens. Project/date hosted
 OAuth consent is deferred because the central authorization server deliberately
 has no private project catalog.
 
-`model:read` and `live:read` are not issued until a deliberately designed tool
-exists for each. No query input accepts an owner, member, workspace, or tenant
+`model:read` is not issued until a deliberately designed tool exists for it.
+`live:read` was reserved the same way and is issued since 2026-10-29 for the live
+session read the integration spec defines. No query input accepts an owner, member, workspace, or tenant
 selector. The isolated cell and verified principal supply authority.
 
 The private surface is **not** behind the hosted entitlement gate, and that is a
@@ -186,8 +228,9 @@ Publication grants are independent:
 - public MCP discovery.
 
 Disabling a channel removes the record from that channel even if another channel
-stays enabled. Public MCP uses the same Streamable HTTP transport but a separate,
-anonymous endpoint and four public-projection-only tools.
+stays enabled. Public MCP uses the same Streamable HTTP transport but a separate, anonymous
+endpoint and public-projection-only tools (initially four; expanded to eight in
+`PUBLIC_MCP_TOOL_NAMES` as activity and token-usage projections landed).
 
 ### 5. Contact is a public HTTPS link first, not a relay
 

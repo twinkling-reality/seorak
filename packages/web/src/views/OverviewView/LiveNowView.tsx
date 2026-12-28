@@ -1,4 +1,5 @@
-import { type ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
+import { emptyIntegrityReading, type IntegrityReadingSnapshot, type SessionSummary } from '@seorak/types';
 import {
   DetailView,
   FocusedDetailView,
@@ -10,21 +11,23 @@ import {
 import { DetailTable, type DetailColumn } from '../../components/viz/index.js';
 import { useTabs } from '../../hooks/useTabs.js';
 import { useQueryParam, setQueryParam } from '../../lib/router.js';
-import { projectGradient } from '../../lib/projectGradient.js';
 import { formatDuration, formatDurationLong } from '../../lib/utils.js';
-import type { SessionSummary } from '@seorak/types';
 import type { OverviewSnapshot } from '../../lib/apiSchemas.js';
 import LiveSessionsTable, {
   secondsSinceLastEvent,
 } from '../../components/LiveSessionsTable/LiveSessionsTable.js';
 import FileTypeMark from '../../components/FileTypeMark/FileTypeMark.js';
-import { ProjectInline, projectSquircleKey } from '../../components/ProjectSquircle/ProjectSquircle.js';
+import ProjectSquircle, { ProjectInline, projectSquircleKey } from '../../components/ProjectSquircle/ProjectSquircle.js';
 import { liveNeedsYou } from '../../widgets/utils.js';
 import { count, countMetric, naturalListNodes, plural } from '../../lib/voice/index.js';
 import { formatScope } from './overview-utils.js';
 import styles from './LiveNowView.module.css';
 
-const LIVE_TABS = ['sessions', 'files'] as const;
+const LiveFleetPanel = lazy(() =>
+  import('./LiveFleetPanel.js').then((m) => ({ default: m.LiveFleetPanel })),
+);
+
+const LIVE_TABS = ['sessions', 'files', 'fleet'] as const;
 type LiveTab = (typeof LIVE_TABS)[number];
 
 /** The overview's live file signal (salted ids + counts, capped hottest-first
@@ -36,6 +39,8 @@ interface Props {
   /** Files current sessions are editing (`codebase.filesInPlay`, scoped to the
    *  repo when ProjectView mounts this detail). Feeds the Files tab. */
   filesInPlay: FilesInPlay;
+  /** Contention and subagent execution tree snapshot (`overview.integrity`). */
+  integrity?: IntegrityReadingSnapshot;
   focusSessionId: string | null;
   onBack: () => void;
   /** Open Replay focused on one session within its project. */
@@ -51,6 +56,7 @@ interface Props {
 export default function LiveNowView({
   liveSessions,
   filesInPlay,
+  integrity = emptyIntegrityReading(),
   focusSessionId,
   onBack,
   onOpenReplay,
@@ -64,7 +70,9 @@ export default function LiveNowView({
   // carries the focused session id), set by navigateToDetail and cleared by
   // closeAll. Read at mount; in-view switching goes through the tab bar.
   const liveTabParam = useQueryParam('live-tab');
-  const tabControl = useTabs(LIVE_TABS, liveTabParam === 'files' ? 'files' : 'sessions');
+  const initialTab: LiveTab =
+    liveTabParam === 'files' ? 'files' : liveTabParam === 'fleet' ? 'fleet' : 'sessions';
+  const tabControl = useTabs(LIVE_TABS, initialTab);
   const { activeTab } = tabControl;
 
   const questionParam = useQueryParam('q');
@@ -84,6 +92,11 @@ export default function LiveNowView({
   const filesNotShown = Math.max(0, distinctFiles - inPlayFiles.length);
   const fileRepos = new Set(inPlayFiles.flatMap((f) => f.projects.map((p) => p.repoId))).size;
 
+  const contention = integrity.contention;
+  const fleetSignalCount =
+    contention.activeFileCollisions.length + contention.subagentTrees.length ||
+    contention.concurrentRepos.length;
+
   const tabs: Array<DetailTabDef<LiveTab>> = [
     {
       id: 'sessions',
@@ -98,6 +111,12 @@ export default function LiveNowView({
       label: 'Files in play',
       value: distinctFiles,
       ...(distinctFiles > 0 ? { tone: 'accent' as const } : {}),
+    },
+    {
+      id: 'fleet',
+      label: 'Fleet & contention',
+      value: fleetSignalCount > 0 ? fleetSignalCount : '--',
+      ...(fleetSignalCount > 0 ? { tone: 'accent' as const } : {}),
     },
   ];
 
@@ -126,7 +145,8 @@ export default function LiveNowView({
       header: 'File',
       width: 'minmax(170px, 1.4fr)',
       render: (f) => {
-        const label = f.label ?? `${f.fileId.slice(0, 10)}…`;
+        const cleanLabel = f.label ? f.label.replace(/^["']+|["']+$/g, '').trim() : '';
+        const label = cleanLabel || `${f.fileId.slice(0, 10)}…`;
         // File-TYPE mark: the type icon names the type (recognizable on its own,
         // not color-alone), colored by the collector category so it still rhymes
         // with the Kind column. The mark parses the real f.label, so a hashed-id
@@ -159,10 +179,10 @@ export default function LiveNowView({
         const primary = f.projects[0] ?? null;
         return primary ? (
           <span className={styles.filesProject}>
-            <span
-              className={styles.filesSwatch}
-              style={{ background: projectGradient(primary.project) }}
-              aria-hidden="true"
+            <ProjectSquircle
+              projectKey={projectSquircleKey(primary.repoId, primary.project)}
+              label={primary.project}
+              size="xs"
             />
             <span className={styles.filesProjectName} title={primary.project}>
               {primary.project}
@@ -469,11 +489,17 @@ export default function LiveNowView({
       tablistLabel="Live sections"
       panelCompact
     >
-      <FocusedDetailView
-        questions={activeQuestions}
-        activeId={questionParam}
-        onSelect={(id) => setQueryParam('q', id)}
-      />
+      {activeTab === 'fleet' ? (
+        <Suspense fallback={null}>
+          <LiveFleetPanel contention={contention} onOpenReplay={onOpenReplay} />
+        </Suspense>
+      ) : (
+        <FocusedDetailView
+          questions={activeQuestions}
+          activeId={questionParam}
+          onSelect={(id) => setQueryParam('q', id)}
+        />
+      )}
     </DetailView>
   );
 }

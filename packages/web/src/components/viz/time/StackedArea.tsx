@@ -6,6 +6,8 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import clsx from 'clsx';
+import glass from '../../surface/glass.module.css';
 import styles from './StackedArea.module.css';
 
 export interface StackedAreaPoint {
@@ -279,7 +281,7 @@ export default function StackedArea({
       </svg>
       {hoverIdx !== null && hoverDay && hoverRows.length > 0 && (
         <div
-          className={styles.tooltip}
+          className={clsx(styles.tooltip, glass.sheetStrong, glass.rim)}
           style={{
             left: `${Math.min(Math.max(PAD_L, xAt(hoverIdx)), width - PAD_R - 180)}px`,
           }}

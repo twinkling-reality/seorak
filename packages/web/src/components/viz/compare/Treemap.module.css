@@ -13,18 +13,26 @@
 .tile {
   position: absolute;
   box-sizing: border-box;
-  /* Page-coloured border = the gutter between adjacent tiles, so a solid field
-   * of ink reads as distinct rectangles without a second hue. */
   border: 1.5px solid var(--page-bg);
   border-radius: var(--radius-xs);
   overflow: hidden;
   display: flex;
   align-items: flex-start;
-  /* Each tile is its own size container so its label can hide itself when the
-   * tile is too small to hold it — no JS measurement, correct at any width. */
   container-type: size;
-  animation: tileReveal 0.3s var(--motion) both;
-  animation-delay: calc(var(--tile-index, 0) * 18ms);
+  animation: tileReveal 200ms var(--motion) backwards;
+  animation-delay: calc(var(--tile-index, 0) * 10ms);
+  transition:
+    opacity var(--motion-fast) var(--motion),
+    box-shadow var(--motion-fast) var(--motion);
+}
+
+.tileHovered {
+  z-index: 2;
+  box-shadow: inset 0 0 0 1.5px var(--lum-sky);
+}
+
+.tileDimmed {
+  opacity: 0.38;
 }
 
 .tileContent {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { DATA_PLANE_PROTOCOL_VERSION } from "@seorak/types/data-plane";
-import type { Plugin } from "vite";
+import type { Plugin, ProxyOptions } from "vite";
 import {
   DIRECTORY_EXPERIENCE_ENABLED,
   DIRECTORY_PRODUCT_NOTE_PATH,
@@ -12,7 +12,8 @@ import {
  * Build plugins both entries share. `vite.config.ts` builds the dashboard and
  * `vite.site.config.ts` builds Seorak's website; the byte ceilings and the CSP
  * hash are the same MECHANISM with different numbers, so the mechanism lives
- * once here and each config supplies its own numbers.
+ * once here and each config supplies its own numbers. The dev servers' data
+ * proxy is here for the same reason.
  */
 
 export interface ChunkBudget {
@@ -293,18 +294,16 @@ function retiredDirectoryHeaders(): string {
   if (DIRECTORY_EXPERIENCE_ENABLED) return "";
   const paths = [
     "/developers",
-    "/docs",
-    "/docs/*",
+    "/docs/public",
+    "/docs/public/*",
     "/@/*",
     "/openapi.json",
-    "/llms.txt",
-    "/llms-full.txt",
     DIRECTORY_PRODUCT_NOTE_PATH,
   ];
   return `
-# The public Directory is hidden. These addresses were indexed while it shipped,
-# so they ask to be dropped rather than going quiet. They are NOT disallowed in
-# robots.txt: a crawler that is forbidden to fetch them never reads this header.
+# The public Directory is hidden. These addresses ask crawlers not to index them
+# while product developer documentation at /docs/*, /llms.txt, /llms-full.txt,
+# and /openapi-private.json remains live.
 ${paths.map((path) => `${path}\n  X-Robots-Tag: noindex\n`).join("")}`;
 }
 
@@ -330,4 +329,35 @@ export function headersFile(scriptHashes: readonly string[]): string {
   # TODO: when partner IDE-embed origins are confirmed, append them to
   # frame-ancestors above (space-separated, e.g. "frame-ancestors 'self' https://partner.example").
 ${retiredDirectoryHeaders()}`;
+}
+
+const LOOPBACK_ADDRESSES: ReadonlySet<string> = new Set([
+  "127.0.0.1",
+  "::1",
+  "::ffff:127.0.0.1",
+]);
+
+/**
+ * `/api/*` on a dev server, for requests from this computer only.
+ *
+ * Both dev servers listen on every network interface (see `host: true` in
+ * `vite.config.ts`). The local plane has no credential: it is private because it
+ * listens on loopback alone, and everything this proxy forwards arrives there
+ * from loopback. Without the check, any device on the same network could read the
+ * whole local history at `http://<this computer>:5173/api`.
+ *
+ * Another device still gets the page, and a 404 for its data.
+ */
+export function devApiProxy(
+  target: string,
+): Record<"/api", ProxyOptions & Required<Pick<ProxyOptions, "bypass">>> {
+  return {
+    "/api": {
+      target,
+      changeOrigin: true,
+      rewrite: (path) => path.replace(/^\/api/, ""),
+      bypass: (request) =>
+        LOOPBACK_ADDRESSES.has(request.socket.remoteAddress ?? "") ? undefined : false,
+    },
+  };
 }

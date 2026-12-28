@@ -9,8 +9,8 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -27,6 +27,8 @@ import {
   resolve,
 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { lstatIfExists, syncDirectorySync as syncDirectory } from "./fs-utils.ts";
+import { canonicalProspectivePath, heartbeatPath } from "./paths.ts";
 
 const LIFECYCLE_VERSION = 1;
 const LIFECYCLE_KIND = "seorak-collector-lifecycle";
@@ -38,7 +40,25 @@ const DAEMON_OWNER_FILE = ".daemon-owner.json";
 const PROCESS_OWNER_TOKEN_MAX = 58;
 const PROCESS_OWNER_TOKEN_PATTERN = `[A-Za-z0-9_-]{1,${PROCESS_OWNER_TOKEN_MAX}}`;
 
-class CollectorLifecycleBusyError extends Error {}
+/**
+ * A purge, its dry run, and a hook that withdraws after a finished purge remove
+ * the lease directory, each only while it is empty, so one retry is the ordinary
+ * case. The bound turns anything else that keeps taking it away into an error.
+ */
+const HOOK_LEASE_PUBLISH_ATTEMPTS = 20;
+
+/**
+ * What an ownership file must survive. "full" also syncs the directory, so the
+ * name itself outlives a power loss. "contents" syncs only the file. That is
+ * enough for a hook lease, which means nothing once its process is gone: a lost
+ * name is one lease fewer to clean up, and synced contents keep a name that did
+ * survive from reading as a corrupt owner. A released name can also come back. It
+ * then reads like the lease of a killed hook, and the next purge clears it.
+ */
+type Durability = "full" | "contents";
+
+/** Two heartbeats. After one this recent, whoever has the daemon's pid here is taken for it. */
+const DAEMON_SIGN_OF_LIFE_MS = 60_000;
 
 export type CollectorLifecyclePhase =
   | "active"
@@ -74,6 +94,7 @@ interface ProcessOwnerRecord {
 interface ProcessOwnerSnapshot extends ProcessOwnerRecord {
   device: number;
   inode: number;
+  writtenAtMs: number;
 }
 
 type ProcessOwnerInspection =
@@ -103,6 +124,13 @@ export interface LifecycleEnvironment {
   homeDir?: string;
   cwd?: string;
   controlDir?: string;
+  /**
+   * Whether the pid is known to have gone to somebody else after `atMs`. The start of the
+   * daemon gives it, and so do the commands that take the lifecycle lock or purge. A hook
+   * does not, because it costs a `ps`, nor does a command that only asks whether the daemon
+   * runs. Without it every live pid is the owner.
+   */
+  pidWasReused?: (pid: number, atMs: number) => boolean;
 }
 
 export interface PurgeFilesystem {
@@ -139,7 +167,7 @@ export function resolveCollectorLifecyclePaths(
   const resolvedStateDir = normalize(resolve(stateDir));
   if (
     existsSync(resolvedStateDir) &&
-    lstatSync(resolvedStateDir).isSymbolicLink()
+    lstatIfExists(resolvedStateDir)?.isSymbolicLink()
   ) {
     throw new Error("SEORAK_DIR must not be a symbolic link.");
   }
@@ -172,20 +200,6 @@ export function resolveCollectorLifecyclePaths(
 function isPathEqualOrAncestor(ancestor: string, candidate: string): boolean {
   const rel = relative(ancestor, candidate);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/** Resolve existing symlinked ancestors while retaining a possibly-absent tail. */
-function canonicalProspectivePath(path: string): string {
-  let cursor = path;
-  const tail: string[] = [];
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    tail.unshift(basename(cursor));
-    cursor = parent;
-  }
-  const canonicalBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
-  return join(canonicalBase, ...tail);
 }
 
 function readJsonObject(path: string): Record<string, unknown> {
@@ -257,21 +271,11 @@ function parseOwnerRecord(
   return raw as unknown as CollectorOwnerRecord;
 }
 
-function syncDirectory(path: string): void {
-  let descriptor: number | undefined;
-  try {
-    descriptor = openSync(path, "r");
-    fsyncSync(descriptor);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "EBADF")
-      throw error;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
-}
-
-function writeDurableJson(path: string, value: unknown): void {
+function writeDurableJson(
+  path: string,
+  value: unknown,
+  durability: Durability = "full",
+): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   let descriptor: number | undefined;
@@ -282,7 +286,7 @@ function writeDurableJson(path: string, value: unknown): void {
     closeSync(descriptor);
     descriptor = undefined;
     renameSync(temporary, path);
-    syncDirectory(dirname(path));
+    if (durability === "full") syncDirectory(dirname(path));
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     rmSync(temporary, { force: true });
@@ -334,7 +338,12 @@ function inspectProcessOwner(path: string): ProcessOwnerInspection {
       ? { kind: "changed" }
       : { kind: "invalid" };
   }
-  if (before.dev !== after.dev || before.ino !== after.ino) {
+  // The time too: a file system may give the inode of a removed file to the next one.
+  if (
+    before.dev !== after.dev ||
+    before.ino !== after.ino ||
+    before.mtimeMs !== after.mtimeMs
+  ) {
     return { kind: "changed" };
   }
 
@@ -367,6 +376,7 @@ function inspectProcessOwner(path: string): ProcessOwnerInspection {
         ...(raw.claimVersion === 1 ? { claimVersion: 1 as const } : {}),
         device: after.dev,
         inode: after.ino,
+        writtenAtMs: after.mtimeMs,
       },
     };
   } catch {
@@ -374,7 +384,34 @@ function inspectProcessOwner(path: string): ProcessOwnerInspection {
   }
 }
 
-function readProcessOwner(path: string): ProcessOwnerRecord | null {
+/** Somebody has the owner's pid, and is not known to have got it after the owner's last sign of life. */
+function ownerIsAlive(
+  pid: number,
+  lastSignMs: number,
+  environment: LifecycleEnvironment,
+): boolean {
+  return (
+    processIsAlive(pid) && environment.pidWasReused?.(pid, lastSignMs) !== true
+  );
+}
+
+/**
+ * The heartbeat is a later sign of life than the lease, which is written once. A fresh one
+ * ends the question: in a second container that shares this directory, another process may
+ * have that pid.
+ */
+function daemonIsAlive(
+  paths: CollectorLifecyclePaths,
+  owner: ProcessOwnerSnapshot,
+  environment: LifecycleEnvironment,
+): boolean {
+  const heartbeat = lstatIfExists(heartbeatPath(paths.stateDir))?.mtimeMs ?? 0;
+  const lastSignMs = Math.max(owner.writtenAtMs, heartbeat);
+  if (Date.now() - lastSignMs < DAEMON_SIGN_OF_LIFE_MS) return processIsAlive(owner.pid);
+  return ownerIsAlive(owner.pid, lastSignMs, environment);
+}
+
+function readProcessOwner(path: string): ProcessOwnerSnapshot | null {
   const inspection = inspectProcessOwner(path);
   return inspection.kind === "valid" ? inspection.owner : null;
 }
@@ -382,13 +419,14 @@ function readProcessOwner(path: string): ProcessOwnerRecord | null {
 function publishProcessOwner(
   path: string,
   owner: ProcessOwnerRecord,
+  durability: Durability = "full",
 ): "published" | "exists" {
   const candidate = `${path}.${owner.pid}.${owner.token}.candidate`;
   try {
-    writeDurableJson(candidate, owner);
+    writeDurableJson(candidate, owner, durability);
     try {
       linkSync(candidate, path);
-      syncDirectory(dirname(path));
+      if (durability === "full") syncDirectory(dirname(path));
       return "published";
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
@@ -676,25 +714,31 @@ function releaseExclusiveProcessOwner(path: string, token: string): void {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  const confirmed = inspectProcessOwner(companionPath);
-  if (
-    confirmed.kind === "valid" &&
-    confirmed.owner.token === token &&
-    confirmed.owner.claimVersion === 1 &&
-    confirmed.owner.device === companion.owner.device &&
-    confirmed.owner.inode === companion.owner.inode
-  ) {
-    unlinkSync(companionPath);
+  // Given up from here on. A purge waits for just that and then deletes the folder.
+  try {
+    const confirmed = inspectProcessOwner(companionPath);
+    if (
+      confirmed.kind === "valid" &&
+      confirmed.owner.token === token &&
+      confirmed.owner.claimVersion === 1 &&
+      confirmed.owner.device === companion.owner.device &&
+      confirmed.owner.inode === companion.owner.inode
+    ) {
+      unlinkSync(companionPath);
+    }
+    syncDirectory(dirname(path));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  syncDirectory(dirname(path));
 }
 
 function reclaimExclusiveProcessOwner(
   path: string,
   expected: ProcessOwnerSnapshot,
+  isAlive: () => boolean,
 ): "reclaimed" | "changed" | "invalid" {
   const companionPath = exclusiveOwnerCompanion(path, expected.token);
-  if (processIsAlive(expected.pid)) return "changed";
+  if (isAlive()) return "changed";
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const canonical = inspectProcessOwner(path);
@@ -722,7 +766,7 @@ function reclaimExclusiveProcessOwner(
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw error;
       }
-      return completeExclusiveOwnerReclaim(path, expected, claimPath);
+      return completeExclusiveOwnerReclaim(path, expected, claimPath, isAlive);
     }
     if (companion.kind === "invalid") return "invalid";
     if (companion.kind === "changed") continue;
@@ -744,7 +788,7 @@ function reclaimExclusiveProcessOwner(
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw error;
       }
-      return completeExclusiveOwnerReclaim(path, expected, transferredPath);
+      return completeExclusiveOwnerReclaim(path, expected, transferredPath, isAlive);
     }
 
     let linked = false;
@@ -773,6 +817,7 @@ function completeExclusiveOwnerReclaim(
   path: string,
   expected: ProcessOwnerSnapshot,
   claimPath: string,
+  isAlive: () => boolean,
 ): "reclaimed" | "changed" | "invalid" {
   const claim = inspectProcessOwner(claimPath);
   const canonical = inspectProcessOwner(path);
@@ -786,7 +831,7 @@ function completeExclusiveOwnerReclaim(
       ? "invalid"
       : "changed";
   }
-  if (processIsAlive(expected.pid)) return "changed";
+  if (isAlive()) return "changed";
 
   unlinkSync(path);
   syncDirectory(dirname(path));
@@ -799,20 +844,26 @@ function completeExclusiveOwnerReclaim(
   return "reclaimed";
 }
 
-function removeOwnedFile(path: string, token: string): void {
+function removeOwnedFile(
+  path: string,
+  token: string,
+  durability: Durability = "full",
+): void {
   const owner = readProcessOwner(path);
   if (owner?.token !== token) return;
   unlinkSync(path);
-  syncDirectory(dirname(path));
+  if (durability === "full") syncDirectory(dirname(path));
 }
 
 /**
- * Serialize init, uninstall, and hook-lease publication. A complete owner is
- * published through one hard link, while a retained token-specific companion
+ * Serialize init, login, and uninstall. Hooks never take this lock, because a
+ * command may hold it for as long as a person takes to answer. A complete owner
+ * is published through one hard link, while a retained token-specific companion
  * makes both release and dead-owner reclamation successor-safe.
  */
 export function acquireCollectorLifecycleLock(
   paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
 ): () => void {
   mkdirSync(paths.controlDir, { recursive: true, mode: 0o700 });
   const token = randomUUID();
@@ -833,75 +884,94 @@ export function acquireCollectorLifecycleLock(
       );
     }
     const existing = inspection.owner;
-    if (processIsAlive(existing.pid)) {
-      throw new CollectorLifecycleBusyError(
-        "another Seorak lifecycle command is already running.",
-      );
+    const isAlive = () => ownerIsAlive(existing.pid, existing.writtenAtMs, environment);
+    if (isAlive()) {
+      throw new Error("another Seorak lifecycle command is already running.");
     }
-    const reclaimed = reclaimExclusiveProcessOwner(paths.lock, existing);
+    const reclaimed = reclaimExclusiveProcessOwner(paths.lock, existing, isAlive);
     if (reclaimed === "invalid") {
       throw new Error(
         "the Seorak lifecycle lock is incomplete or corrupt; refusing to reclaim it.",
       );
     }
   }
-  throw new CollectorLifecycleBusyError(
-    "another Seorak lifecycle command is changing ownership.",
-  );
+  throw new Error("another Seorak lifecycle command is changing ownership.");
 }
 
+/**
+ * Register this process as a hook that may write, or return null when capture
+ * has been revoked. Null means nothing else: a lease that cannot be published
+ * throws, so a caller never mistakes a failure for a purge.
+ *
+ * No lock is taken. The order does the work instead. A purge writes its record
+ * and then reads the leases; a hook publishes its lease and then reads the
+ * record. Whichever is second sees the first, so a purge waits for every hook
+ * that goes on, and a hook the purge did not see withdraws before it has touched
+ * the state directory.
+ */
 export async function acquireHookCaptureLease(
   paths: CollectorLifecyclePaths,
-  timeoutMs: number = 5_000,
 ): Promise<(() => void) | null> {
-  const deadline = Date.now() + timeoutMs;
-  try {
-    const initial = parseLifecycleRecord(paths);
-    if (initial !== null && initial.phase !== "active") return null;
-    while (Date.now() <= deadline) {
-      let releaseLifecycle: (() => void) | undefined;
-      try {
-        releaseLifecycle = acquireCollectorLifecycleLock(paths);
-        const record = parseLifecycleRecord(paths);
-        if (record !== null && record.phase !== "active") return null;
+  const token = randomUUID();
+  const leasePath = join(paths.hookLeases, `${token}.json`);
+  const owner = { pid: process.pid, token } satisfies ProcessOwnerRecord;
+  const release = (): void => removeOwnedFile(leasePath, token, "contents");
 
-        mkdirSync(paths.hookLeases, { recursive: true, mode: 0o700 });
-        const token = randomUUID();
-        const leasePath = join(paths.hookLeases, `${token}.json`);
-        const owner = { pid: process.pid, token } satisfies ProcessOwnerRecord;
-        if (publishProcessOwner(leasePath, owner) !== "published") {
-          throw new Error("collector hook lease collision.");
-        }
-
-        const confirmed = parseLifecycleRecord(paths);
-        if (confirmed !== null && confirmed.phase !== "active") {
-          removeOwnedFile(leasePath, token);
-          return null;
-        }
-        return () => removeOwnedFile(leasePath, token);
-      } catch (error) {
-        if (!(error instanceof CollectorLifecycleBusyError)) throw error;
-        const current = parseLifecycleRecord(paths);
-        if (current !== null && current.phase !== "active") return null;
-        await delay(5);
-      } finally {
-        releaseLifecycle?.();
+  for (let attempt = 1; ; attempt++) {
+    // Read again on every attempt, so a finished purge ends the retries here. An
+    // attempt that succeeds in spite of one is undone by the withdrawal below.
+    if (lifecycleRecordRevokes(parseLifecycleRecord(paths))) return null;
+    try {
+      mkdirSync(paths.hookLeases, { recursive: true, mode: 0o700 });
+      if (publishProcessOwner(leasePath, owner, "contents") !== "published") {
+        throw new Error("collector hook lease collision.");
+      }
+      break;
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        attempt === HOOK_LEASE_PUBLISH_ATTEMPTS
+      ) {
+        throw error;
       }
     }
-    return null;
-  } catch (error) {
-    throw error;
   }
+
+  // True until it is read, so a record that cannot be read withdraws as well.
+  let revoked = true;
+  try {
+    revoked = lifecycleRecordRevokes(parseLifecycleRecord(paths));
+  } finally {
+    if (revoked) release();
+  }
+  if (!revoked) return release;
+
+  // The purge clears this directory after it writes "purged". When that has
+  // already happened, the last hook to withdraw is the one that has to.
+  if (parseLifecycleRecord(paths)?.phase === "purged") {
+    hookCaptureLeaseStatus(paths);
+  }
+  return null;
 }
 
 export function hookCaptureLeaseStatus(
   paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
 ): "clear" | "live" | "invalid" {
   if (!existsSync(paths.hookLeases)) return "clear";
-  const directory = lstatSync(paths.hookLeases);
+  const directory = lstatIfExists(paths.hookLeases);
+  if (directory === null) return "clear";
   if (!directory.isDirectory() || directory.isSymbolicLink()) return "invalid";
+  let names: string[];
+  try {
+    names = readdirSync(paths.hookLeases);
+  } catch (error) {
+    // Withdrawing hooks remove the empty directory too.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "clear";
+    throw error;
+  }
   let live = false;
-  for (const name of readdirSync(paths.hookLeases)) {
+  for (const name of names) {
     if (!name.endsWith(".json")) continue;
     const leasePath = join(paths.hookLeases, name);
     const owner = readProcessOwner(leasePath);
@@ -909,7 +979,7 @@ export function hookCaptureLeaseStatus(
       if (!existsSync(leasePath)) continue;
       return "invalid";
     }
-    if (processIsAlive(owner.pid)) {
+    if (ownerIsAlive(owner.pid, owner.writtenAtMs, environment)) {
       live = true;
       continue;
     }
@@ -922,7 +992,7 @@ export function hookCaptureLeaseStatus(
   if (!live) {
     try {
       if (readdirSync(paths.hookLeases).length === 0) {
-        rmSync(paths.hookLeases, { recursive: false });
+        rmdirSync(paths.hookLeases);
       }
     } catch {
       // Another owner may be releasing concurrently; the next inspection proves it.
@@ -999,7 +1069,8 @@ export function claimCollectorState(
   if (
     safe.exists &&
     !isDefaultStateDir(paths, homeDir) &&
-    readdirSync(paths.stateDir).length > 0
+    // A setup that was killed leaves the temporary file of the record written below.
+    readdirSync(paths.stateDir).some((name) => !/^\.seorak-state\.json\.[0-9a-f-]{36}\.tmp$/.test(name))
   ) {
     throw new Error(
       `refusing to claim non-empty custom collector state directory: ${paths.stateDir}`,
@@ -1014,11 +1085,12 @@ export function claimCollectorState(
 
 export function assertCollectorCanInitialize(
   paths: CollectorLifecyclePaths,
+  invocation: string = "seorak",
 ): void {
   const record = parseLifecycleRecord(paths);
   if (record && record.phase !== "active" && record.phase !== "purged") {
     throw new Error(
-      `collector purge is incomplete (${record.phase}); retry \`seorak uninstall --purge\` first.`,
+      `collector purge is incomplete (${record.phase}); finish it with \`${invocation} uninstall --purge\` first.`,
     );
   }
 }
@@ -1033,21 +1105,63 @@ export function activateCollectorState(paths: CollectorLifecyclePaths): void {
   });
 }
 
+/** Absence preserves pre-feature installations. */
+function lifecycleRecordRevokes(record: CollectorLifecycleRecord | null): boolean {
+  return record !== null && record.phase !== "active";
+}
+
 /**
- * Fast fail-closed gate for hook subprocesses and daemon startup. A malformed
- * record is treated as revoked; absence preserves pre-feature installations.
+ * Whether a purge has revoked capture, for a caller that ends quietly when it
+ * has. Throws when the record cannot be read, which is a failure and not a purge.
+ */
+export function readCollectorCaptureRevocation(
+  stateDir: string,
+  environment: LifecycleEnvironment = {},
+): boolean {
+  return lifecycleRecordRevokes(
+    parseLifecycleRecord(resolveCollectorLifecyclePaths(stateDir, environment)),
+  );
+}
+
+/**
+ * Fast fail-closed gate for daemon startup, local ingest, and what a hook keeps
+ * beside its event. A malformed record is treated as revoked.
  */
 export function collectorCaptureRevoked(
   stateDir: string,
   environment: LifecycleEnvironment = {},
 ): boolean {
   try {
-    const paths = resolveCollectorLifecyclePaths(stateDir, environment);
-    const record = parseLifecycleRecord(paths);
-    return record !== null && record.phase !== "active";
+    return readCollectorCaptureRevocation(stateDir, environment);
   } catch {
     return true;
   }
+}
+
+/**
+ * Why hooks record nothing, for `seorak status`: a purge that began and did not
+ * finish, one that finished, or a record that cannot be read. "active" when no
+ * purge stands in the way.
+ */
+export function collectorCaptureState(
+  stateDir: string,
+  environment: LifecycleEnvironment = {},
+): "active" | "purging" | "purged" | "unreadable" {
+  try {
+    const record = parseLifecycleRecord(resolveCollectorLifecyclePaths(stateDir, environment));
+    if (record === null || !lifecycleRecordRevokes(record)) return "active";
+    return record.phase === "purged" ? "purged" : "purging";
+  } catch {
+    return "unreadable";
+  }
+}
+
+/** The purge's record names no folder, and there is one. Deleting it is the person's to decide. */
+function madeSincePurgeBegan(paths: CollectorLifecyclePaths): string {
+  return (
+    `there was no collector data when this purge began, and ${paths.stateDir} was made since. ` +
+    "A purge deletes only what it found, so look into that folder and delete it by hand"
+  );
 }
 
 export function planCollectorPurge(
@@ -1063,7 +1177,9 @@ export function planCollectorPurge(
     !isDefaultStateDir(paths, homeDir)
   ) {
     throw new Error(
-      `refusing to purge an unowned custom collector state directory: ${paths.stateDir}`,
+      record !== null && record.phase !== "active" && record.phase !== "purged" && record.inode === undefined
+        ? madeSincePurgeBegan(paths)
+        : `refusing to purge an unowned custom collector state directory: ${paths.stateDir}`,
     );
   }
   const tombstone =
@@ -1124,6 +1240,20 @@ export function advanceCollectorPurge(
   writeLifecycleRecord(paths, { ...current, phase });
 }
 
+/** A lease that stops a purge. A live one goes away, an invalid one does not. */
+class HookLeaseError extends Error {
+  readonly status: "live" | "invalid";
+
+  constructor(status: "live" | "invalid") {
+    super(
+      status === "live"
+        ? "collector hook capture is still active."
+        : "collector hook ownership is invalid.",
+    );
+    this.status = status;
+  }
+}
+
 /**
  * Atomically removes the canonical state namespace before recursive deletion.
  * A failed rm leaves only the exact journal-bound tombstone for a safe retry.
@@ -1133,14 +1263,8 @@ export function purgeCollectorStateDirectory(
   environment: LifecycleEnvironment = {},
   filesystem: PurgeFilesystem = {},
 ): void {
-  const hookLeases = hookCaptureLeaseStatus(paths);
-  if (hookLeases !== "clear") {
-    throw new Error(
-      hookLeases === "live"
-        ? "collector hook capture is still active."
-        : "collector hook ownership is invalid.",
-    );
-  }
+  const hookLeases = hookCaptureLeaseStatus(paths, environment);
+  if (hookLeases !== "clear") throw new HookLeaseError(hookLeases);
   validateSafeTarget(paths, environment);
   let record = parseLifecycleRecord(paths);
   if (!record || record.phase === "active") {
@@ -1172,7 +1296,9 @@ export function purgeCollectorStateDirectory(
       before.ino !== record.inode
     ) {
       throw new Error(
-        `collector state identity changed during purge: ${paths.stateDir}`,
+        record.inode === undefined
+          ? madeSincePurgeBegan(paths)
+          : `collector state identity changed during purge: ${paths.stateDir}`,
       );
     }
     renameSync(paths.stateDir, tombstone);
@@ -1220,18 +1346,78 @@ export function purgeCollectorStateDirectory(
     throw new Error("collector lifecycle record disappeared during purge.");
   const { tombstone: _removed, ...withoutTombstone } = completed;
   writeLifecycleRecord(paths, { ...withoutTombstone, phase: "purged" });
+  // A hook this purge overtook may have made the lease directory again.
+  hookCaptureLeaseStatus(paths);
+}
+
+/**
+ * Purge as soon as no hook holds a lease, or return what still stops it at the
+ * deadline. Waiting and purging are one loop because a clear look does not stay
+ * clear: a hook that is about to withdraw shows its lease for a moment, and that
+ * may cost this purge a wait but must not fail it.
+ */
+export async function purgeCollectorStateAfterHooks(
+  paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
+  filesystem: PurgeFilesystem = {},
+  timeoutMs: number = 10_000,
+): Promise<"purged" | "live" | "invalid"> {
+  const deadline = performance.now() + timeoutMs;
+  while (true) {
+    try {
+      purgeCollectorStateDirectory(paths, environment, filesystem);
+      return "purged";
+    } catch (error) {
+      if (!(error instanceof HookLeaseError)) throw error;
+      if (error.status === "invalid" || performance.now() >= deadline) return error.status;
+    }
+    await delay(25);
+  }
 }
 
 export function daemonLeaseStatus(
   paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
 ): "absent" | "stale" | "live" | "invalid" {
-  if (!existsSync(paths.daemonOwner)) return "absent";
-  const owner = readProcessOwner(paths.daemonOwner);
-  if (!owner) return "invalid";
-  return processIsAlive(owner.pid) ? "live" : "stale";
+  for (let look = 0; look < 3; look++) {
+    const inspection = inspectProcessOwner(paths.daemonOwner);
+    // The daemon is stopping, or the next one takes over: look again.
+    if (inspection.kind === "changed") continue;
+    if (inspection.kind !== "valid") return inspection.kind;
+    return daemonIsAlive(paths, inspection.owner, environment) ? "live" : "stale";
+  }
+  return "live";
 }
 
-export function acquireDaemonLease(paths: CollectorLifecyclePaths): () => void {
+/** The lease of the daemon or of a hook that keeps a purge from ending, null when there is none. */
+export function unusableLease(
+  paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
+): string | null {
+  if (daemonLeaseStatus(paths, environment) === "invalid") return paths.daemonOwner;
+  if (hookCaptureLeaseStatus(paths, environment) !== "invalid") return null;
+  const names = lstatIfExists(paths.hookLeases)?.isDirectory() ? readdirSync(paths.hookLeases) : [];
+  const lease = names
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => join(paths.hookLeases, name))
+    .find((path) => inspectProcessOwner(path).kind === "invalid");
+  return lease ?? paths.hookLeases;
+}
+
+/** The process that holds the daemon lease, null when none does. */
+export function daemonLeasePid(paths: CollectorLifecyclePaths): number | null {
+  return readProcessOwner(paths.daemonOwner)?.pid ?? null;
+}
+
+/** When the daemon that holds the lease took it, null when none does. */
+export function daemonLeaseTakenAtMs(paths: CollectorLifecyclePaths): number | null {
+  return readProcessOwner(paths.daemonOwner)?.writtenAtMs ?? null;
+}
+
+export function acquireDaemonLease(
+  paths: CollectorLifecyclePaths,
+  environment: LifecycleEnvironment = {},
+): () => void {
   mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
   const token = randomUUID();
   const owner = {
@@ -1253,12 +1439,13 @@ export function acquireDaemonLease(paths: CollectorLifecyclePaths): () => void {
       );
     }
     const existing = inspection.owner;
-    if (processIsAlive(existing.pid)) {
+    const isAlive = () => daemonIsAlive(paths, existing, environment);
+    if (isAlive()) {
       throw new Error(
         `collector daemon is already running (pid ${existing.pid}).`,
       );
     }
-    const reclaimed = reclaimExclusiveProcessOwner(paths.daemonOwner, existing);
+    const reclaimed = reclaimExclusiveProcessOwner(paths.daemonOwner, existing, isAlive);
     if (reclaimed === "invalid") {
       throw new Error(
         "collector daemon ownership is incomplete or corrupt; refusing to reclaim it.",

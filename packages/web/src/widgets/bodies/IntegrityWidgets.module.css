@@ -1,0 +1,266 @@
+/* Run verification receipts, diff hygiene, and fleet contention strip.
+ * Calm typographic instrument styling: ink hierarchy and tabular numerals,
+ * zero alarmist fills. */
+
+.overviewStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-md, 14px) var(--space-lg, 24px);
+  padding: 14px 18px;
+  margin-bottom: var(--space-md, 14px);
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+}
+
+.stripSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stripHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-eyebrow, 0.06em);
+  color: var(--soft);
+}
+
+.drillLink {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.drillLink:hover {
+  color: var(--ink);
+}
+
+.stripPrimary {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.stripStrong {
+  font-weight: 600;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.stripMeta {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 18px;
+  padding: 12px 0;
+}
+
+.statBox {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent);
+  background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+
+.statLabel {
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-eyebrow, 0.06em);
+  color: var(--soft);
+}
+
+.statValue {
+  font-family: var(--mono);
+  font-size: var(--text-base, 16px);
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.statSub {
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hygieneGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hygieneItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.hygieneName {
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.hygieneCount {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.agentCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--sans);
+  font-size: var(--text-xs);
+  color: var(--ink);
+}
+
+.agentMonogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--agent-hue, var(--ink)) 42%, transparent);
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.statusClean {
+  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.statusStale {
+  border-color: color-mix(in srgb, var(--warn, #b7791f) 45%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--warn, #b7791f) 10%, transparent);
+}
+
+.statusHygiene {
+  border-color: color-mix(in srgb, var(--warn, #b7791f) 45%, transparent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--warn, #b7791f) 10%, transparent);
+}
+
+.statusUnverified {
+  color: var(--muted);
+  border-color: color-mix(in srgb, var(--ink) 12%, transparent);
+  background: transparent;
+}
+
+.checksWrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.checkTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.mutedNote {
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rescueBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: var(--text-3xs);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent, var(--ink)) 40%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--ink)) 10%, transparent);
+  white-space: nowrap;
+}
+
+.notesCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.empty {
+  font-family: var(--sans);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}

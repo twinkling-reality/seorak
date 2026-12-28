@@ -20,9 +20,11 @@ const GIT_INTERNALS = [
   "runner.ts",
   "identity.ts",
   "repo-state.ts",
+  "work-tree.ts",
   "numstat.ts",
   "momentum.ts",
   "session-delta.ts",
+  "folders.ts",
   "history.ts",
   "line-survival.ts",
 ] as const;
@@ -105,18 +107,14 @@ describe("git layer facade", () => {
     expect(spawnersInLayer).toEqual(["src/git/runner.ts"]);
   });
 
-  it("has exactly two modules that spawn git, and names the known duplicate", () => {
-    // `repo-shape.ts` carries its OWN copy of the guarded reader. Its stated reason was
-    // that git.ts's reader was PRIVATE, which the split into git/runner.ts dissolves —
-    // so this is a reported, not an accepted, duplicate. Pinned here so a THIRD guarded
-    // git reader cannot appear silently, and so removing the duplicate has to come
-    // through this list rather than past it.
+  it("has one module that waits for git with spawnSync", () => {
+    // Pinned here so that a second guarded git reader cannot appear silently.
     const gitSpawners = allSources
       .map((url) => url.pathname.slice(collectorRoot.pathname.length))
       .filter((rel) => rel.startsWith("src/"))
       .filter((rel) => /spawnSync\(\s*"git"/.test(readFileSync(new URL(rel, collectorRoot), "utf8")))
       .sort();
-    expect(gitSpawners).toEqual(["src/git/runner.ts", "src/repo-shape.ts"]);
+    expect(gitSpawners).toEqual(["src/git/runner.ts"]);
   });
 });
 

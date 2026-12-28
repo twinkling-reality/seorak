@@ -19,28 +19,30 @@
  * forms, which made `-h` a positional the original guard could not see at all.
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as install from "../src/install.ts";
+import type * as launchd from "../src/launchd.ts";
 
 const effects = vi.hoisted(() => ({
-  installHooks: vi.fn(() => ({
+  installHooks: vi.fn<typeof install.installHooks>(() => ({
     added: [],
     skipped: [],
     removed: [],
     repaired: [],
     settingsPath: "/dev/null",
     backedUp: false,
+    failures: [],
   })),
-  removeHooks: vi.fn(() => ({
+  removeHooks: vi.fn<typeof install.removeHooks>(() => ({
     added: [],
     skipped: [],
     removed: [],
     repaired: [],
     settingsPath: "/dev/null",
     backedUp: false,
+    failures: [],
   })),
   spawnSync: vi.fn(() => ({ status: 0, stdout: "", stderr: "" })),
-  stopLaunchdService: vi.fn(() => ({ stopped: true, attempted: true })),
-  runInteractive: vi.fn(async () => 0),
-  runOnce: vi.fn(async () => 0),
+  stopLaunchdService: vi.fn<typeof launchd.stopLaunchdService>(() => ({ stopped: true, attempted: true, error: null })),
 }));
 
 vi.mock("../src/install.ts", async (importOriginal) => ({
@@ -59,19 +61,12 @@ vi.mock("../src/launchd.ts", async (importOriginal) => ({
   stopLaunchdService: effects.stopLaunchdService,
 }));
 
-// The session is the bare command's handler and blocks forever on a TTY. Mocked
-// so a regression in the bare `--help` case fails the run instead of hanging it.
-vi.mock("../src/terminal/shell.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/terminal/shell.ts")>()),
-  runInteractive: effects.runInteractive,
-  runOnce: effects.runOnce,
-}));
-
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { run } from "../src/cli.ts";
+import { ACTIONS_LAUNCHD_LABEL, LAUNCHD_LABEL } from "../src/paths.ts";
 
 /** `homedir()` reads $HOME on this platform, so this relocates both writes that
  *  do not go through a mocked module: the LaunchAgent plist and the Claude Code
@@ -128,6 +123,17 @@ describe("--help never runs a subcommand", () => {
     [["login", "--help"]],
     [["home", "-h"]],
     [["local", "export", "--help"]],
+    [["preflight", "--help"]],
+    [["preflight", "-h"]],
+    [["capacity", "--help"]],
+    [["capacity", "-h"]],
+    [["capacity", "--requested", "4", "--help"]],
+    [["verify", "--session", "s-1", "--help"]],
+    [["verify", "-h"]],
+    [["scoreboard", "--days", "30", "--help"]],
+    [["fleet", "-h"]],
+    [["emit", "--stdin", "--help"]],
+    [["emit", "-h"]],
   ])("prints help and exits 0 for %j without touching the machine", async (argv) => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -137,6 +143,7 @@ describe("--help never runs a subcommand", () => {
     const output = log.mock.calls.flat().join("\n");
     expect(output).toContain("npx seorak setup");
     expect(output).toContain("seorak setup [--no-service]");
+    expect(output).toContain("seorak capacity [--requested <1..32>] [--json]");
     expect(output).toContain("seorak init [options]");
     expect(error).not.toHaveBeenCalled();
     assertNothingRan();
@@ -177,7 +184,9 @@ describe("a subcommand without the help flag still does its work", () => {
 
     await expect(run(["stop"])).resolves.toBe(0);
 
-    expect(effects.stopLaunchdService).toHaveBeenCalledTimes(1);
+    expect(effects.stopLaunchdService).toHaveBeenCalledTimes(2);
+    expect(effects.stopLaunchdService).toHaveBeenNthCalledWith(1, LAUNCHD_LABEL);
+    expect(effects.stopLaunchdService).toHaveBeenNthCalledWith(2, ACTIONS_LAUNCHD_LABEL);
   });
 
   it("still rejects an unknown flag rather than reading it as help", async () => {

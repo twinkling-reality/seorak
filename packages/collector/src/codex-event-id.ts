@@ -3,17 +3,18 @@
 // A Codex adapter TAILS append-only rollout JSONL files under
 // `~/.codex/sessions/**/rollout-*.jsonl` from a daemon. The worker dedupes
 // ingested events on the `event_id` primary key with `INSERT OR IGNORE`
-// (packages/worker/src/eventlog/store.ts:71). So if a daemon restart re-tails a
+// (`appendEvents` in its eventlog/store.ts). So if a daemon restart re-tails a
 // rollout file and re-emits its rows, the ONLY thing that stops every token and
 // dollar from being double-counted is that a re-emitted row carries the SAME
 // event id as the first emission — then `INSERT OR IGNORE` collapses it to a
 // no-op. There is no later way to un-mix a double count, so this id MUST be a
 // pure function of WHICH ROW it is, never of anything minted fresh per emission.
 //
-// This mirrors the existing outcome-event precedent in survival.ts:345
-// (`saltedHash(\`linesurvival\0${sessionId}\0${rung}\`)`): a `\0`-delimited seed
-// under a namespace token, run through `saltedHash` so the id is machine-salted,
-// non-reversible, and free of raw content when it leaves the machine.
+// This mirrors the outcome-event precedent `survivalEventId` in survival.ts
+// (`saltedHash(\`linesurvival\0v2\0${sessionId}\0${rung}\0${set}\`)`, with `set`
+// the sorted commit shas): a `\0`-delimited seed under a namespace token, run
+// through `saltedHash` so the id is machine-salted, non-reversible, and free of
+// raw content when it leaves the machine.
 //
 // Anchor = the row's BYTE OFFSET (the file position at which its JSON line
 // begins), NOT any cumulative value carried in the row. Codex `token_count` rows
@@ -82,4 +83,13 @@ export function codexQuotaEventId(
   byteOffset: number,
 ): string {
   return saltedHash(`codex.quota\0${sessionId}\0${rolloutFileName}\0${byteOffset}`);
+}
+
+/**
+ * Deterministic machine-salted event id for sub-keyed Codex rollout events
+ * (multi-file `ApplyPatch` sub-entries `patch:${i}` and inferred idle completion
+ * `delta:${offset}` / `integrity:${offset}`).
+ */
+export function codexEventId(sessionId: string, key: string): string {
+  return saltedHash(`codex.event\0${sessionId}\0${key}`);
 }

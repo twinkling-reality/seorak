@@ -81,7 +81,7 @@ function swiftFields(block: string, declaration: "var" | "let") {
 test("Swift ContentState fields match @mobile-surfaces liveSurfaceActivityContentState", { skip: SKIP }, () => {
   const block = SWIFT.match(/struct\s+ContentState[^{]*\{([\s\S]*?)\}/);
   assert.ok(block, "could not locate `struct ContentState` in the Swift file");
-  const nativeFields = swiftFields(block[1], "var");
+  const nativeFields = swiftFields(block[1]!, "var");
   const contractFields = swiftContractFields(
     liveSurfaceActivityContentState.shape,
     { stage: "Stage" },
@@ -92,7 +92,7 @@ test("Swift ContentState fields match @mobile-surfaces liveSurfaceActivityConten
 test("Swift Stage cases match @mobile-surfaces liveSurfaceStages", { skip: SKIP }, () => {
   const block = SWIFT.match(/enum\s+Stage[^{]*\{([\s\S]*?)\}/);
   assert.ok(block, "could not locate `enum Stage` in the Swift file");
-  const swiftCases = [...block[1].matchAll(/\bcase\s+(\w+)/g)].map((m) => m[1]);
+  const swiftCases = [...block[1]!.matchAll(/\bcase\s+(\w+)/g)].map((m) => m[1]);
 
   assert.deepEqual(
     new Set(swiftCases),
@@ -106,7 +106,7 @@ test("Swift notification entry matches the shared content-extension contract", {
     /struct\s+SeorakNotificationContentEntry[^{]*\{([\s\S]*?)\}/,
   );
   assert.ok(block, "could not locate SeorakNotificationContentEntry");
-  const nativeFields = swiftFields(block[1], "let");
+  const nativeFields = swiftFields(block[1]!, "let");
   const contractFields = swiftContractFields(
     liveSurfaceNotificationContentEntry.shape,
   );

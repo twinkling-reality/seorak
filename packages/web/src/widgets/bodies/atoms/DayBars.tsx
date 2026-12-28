@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import clsx from 'clsx';
+import glass from '../../../components/surface/glass.module.css';
+import { AuroraSweepOverlay } from '../../../components/viz/living/AuroraSweepOverlay.js';
 import type { TrendPoint } from './TrendSparkline.js';
 import styles from './DayBars.module.css';
 
@@ -6,24 +9,19 @@ interface Props {
   /** One value per day. null means "no data that day" (honest-empty): the day
    *  keeps its slot but draws no bar, so a gap reads as a gap, not a zero. */
   points: ReadonlyArray<TrendPoint>;
-  /** Bar color token. Defaults to --viz-series (validated blue). */
+  /** Bar accent color token. Defaults to --viz-series. */
   color?: string;
   ariaLabel?: string;
   /** Tooltip + peak-label value formatter. Default: toLocaleString(). */
   formatValue?: (n: number) => string;
 }
 
-// Same geometry bands as TrendSparkline so a bars panel and a line panel keep
-// the same vertical rhythm: a top strip for the peak's direct label, the plot,
-// and a bottom strip for the two endpoint date anchors.
-const PLOT_H = 50;
-const TOP = 18;
-const BOTTOM = 18;
+const PLOT_H = 112;
+const TOP = 28;
+const BOTTOM = 22;
 const H = TOP + PLOT_H + BOTTOM;
-const PAD_X = 4;
-// A visible floor so a single-session day is distinguishable from a zero day
-// without overstating it against a tall peak. Applies to v > 0 only.
-const MIN_BAR_H = 2;
+const PAD_X = 6;
+const MIN_BAR_H = 4;
 
 const MONTHS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -38,19 +36,9 @@ function formatTooltipDate(iso: string): string {
 }
 
 /**
- * Compact bars-over-days chart for a discrete per-day count (sessions/day,
- * edits/day). Bars, not a line: a daily count is a set of discrete events, so
- * height on a common baseline reads each day honestly, where a line would imply
- * interpolation between days that never happened.
- *
- * Honest-empty by construction: a day whose value is null keeps its slot but
- * draws no bar (a gap, never a zero-height stand-in), and the component returns
- * null when fewer than two days carry data — the caller renders its own empty
- * state rather than a fabricated single bar. Width auto-fits via ResizeObserver.
- *
- * Anchoring (legible without hover): the two endpoint days are labeled under the
- * axis, and the tallest bar carries a direct value label. Hover reveals a
- * floating date/value tooltip for the per-day read.
+ * Luminous bars-over-days chart for discrete per-day counts (sessions/day,
+ * edits/day). Staggered spring rise on mount/range change, vertical gradient
+ * fills with iridescent peak highlight, dashed mid-guide, and glass tooltip.
  */
 export function DayBars({
   points,
@@ -59,6 +47,7 @@ export function DayBars({
   formatValue = (n) => n.toLocaleString(),
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const uid = useId().replace(/:/g, '');
   const [width, setWidth] = useState(280);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -83,7 +72,7 @@ export function DayBars({
   const { bars, peakIdx, slotW } = useMemo(() => {
     const plotW = Math.max(40, width - PAD_X * 2);
     const slot = dayCount > 0 ? plotW / dayCount : plotW;
-    const barW = Math.max(2, Math.min(slot * 0.7, 16));
+    const barW = Math.max(3, Math.min(slot * 0.62, 20));
     const vals = points.map((p) => p.value).filter((v): v is number => v != null);
     const max = Math.max(1, ...vals);
     const baseY = TOP + PLOT_H;
@@ -105,12 +94,11 @@ export function DayBars({
   }, [points, dayCount, width]);
 
   const peak = peakIdx >= 0 ? bars[peakIdx] : null;
-  // Keep the peak's direct label inside the plot near the edges.
   const peakAnchor: 'start' | 'middle' | 'end' = !peak
     ? 'middle'
-    : peak.cx < 22
+    : peak.cx < 32
       ? 'start'
-      : peak.cx > width - 22
+      : peak.cx > width - 32
         ? 'end'
         : 'middle';
   const peakLabelX = !peak
@@ -125,14 +113,16 @@ export function DayBars({
   const hoverBar = hoverIdx != null ? bars[hoverIdx] : null;
   const firstDay = points[0]?.day ?? '';
   const lastDay = points[dayCount - 1]?.day ?? '';
+  const seriesKey = `${firstDay}-${lastDay}-${dayCount}`;
 
-  // Fewer than two observed days: nothing honest to draw. The caller renders its
-  // own empty state; we draw nothing rather than a fabricated lone bar.
   if (observed < 2) return null;
+
+  const baseY = TOP + PLOT_H;
 
   return (
     <div ref={containerRef} className={styles.wrap}>
       <svg
+        key={seriesKey}
         className={styles.svg}
         width={width}
         height={H}
@@ -148,54 +138,108 @@ export function DayBars({
         }}
         onPointerLeave={() => setHoverIdx(null)}
       >
-        {bars.map((b) =>
-          b == null ? null : (
-            <rect
+        <defs>
+          <linearGradient id={`${uid}-bar`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.82" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.44" />
+          </linearGradient>
+          <linearGradient id={`${uid}-peak`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="1" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.72" />
+          </linearGradient>
+        </defs>
+
+        {/* Quiet dashed mid-guide and baseline */}
+        <line
+          className={styles.guideLine}
+          x1={PAD_X}
+          y1={TOP + PLOT_H * 0.5}
+          x2={width - PAD_X}
+          y2={TOP + PLOT_H * 0.5}
+        />
+        <line
+          className={styles.baseLine}
+          x1={PAD_X}
+          y1={baseY + 0.5}
+          x2={width - PAD_X}
+          y2={baseY + 0.5}
+        />
+
+        {/* Subtle hover column spotlight */}
+        {hoverBar ? (
+          <rect
+            x={hoverBar.cx - Math.max(hoverBar.w * 0.72, slotW * 0.42)}
+            y={TOP - 2}
+            width={Math.max(hoverBar.w * 1.44, slotW * 0.84)}
+            height={PLOT_H + 2}
+            rx={6}
+            className={styles.hoverColumn}
+          />
+        ) : null}
+
+        {bars.map((b) => {
+          if (b == null) return null;
+          const isPeak = b.i === peakIdx;
+          const isHover = hoverIdx === b.i;
+          const dimmed = hoverIdx != null && !isHover;
+          return (
+            <g
               key={b.i}
-              x={b.x}
-              y={b.y}
-              width={b.w}
-              height={b.h}
-              rx={1.5}
-              fill={color}
-              className={hoverIdx === b.i ? styles.barHover : styles.bar}
-            />
-          ),
-        )}
-        {/* Endpoint date anchors: the window's first and last day, so the span
-          * reads at a glance without hovering. */}
-        <text x={PAD_X} y={TOP + PLOT_H + 13} className={styles.axisDate} textAnchor="start">
+              className={clsx(styles.barGroup, dimmed && styles.barDimmed)}
+              style={{ '--bar-delay': `${Math.min(b.i * 26, 360)}ms` } as CSSProperties}
+            >
+              <rect
+                x={b.x}
+                y={b.y}
+                width={b.w}
+                height={b.h}
+                rx={Math.min(4, b.w / 2)}
+                fill={`url(#${isPeak ? `${uid}-peak` : `${uid}-bar`})`}
+                className={clsx(styles.bar, isHover && styles.barHover)}
+              />
+            </g>
+          );
+        })}
+
+        <text x={PAD_X} y={baseY + 16} className={styles.axisDate} textAnchor="start">
           {formatTooltipDate(firstDay)}
         </text>
-        <text x={width - PAD_X} y={TOP + PLOT_H + 13} className={styles.axisDate} textAnchor="end">
+        <text x={width - PAD_X} y={baseY + 16} className={styles.axisDate} textAnchor="end">
           {formatTooltipDate(lastDay)}
         </text>
-        {/* The tallest day carries the one direct value label (selective direct
-          * labels, never a number on every bar). */}
-        {peak && (
+
+        {peak && hoverIdx == null ? (
           <text
             x={peakLabelX}
-            y={Math.max(11, peak.y - 5)}
+            y={Math.max(14, peak.y - 9)}
             className={styles.peakLabel}
             textAnchor={peakAnchor}
           >
             {formatValue(peak.value)}
           </text>
-        )}
+        ) : null}
+
+        <AuroraSweepOverlay
+          width={width}
+          height={baseY}
+          cursorX={hoverBar?.cx ?? null}
+          cursorY={hoverBar ? Math.max(TOP + 8, hoverBar.y + 8) : null}
+          accentColor={color}
+        />
       </svg>
-      {hoverBar && hoverPoint?.value != null && (
+      {hoverBar && hoverPoint?.value != null ? (
         <div
-          className={styles.tooltip}
+          className={clsx(styles.tooltip, glass.sheetStrong, glass.rim)}
           style={
             {
-              left: `${Math.min(Math.max(0, hoverBar.cx), width - 88)}px`,
+              left: `${Math.min(Math.max(44, hoverBar.cx), width - 44)}px`,
             } as CSSProperties
           }
         >
           <span className={styles.tooltipDate}>{formatTooltipDate(hoverPoint.day)}</span>
           <span className={styles.tooltipValue}>{formatValue(hoverPoint.value)}</span>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

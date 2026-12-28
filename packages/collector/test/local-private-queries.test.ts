@@ -17,21 +17,29 @@ import {
 import {
   queryLocalPrivateOutcome,
   queryLocalPrivatePeriod,
+  queryLocalPrivatePreflight,
   queryLocalPrivateReplayLens,
+  queryLocalPrivateRepoScoreboard,
   queryLocalPrivateSessions,
+  queryLocalPrivateVerifyRun,
 } from "../src/local-private-queries.ts";
 import {
   LocalReplayTooLargeError,
   LocalSessionOutcomeTooLargeError,
+  buildLocalOverview,
   buildLocalReplay,
   buildLocalReplayOnDatabase,
   buildLocalSessionOutcomeOnDatabase,
 } from "../src/local-projection.ts";
+import { buildCliVerify } from "../src/local-readings/cli-verify.ts";
 import { appendLocalEvent, openLocalHistory } from "../src/local-store.ts";
 import {
   FIXTURE_NOW,
   REPO_A,
+  landingFixture,
   localHistoryFixture,
+  recoveryFixture,
+  waitsFixture,
 } from "./support/local-history-fixture.ts";
 
 const NOW = Date.parse("2026-08-09T12:00:00.000Z");
@@ -186,7 +194,7 @@ function sessionRefFor(
 }
 
 function metric(
-  result: NonNullable<ReturnType<typeof queryLocalPrivateReplayLens>["result"]>,
+  result: NonNullable<Awaited<ReturnType<typeof queryLocalPrivateReplayLens>>["result"]>,
   row: string,
   key: string,
 ): number | boolean | null {
@@ -197,7 +205,7 @@ function metric(
 }
 
 describe("local private canonical queries", () => {
-  it("keeps private period token legs window-accurate for a resident straddling session", () => {
+  it("keeps private period token legs window-accurate for a resident straddling session", async () => {
     const dir = directory();
     const preWindow = new Date(NOW - 8 * 24 * 60 * 60_000).toISOString();
     const inWindow = new Date(NOW - 24 * 60 * 60_000).toISOString();
@@ -233,7 +241,7 @@ describe("local private canonical queries", () => {
       ),
     ]);
 
-    const period = queryLocalPrivatePeriod(issue(dir, "period:read"), 7, {
+    const period = await queryLocalPrivatePeriod(issue(dir, "period:read"), 7, {
       directory: dir,
       now: new Date(NOW),
     });
@@ -243,13 +251,53 @@ describe("local private canonical queries", () => {
     });
   });
 
-  it("returns all four versioned DTO families with opaque references", () => {
+  it("gives a period its performance over all projects, and none to a limited credential", async () => {
+    const dir = directory();
+    append(dir, [...landingFixture(), ...waitsFixture(), ...recoveryFixture()]);
+    const principal = issue(dir, "period:read", FIXTURE_NOW);
+    const now = new Date(FIXTURE_NOW);
+    const period = (restrictions: Partial<LocalIntegrationPrincipal["restrictions"]> = {}) =>
+      queryLocalPrivatePeriod(
+        { ...principal, restrictions: { ...principal.restrictions, ...restrictions } },
+        7,
+        { directory: dir, now },
+      );
+
+    const { performance } = buildLocalOverview({ directory: dir, rangeDays: 7, nowMs: FIXTURE_NOW });
+    const { byKind, ...recovery } = performance.verificationLoops.recovery!;
+    expect(byKind.length).toBeGreaterThan(0);
+    expect((await period()).performance).toEqual({
+      landing: performance.landing,
+      waits: performance.autonomy.waits,
+      recovery,
+    });
+    expect((await period()).performance).toMatchObject({
+      landing: { landed: { runs: 5 }, notLanded: { runs: 5 } },
+      waits: { sessionsObserved: 6, approval: { count: 7 } },
+      recovery: { sessionsObserved: 5, unresolved: 1 },
+    });
+
+    for (const restrictions of [
+      { repoId: REPO_A },
+      // Wider than the period, so the metrics are there.
+      { dataNotBefore: new Date(FIXTURE_NOW - 60 * 24 * 60 * 60_000).toISOString() },
+      { dataNotAfter: new Date(FIXTURE_NOW + 24 * 60 * 60_000).toISOString() },
+    ]) {
+      const limited = await period(restrictions);
+      expect(limited.metrics).not.toBeNull();
+      expect(limited.performance).toBeNull();
+    }
+    const outside = await period({ dataNotBefore: new Date(FIXTURE_NOW - 60_000).toISOString() });
+    expect(outside).toMatchObject({ metrics: null, performance: null });
+  });
+
+  it("returns all four versioned DTO families with opaque references", async () => {
     const dir = directory();
     append(dir, localHistoryFixture());
     const principal = issue(dir, "period:read", FIXTURE_NOW);
     const now = new Date(FIXTURE_NOW);
 
-    const period = queryLocalPrivatePeriod(principal, 7, { directory: dir, now });
+    const period = await queryLocalPrivatePeriod(principal, 7, { directory: dir, now });
     expect(period.metrics).toMatchObject({
       sessionCount: expect.any(Number),
       toolCallCount: expect.any(Number),
@@ -274,7 +322,7 @@ describe("local private canonical queries", () => {
       (event) => event.kind === "session.start" && event.sessionId === "claude-session",
     )!.at;
     const claudeRef = sessionRefFor(principal, dir, claudeStartedAt, FIXTURE_NOW);
-    const outcome = queryLocalPrivateOutcome(principal, claudeRef, {
+    const outcome = await queryLocalPrivateOutcome(principal, claudeRef, {
       directory: dir,
       now,
     });
@@ -285,7 +333,7 @@ describe("local private canonical queries", () => {
     });
 
     for (const lens of INTEGRATION_REPLAY_LENSES) {
-      const projected = queryLocalPrivateReplayLens(principal, claudeRef, lens, {
+      const projected = await queryLocalPrivateReplayLens(principal, claudeRef, lens, {
         directory: dir,
         now,
       });
@@ -448,13 +496,13 @@ describe("local private canonical queries", () => {
       page.items.find((item) => item.startedAt === "2026-08-09T10:00:00.000Z")
         ?.costUsd,
     ).toBeCloseTo(0.001);
-    expect(
-      page.items.find((item) => item.startedAt === "2026-08-09T09:00:00.000Z")
-        ?.costUsd,
-    ).toBeNull();
+    // Its call used nothing, so nothing in it lacks a price.
+    const codex = page.items.find((item) => item.startedAt === "2026-08-09T09:00:00.000Z")!;
+    expect(codex.costUsd).toBe(0.00075);
+    expect(codex).not.toHaveProperty("partial");
   });
 
-  it("keeps retrospective maturation while bounding lifecycle evidence", () => {
+  it("keeps retrospective maturation while bounding lifecycle evidence", async () => {
     const dir = directory();
     const startedAt = "2026-08-05T11:59:00.000Z";
     const endedAt = "2026-08-05T12:00:00.000Z";
@@ -495,10 +543,10 @@ describe("local private canonical queries", () => {
     const principal = issue(dir);
     const sessionRef = sessionRefFor(principal, dir, startedAt);
     expect(
-      queryLocalPrivateOutcome(principal, sessionRef, {
+      (await queryLocalPrivateOutcome(principal, sessionRef, {
         directory: dir,
         now: new Date(NOW),
-      }).outcome,
+      })).outcome,
     ).toMatchObject({
       commitsLanded: 4,
       errorCount: 0,
@@ -507,7 +555,7 @@ describe("local private canonical queries", () => {
     });
   });
 
-  it("fails closed on malformed stored calls at call grain", () => {
+  it("fails closed on malformed stored calls at call grain", async () => {
     const dir = directory();
     const startedAt = "2026-08-09T10:00:00.000Z";
     append(dir, [
@@ -560,30 +608,64 @@ describe("local private canonical queries", () => {
     database.close();
     const principal = issue(dir);
     const sessionRef = sessionRefFor(principal, dir, startedAt);
-    const outcome = queryLocalPrivateOutcome(principal, sessionRef, {
+    const outcome = await queryLocalPrivateOutcome(principal, sessionRef, {
       directory: dir,
       now: new Date(NOW),
     });
     expect(outcome.outcome).toMatchObject({ errorCount: null, firstErrorAt: null });
 
-    const detail = queryLocalPrivateReplayLens(principal, sessionRef, "session-detail", {
+    const detail = (await queryLocalPrivateReplayLens(principal, sessionRef, "session-detail", {
       directory: dir,
       now: new Date(NOW),
-    }).result!;
+    })).result!;
     expect(metric(detail, "Measured totals", "toolCalls")).toBe(4);
     expect(metric(detail, "Measured totals", "prompts")).toBeNull();
     expect(metric(detail, "Measured totals", "tokens")).toBeNull();
     expect(metric(detail, "Measured totals", "costUsd")).toBeNull();
-    const mix = queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
+    const mix = (await queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
       directory: dir,
       now: new Date(NOW),
-    }).result!;
+    })).result!;
     expect(metric(mix, "Read", "errors")).toBeNull();
     expect(metric(mix, "Unknown tool", "errors")).toBeNull();
     expect(metric(mix, "Unknown tool", "costUsd")).toBeNull();
   });
 
-  it("keeps session-grain token snapshots authoritative despite a malformed call", () => {
+  it.each([
+    ["a check without a result counts neither way", [{ errored: true }, { verificationKind: "test" }], 1],
+    ["and takes no zero away", [{ errored: false }, { verificationKind: "lint" }], 0],
+    ["but proves none by itself", [{ verificationKind: "test" }, { verificationKind: "lint" }], null],
+    ["another call without a result still hides the count", [{ errored: true }, {}, { verificationKind: "test" }], null],
+    ["so does a check whose result says nothing of the call", [{ errored: true }, { verificationKind: "test", verificationPassed: true }], null],
+  ] as const)("errors of a session: %s", async (_name, calls, expected) => {
+    const dir = directory();
+    const startedAt = "2026-08-09T10:00:00.000Z";
+    append(dir, [
+      start("checks", startedAt),
+      ...calls.map((fields, index) =>
+        call("checks", `2026-08-09T10:00:0${index + 1}.000Z`, {
+          eventId: `check-${index}`,
+          toolName: "Bash",
+          ...fields,
+        }),
+      ),
+    ]);
+    const principal = issue(dir);
+    const sessionRef = sessionRefFor(principal, dir, startedAt);
+    const options = { directory: dir, now: new Date(NOW) };
+    expect((await queryLocalPrivateOutcome(principal, sessionRef, options)).outcome).toMatchObject({
+      errorCount: expected,
+      firstErrorAt: expected ? "2026-08-09T10:00:01.000Z" : null,
+    });
+    const mix = (await queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", options)).result!;
+    expect(metric(mix, "Bash", "errors")).toBe(expected);
+    const database = openLocalHistory(dir);
+    const replay = buildLocalReplayOnDatabase(database, "checks", { integrationMeasurements: true });
+    database.close();
+    expect(replay?.totals.measured?.errors).toBe(expected !== null);
+  });
+
+  it("keeps session-grain token snapshots authoritative despite a malformed call", async () => {
     const dir = directory();
     const startedAt = "2026-08-09T09:00:00.000Z";
     append(dir, [
@@ -615,17 +697,17 @@ describe("local private canonical queries", () => {
     database.close();
     const principal = issue(dir);
     const sessionRef = sessionRefFor(principal, dir, startedAt);
-    const detail = queryLocalPrivateReplayLens(principal, sessionRef, "session-detail", {
+    const detail = (await queryLocalPrivateReplayLens(principal, sessionRef, "session-detail", {
       directory: dir,
       now: new Date(NOW),
-    }).result!;
+    })).result!;
     expect(metric(detail, "Measured totals", "toolCalls")).toBe(2);
     expect(metric(detail, "Measured totals", "tokens")).toBe(250);
     expect(metric(detail, "Measured totals", "costUsd")).toEqual(expect.any(Number));
-    const mix = queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
+    const mix = (await queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
       directory: dir,
       now: new Date(NOW),
-    }).result!;
+    })).result!;
     expect(metric(mix, "Unknown tool", "errors")).toBeNull();
   });
 
@@ -686,9 +768,9 @@ describe("local private canonical queries", () => {
         buildLocalSessionOutcomeOnDatabase(wrapped, "snapshot", {
           nowMs: NOW,
           rowBudget: 10,
-          window: {
-            startedAt,
-            lastEventAt: "2026-08-09T08:00:02.000Z",
+          dates: {
+            since: startedAt,
+            until: "2026-08-09T08:00:02.000Z",
           },
         }),
       ).toMatchObject({ errorCount: 0, firstErrorAt: null });
@@ -753,9 +835,9 @@ describe("local private canonical queries", () => {
       const replay = buildLocalReplayOnDatabase(wrapped, "replay-snapshot", {
         rowBudget: 10,
         integrationMeasurements: true,
-        window: {
-          startedAt,
-          lastEventAt: "2026-08-09T07:30:02.000Z",
+        dates: {
+          since: startedAt,
+          until: "2026-08-09T07:30:02.000Z",
         },
       });
       expect(replay?.totals).toMatchObject({
@@ -805,9 +887,9 @@ describe("local private canonical queries", () => {
           kinds: "replay",
           rowBudget: 3,
           integrationMeasurements: true,
-          window: {
-            startedAt,
-            lastEventAt: "2026-08-09T07:00:02.000Z",
+          dates: {
+            since: startedAt,
+            until: "2026-08-09T07:00:02.000Z",
           },
         })?.totals.toolCallCount,
       ).toBe(2);
@@ -816,19 +898,18 @@ describe("local private canonical queries", () => {
           kinds: "replay",
           rowBudget: 2,
           integrationMeasurements: true,
-          window: {
-            startedAt,
-            lastEventAt: "2026-08-09T07:00:02.000Z",
+          dates: {
+            since: startedAt,
+            until: "2026-08-09T07:00:02.000Z",
           },
         }),
       ).toThrow(LocalReplayTooLargeError);
       expect(() =>
         buildLocalSessionOutcomeOnDatabase(database, "budget", {
-          kinds: "replay",
           rowBudget: 1,
-          window: {
-            startedAt,
-            lastEventAt: "2026-08-09T07:00:02.000Z",
+          dates: {
+            since: startedAt,
+            until: "2026-08-09T07:00:02.000Z",
           },
         }),
       ).toThrow(LocalSessionOutcomeTooLargeError);
@@ -865,7 +946,7 @@ describe("local private canonical queries", () => {
     ).toEqual([2, 4]);
   });
 
-  it("folds the period window WITHOUT holding the write lock", () => {
+  it("folds the period window WITHOUT holding the write lock", async () => {
     // The whole of offender 1, as a behavioural assertion rather than a comment.
     //
     // `querySnapshot` used to wrap both the project-reference allocation and the
@@ -891,7 +972,7 @@ describe("local private canonical queries", () => {
     const writer = openLocalHistory(dir);
     try {
       writer.exec("BEGIN IMMEDIATE");
-      const period = queryLocalPrivatePeriod(principal, 7, {
+      const period = await queryLocalPrivatePeriod(principal, 7, {
         directory: dir,
         now: new Date(NOW),
       });
@@ -902,7 +983,7 @@ describe("local private canonical queries", () => {
     }
   });
 
-  it("refuses a changed authority shape BEFORE it allocates anything", () => {
+  it("refuses a changed authority shape BEFORE it allocates anything", async () => {
     // The ordering the split had to preserve. With one transaction the
     // provenance assertion ran first and a failure rolled the allocation back;
     // with two, the assertion is hoisted out of both so nothing is written on a
@@ -923,9 +1004,9 @@ describe("local private canonical queries", () => {
     altered.exec("ALTER TABLE local_session ADD COLUMN member_id TEXT");
     altered.close();
 
-    expect(() =>
+    await expect(
       queryLocalPrivatePeriod(principal, 7, { directory: dir, now: new Date(NOW) }),
-    ).toThrow(LocalIntegrationAuthorityChangedError);
+    ).rejects.toThrow(LocalIntegrationAuthorityChangedError);
 
     const database = openLocalHistory(dir);
     try {
@@ -938,7 +1019,7 @@ describe("local private canonical queries", () => {
     }
   });
 
-  it("reasserts Personal authority at every canonical query entrypoint", () => {
+  it("reasserts Personal authority at every canonical query entrypoint", async () => {
     const dir = directory();
     const startedAt = "2026-08-09T05:00:00.000Z";
     append(dir, [start("authority", startedAt), end("authority", "2026-08-09T05:01:00.000Z")]);
@@ -948,25 +1029,37 @@ describe("local private canonical queries", () => {
     database.exec("ALTER TABLE local_session ADD COLUMN member_id TEXT");
     database.close();
 
-    expect(() => queryLocalPrivatePeriod(principal, 7, { directory: dir, now: new Date(NOW) }))
-      .toThrow(LocalIntegrationAuthorityChangedError);
+    await expect(queryLocalPrivatePeriod(principal, 7, { directory: dir, now: new Date(NOW) }))
+      .rejects.toThrow(LocalIntegrationAuthorityChangedError);
     expect(() => queryLocalPrivateSessions(principal, {
       directory: dir,
       limit: 10,
       cursor: null,
       now: new Date(NOW),
     })).toThrow(LocalIntegrationAuthorityChangedError);
-    expect(() => queryLocalPrivateOutcome(principal, sessionRef, {
+    await expect(queryLocalPrivateOutcome(principal, sessionRef, {
+      directory: dir,
+      now: new Date(NOW),
+    })).rejects.toThrow(LocalIntegrationAuthorityChangedError);
+    await expect(queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
+      directory: dir,
+      now: new Date(NOW),
+    })).rejects.toThrow(LocalIntegrationAuthorityChangedError);
+    expect(() => queryLocalPrivatePreflight(principal, {}, {
       directory: dir,
       now: new Date(NOW),
     })).toThrow(LocalIntegrationAuthorityChangedError);
-    expect(() => queryLocalPrivateReplayLens(principal, sessionRef, "tool-mix", {
+    await expect(queryLocalPrivateVerifyRun(principal, sessionRef, {
       directory: dir,
       now: new Date(NOW),
-    })).toThrow(LocalIntegrationAuthorityChangedError);
+    })).rejects.toThrow(LocalIntegrationAuthorityChangedError);
+    await expect(queryLocalPrivateRepoScoreboard(principal, { rangeDays: 30 }, {
+      directory: dir,
+      now: new Date(NOW),
+    })).rejects.toThrow(LocalIntegrationAuthorityChangedError);
   });
 
-  it("does not let a narrower principal reuse a wider opaque session reference", () => {
+  it("does not let a narrower principal reuse a wider opaque session reference", async () => {
     const dir = directory();
     const startedAt = "2026-08-09T04:00:00.000Z";
     append(dir, [
@@ -1000,7 +1093,7 @@ describe("local private canonical queries", () => {
 
     for (const sessionRef of [endedRef, activeRef]) {
       expect(
-        queryLocalPrivateOutcome(authorized.principal, sessionRef, {
+        await queryLocalPrivateOutcome(authorized.principal, sessionRef, {
           directory: dir,
           now: new Date(NOW),
         }),
@@ -1011,6 +1104,103 @@ describe("local private canonical queries", () => {
         },
         outcome: null,
       });
+    }
+  });
+
+  it("says whether a run's passing checks can be observed", async () => {
+    const dir = directory();
+    const codex = (sessionId: string, at: string, verification: "both" | "none"): SessionEvent => {
+      const event = start(sessionId, at, { agent: "codex" });
+      if (event.kind !== "session.start") throw new Error("expected a session start");
+      return { ...event, capabilities: { ...event.capabilities!, verification } };
+    };
+    const edit = { toolName: "Edit", errored: false, fileId: "1".repeat(64) };
+    append(dir, [
+      codex("hidden", "2026-08-09T04:00:00.000Z", "none"),
+      call("hidden", "2026-08-09T04:01:00.000Z", edit),
+      codex("reported", "2026-08-09T05:00:00.000Z", "both"),
+      call("reported", "2026-08-09T05:01:00.000Z", edit),
+      codex("passed", "2026-08-09T06:00:00.000Z", "none"),
+      call("passed", "2026-08-09T06:01:00.000Z", edit),
+      call("passed", "2026-08-09T06:02:00.000Z", {
+        toolName: "Shell", errored: false, verificationKind: "test", verificationPassed: true,
+      }),
+    ]);
+    const principal = issue(dir);
+    const run = (startedAt: string) =>
+      queryLocalPrivateVerifyRun(principal, sessionRefFor(principal, dir, startedAt), {
+        directory: dir,
+        now: new Date(NOW),
+      });
+    const hidden = await run("2026-08-09T04:00:00.000Z");
+    expect(hidden.receipt?.status).toBe("unverified");
+    expect(hidden.passingChecksObservable).toBe(false);
+    const reported = await run("2026-08-09T05:00:00.000Z");
+    expect(reported.receipt?.status).toBe("unverified");
+    expect(reported).not.toHaveProperty("passingChecksObservable");
+    const passed = await run("2026-08-09T06:00:00.000Z");
+    expect(passed.receipt?.status).toBe("clean");
+    expect(passed).not.toHaveProperty("passingChecksObservable");
+  });
+
+  it("holds a pass that only the stored receipt has as observed, when a later edit outdates that receipt", async () => {
+    const dir = directory();
+    const edit = { toolName: "Edit", errored: false, fileId: "1".repeat(64) };
+    const run = (sessionId: string, hour: string, editAt: string): SessionEvent[] => {
+      const event = start(sessionId, `2026-08-09T${hour}:00:00.000Z`, { agent: "codex" });
+      if (event.kind !== "session.start") throw new Error("expected a session start");
+      return [
+        { ...event, capabilities: { ...event.capabilities!, verification: "none" } },
+        call(sessionId, `2026-08-09T${hour}:01:00.000Z`, edit),
+        {
+          kind: "session.integrity",
+          eventId: `${sessionId}-receipt`,
+          sessionId,
+          at: `2026-08-09T${hour}:05:00.000Z`,
+          repoId: event.repoId,
+          repoLabel: event.repoLabel,
+          receipt: {
+            status: "clean", editCalls: 1, verifiedKinds: ["test"], verificationRunsTotal: 1,
+            verificationRunsPassed: 1, lastVerificationPassed: true, unverifiedEditsAfterCheck: 0,
+            hygiene: {
+              diffInspected: true, testFilesDeleted: 0, testCasesDeleted: 0, skipsAdded: 0,
+              suppressionsAdded: 0, editThrashFiles: 0, assertionsWeakened: 0, gateFilesModified: 0, emptyCatchesAdded: 0,
+            },
+          },
+        },
+        call(sessionId, `2026-08-09T${hour}:${editAt}:00.000Z`, edit),
+      ];
+    };
+    // Dated before the receipt, which counts again, and after it, which drops the receipt.
+    const again = run("again", "06", "06");
+    const [older] = again.filter((event) => event.kind === "session.integrity");
+    append(dir, [
+      ...run("before", "04", "03"),
+      ...run("after", "05", "06"),
+      ...again,
+      // A newer receipt, which holds no pass.
+      {
+        ...older!,
+        eventId: "again-newer",
+        at: "2026-08-09T06:07:00.000Z",
+        receipt: {
+          ...older!.receipt, status: "unverified", editCalls: 2, verifiedKinds: [],
+          verificationRunsTotal: 0, verificationRunsPassed: 0, lastVerificationPassed: null,
+        },
+      },
+    ]);
+    const principal = issue(dir);
+    for (const [sessionId, hour] of [["before", "04"], ["after", "05"], ["again", "06"]]) {
+      const answer = await queryLocalPrivateVerifyRun(
+        principal,
+        sessionRefFor(principal, dir, `2026-08-09T${hour}:00:00.000Z`),
+        { directory: dir, now: new Date(NOW) },
+      );
+      expect(answer.receipt).toMatchObject({ status: "unverified", editCalls: 2, verificationRunsPassed: 0 });
+      expect(answer).not.toHaveProperty("passingChecksObservable");
+      expect(
+        buildCliVerify({ sessionId: sessionId!, skipGit: true, directory: dir, nowMs: NOW }),
+      ).not.toHaveProperty("passingChecksObservable");
     }
   });
 });

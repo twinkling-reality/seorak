@@ -32,6 +32,17 @@ function fail(message) {
   throw new Error(`publication package check failed: ${message}`);
 }
 
+/** How a `spawnSync` child ended, so that one killed at its time limit does not read as a broken one. */
+export function howItEnded({ status, signal, error, stderr }) {
+  const end = (stderr ?? "").trim().slice(-600);
+  return [
+    `status ${status}`,
+    `signal ${signal}`,
+    ...(error === undefined ? [] : [error.code === "ETIMEDOUT" ? "killed at its time limit" : error.message]),
+    end === "" ? "nothing on stderr" : `stderr ends: ${end}`,
+  ].join(", ");
+}
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
@@ -600,15 +611,15 @@ try {
   }
   if (
     collectorManifest.dependencies?.["@modelcontextprotocol/server"] !==
-    "2.0.0"
+    "2.4.0"
   ) {
-    fail("collector does not exactly pin @modelcontextprotocol/server 2.0.0");
+    fail("collector does not exactly pin @modelcontextprotocol/server 2.4.0");
   }
   if (
     collectorManifest.devDependencies?.["@modelcontextprotocol/client"] !==
-    "2.0.0"
+    "2.4.0"
   ) {
-    fail("collector does not exactly pin its MCP protocol client at 2.0.0");
+    fail("collector does not exactly pin its MCP protocol client at 2.4.0");
   }
   if (
     collectorManifest.dependencies?.["@modelcontextprotocol/client"] !==
@@ -740,6 +751,7 @@ try {
       "dist/hook-session-end.mjs",
       "dist/hook-notification.mjs",
       "dist/hook-user-prompt.mjs",
+      "dist/hook-turn-end.mjs",
     ],
   });
   const dashboardReport = pack("packages/dashboard");
@@ -882,8 +894,8 @@ try {
     "@modelcontextprotocol/server",
     {
       name: "@modelcontextprotocol/server",
-      version: "2.0.0",
-      license: "MIT",
+      version: "2.4.0",
+      license: "Apache-2.0",
       nodeEngine: ">=20",
     },
   );
@@ -892,8 +904,8 @@ try {
     "@modelcontextprotocol/core",
     {
       name: "@modelcontextprotocol/core",
-      version: "2.0.0",
-      license: "MIT",
+      version: "2.4.0",
+      license: "Apache-2.0",
       nodeEngine: ">=20",
     },
   );
@@ -965,7 +977,7 @@ try {
     !init.stdout.includes("hooks installed") ||
     init.stderr.includes("hook install failed")
   ) {
-    fail("installed collector could not initialize its packaged hooks");
+    fail(`installed collector could not initialize its packaged hooks (${howItEnded(init)})`);
   }
   const installedSettings = readJson(settingsPath);
   for (const [event, hook] of [
@@ -975,6 +987,8 @@ try {
     ["SessionEnd", "hook-session-end.mjs"],
     ["Notification", "hook-notification.mjs"],
     ["UserPromptSubmit", "hook-user-prompt.mjs"],
+    ["Stop", "hook-turn-end.mjs"],
+    ["StopFailure", "hook-turn-end.mjs"],
   ]) {
     const expectedPath = join(
       collectorInstall,
@@ -1005,6 +1019,7 @@ try {
     "seorak-hook-session-end",
     "seorak-hook-notification",
     "seorak-hook-user-prompt",
+    "seorak-hook-turn-end",
   ]) {
     const output = execFileSync(
       join(collectorInstall, "node_modules/.bin", hook),

@@ -1,21 +1,13 @@
-import {
-  useCallback,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
-
 import { useAllowedRanges, useOverview } from '../../hooks/useOverview.js';
 import { useDeveloperModel } from '../../hooks/useDeveloperModel.js';
-import { setQueryParams, useQueryParam, navigate } from '../../lib/router.js';
+import { setQueryParams, useQueryParam } from '../../lib/router.js';
 import { isDemoActive } from '../../lib/demoMode.js';
-import { projectGradient } from '../../lib/projectGradient.js';
+import ProjectSquircle, { projectSquircleKey } from '../../components/ProjectSquircle/ProjectSquircle.js';
 import ViewHeader from '../../components/ViewHeader/ViewHeader.jsx';
 import RangePills from '../../components/RangePills/RangePills.jsx';
+import SegmentedControl from '../../components/SegmentedControl/SegmentedControl.js';
 import StatusState from '../../components/StatusState/StatusState.jsx';
 import Banner from '../../components/Banner/Banner.jsx';
 import Tooltip from '../../components/Tooltip/Tooltip.jsx';
@@ -25,14 +17,27 @@ import ProjectDropdown, {
   ProjectDropdownItem,
   ProjectDropdownItemName,
   ProjectDropdownRadioCheck,
-  ProjectDropdownSwatch,
   ProjectDropdownTriggerLabel,
 } from '../../components/ProjectDropdown/ProjectDropdown.js';
-import { SkeletonRows, SkeletonLine } from '../../components/Skeleton/Skeleton.jsx';
+import { RoutePending } from '../../motion/index.js';
 import { forceRefresh } from '../../lib/stores/polling.js';
-import glass from '../../components/surface/glass.module.css';
-import ModelNarrativeRead from '../ModelView/ModelNarrativeRead.js';
-
+import { count, fmtPct } from '../../lib/voice/index.js';
+import { fmtCount, formatCost } from '../../widgets/utils.js';
+import { DayBars } from '../../widgets/bodies/atoms/DayBars.js';
+import { TrendSparkline, type TrendPoint } from '../../widgets/bodies/atoms/TrendSparkline.js';
+import {
+  DivergingStemChart,
+  type DivergingDatum,
+} from '../../components/viz/living/DivergingStemChart.js';
+import {
+  AnnotatedStrip,
+  type AnnotatedStripSegment,
+} from '../../widgets/bodies/atoms/AnnotatedStrip.js';
+import {
+  STRIP_TAIL_FILL,
+  vizSeqColor,
+} from '../../widgets/bodies/atoms/shareStripRamp.js';
+import type { DailyPoint, ProjectRollup } from '../../lib/apiSchemas.js';
 import {
   COMPARE_METRICS,
   compareRepoOptions,
@@ -49,18 +54,473 @@ import {
   compilePeriodComparison,
   type PeriodComparison,
 } from './compilePeriodComparison.js';
-import { compileCompareNarrative } from './compileCompareNarrative.js';
 import styles from './CompareView.module.css';
 
 type RangeDays = 7 | 30 | 90;
 type CompareMode = 'period' | 'repos';
 
-/**
- * Compare answers the primary long-loop question first: how one stable scope
- * changed against its immediately prior equal window. Explicit repo A/B remains
- * available as a secondary drill, but no entry point invents the pair.
- */
-export default function CompareView() {
+function parseRange(raw: string | null, allowed: readonly RangeDays[]): RangeDays {
+  const num = Number(raw);
+  if ((num === 7 || num === 30 || num === 90) && allowed.includes(num)) {
+    return num;
+  }
+  return allowed[0] ?? 7;
+}
+
+function buildToolMixSegments(repo: ProjectRollup): AnnotatedStripSegment[] {
+  const tools = repo.byTool;
+  if (tools.length === 0) return [];
+  const head = tools.slice(0, 4);
+  const tail = tools.slice(4);
+  const segs: AnnotatedStripSegment[] = head.map((t, i) => ({
+    key: t.tool,
+    label: t.tool,
+    value: t.calls,
+    color: vizSeqColor(i),
+  }));
+  if (tail.length > 0) {
+    segs.push({
+      key: '__other__',
+      label: `+${tail.length} more`,
+      value: tail.reduce((s, t) => s + t.calls, 0),
+      color: STRIP_TAIL_FILL,
+    });
+  }
+  return segs;
+}
+
+function PeriodDeltaPanel({
+  period,
+  rangeDays,
+  scopeId,
+  dailyTrends,
+  hasModelSurvival,
+  currentSurvivalRate,
+  priorSurvivalRate,
+}: {
+  period: PeriodComparison;
+  rangeDays: RangeDays;
+  scopeId: string;
+  dailyTrends: DailyPoint[];
+  hasModelSurvival: boolean;
+  currentSurvivalRate: number | null;
+  priorSurvivalRate: number | null;
+}): ReactNode {
+  const [hoveredMetric, setHoveredMetric] = useState<string | null>(null);
+  const sessionPoints: TrendPoint[] = dailyTrends.map((d) => ({
+    day: d.day,
+    value: d.sessions > 0 ? d.sessions : null,
+  }));
+  const spendPoints: TrendPoint[] = dailyTrends.map((d) => ({
+    day: d.day,
+    value: d.costUsd != null && d.costUsd > 0 ? d.costUsd : null,
+  }));
+  const hasSessionChart = sessionPoints.filter((p) => p.value != null).length >= 2;
+  const hasSpendChart = spendPoints.filter((p) => p.value != null).length >= 2;
+  const hasAnyEvidence = period.evidence.length > 0 || hasModelSurvival;
+
+  const divergingItems = useMemo<DivergingDatum[]>(() => {
+    const out: DivergingDatum[] = [];
+    for (const ev of period.evidence) {
+      if (ev.previous.raw <= 0) continue;
+      const pct = Math.round(((ev.current.raw - ev.previous.raw) / ev.previous.raw) * 100);
+      const tone: DivergingDatum['tone'] =
+        pct === 0
+          ? 'neutral'
+          : ev.id === 'cost'
+            ? pct < 0
+              ? 'positive'
+              : 'caution'
+            : pct > 0
+              ? 'positive'
+              : 'caution';
+      out.push({
+        key: ev.id,
+        label: ev.label,
+        delta: Math.max(-150, Math.min(150, pct)),
+        badge: `${pct > 0 ? '+' : ''}${pct}%`,
+        tone,
+        currentText: ev.current.text,
+        priorText: ev.previous.text,
+        note: ev.note,
+      });
+    }
+    if (hasModelSurvival && currentSurvivalRate != null && priorSurvivalRate != null) {
+      const pts = Math.round((currentSurvivalRate - priorSurvivalRate) * 100);
+      out.push({
+        key: 'survival',
+        label: 'Line Survival',
+        delta: pts,
+        badge: `${pts > 0 ? '+' : ''}${pts} pts`,
+        tone: pts === 0 ? 'neutral' : pts > 0 ? 'positive' : 'caution',
+        currentText: fmtPct(currentSurvivalRate),
+        priorText: fmtPct(priorSurvivalRate),
+      });
+    }
+    return out;
+  }, [period.evidence, hasModelSurvival, currentSurvivalRate, priorSurvivalRate]);
+
+  if (!hasAnyEvidence) {
+    const scopeName = scopeId ? period.scope.label : 'all work';
+    const emptyDays = period.rangeDays || rangeDays;
+    return (
+      <section className={styles.emptyCard} aria-label="Period comparison unavailable">
+        <h2 className={styles.emptyTitle}>
+          No prior {emptyDays}-day window has been measured for {scopeName} yet.
+        </h2>
+        <p className={styles.emptyHint}>
+          Keep capturing sessions and this view will compare the current {emptyDays} days directly against the prior {emptyDays} days.
+        </p>
+        {hasSessionChart ? (
+          <div className={styles.trendBand}>
+            <div className={styles.trendCol}>
+              <span className={styles.trendLabel}>Daily Sessions ({rangeDays}d)</span>
+              <DayBars
+                points={sessionPoints}
+                color="var(--ink)"
+                ariaLabel={`Daily sessions over the last ${rangeDays} days`}
+                formatValue={(n) => count(Math.round(n), 'run')}
+              />
+            </div>
+            {hasSpendChart ? (
+              <div className={styles.trendCol}>
+                <span className={styles.trendLabel}>Daily Spend ({rangeDays}d)</span>
+                <TrendSparkline
+                  points={spendPoints}
+                  color="var(--ink)"
+                  ariaLabel={`Daily spend over the last ${rangeDays} days`}
+                  formatValue={(n) => formatCost(n)}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  const leadText = period.narrative[0]?.text ?? `Comparing the last ${rangeDays} days against the prior ${rangeDays} days.`;
+
+  return (
+    <section className={styles.panel} aria-label="Change over time">
+      <div className={styles.panelHeader}>
+        <p className={styles.panelLead}>{leadText}</p>
+        <span className={styles.windowTag}>
+          Last {rangeDays}d vs prior {rangeDays}d
+        </span>
+      </div>
+
+      {divergingItems.length > 0 ? (
+        <DivergingStemChart
+          items={divergingItems}
+          ariaLabel={`Percentage and point shift across ${rangeDays}-day periods`}
+          hoveredKey={hoveredMetric}
+          onHoverKey={setHoveredMetric}
+        />
+      ) : null}
+
+      {hasSessionChart || hasSpendChart ? (
+        <div className={styles.trendBand}>
+          {hasSessionChart ? (
+            <div className={styles.trendCol}>
+              <span className={styles.trendLabel}>Daily Sessions ({rangeDays}d)</span>
+              <DayBars
+                points={sessionPoints}
+                ariaLabel={`Daily sessions over the last ${rangeDays} days`}
+                formatValue={(n) => count(Math.round(n), 'run')}
+              />
+            </div>
+          ) : null}
+          {hasSpendChart ? (
+            <div className={styles.trendCol}>
+              <span className={styles.trendLabel}>Daily Spend ({rangeDays}d)</span>
+              <TrendSparkline
+                points={spendPoints}
+                ariaLabel={`Daily spend over the last ${rangeDays} days`}
+                formatValue={(n) => formatCost(n)}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className={styles.tableScroll}>
+        <div className={styles.compareTable} role="table" aria-label="Period delta metrics">
+          <div className={clsx(styles.tableRow, styles.tableHeadRow)} role="row">
+            <span role="columnheader">Metric</span>
+            <span role="columnheader" className={styles.numCol}>
+              Last {rangeDays} days
+            </span>
+            <span role="columnheader" className={styles.numCol}>
+              Prior {rangeDays} days
+            </span>
+            <span role="columnheader" className={styles.numCol}>
+              Change
+            </span>
+            <span role="columnheader" className={styles.barCol}>
+              <span className={styles.barLegend}>
+                <span className={styles.barLegendNow}>Now</span>
+                <span className={styles.barLegendPrior}>Prior</span>
+              </span>
+            </span>
+          </div>
+
+          {period.evidence.map((ev) => {
+            const maxVal = Math.max(ev.current.raw, ev.previous.raw, 1);
+            const curPct = Math.max(4, Math.round((ev.current.raw / maxVal) * 100));
+            const prevPct = Math.max(4, Math.round((ev.previous.raw / maxVal) * 100));
+            const deltaTone =
+              ev.difference.raw === 0
+                ? undefined
+                : ev.id === 'cost'
+                  ? ev.difference.raw < 0
+                    ? styles.toneClean
+                    : styles.toneCaution
+                  : ev.difference.raw > 0
+                    ? styles.toneClean
+                    : styles.toneCaution;
+            return (
+              <div
+                key={ev.id}
+                className={clsx(
+                  styles.tableRow,
+                  hoveredMetric === ev.id && styles.tableRowActive,
+                  hoveredMetric != null && hoveredMetric !== ev.id && styles.tableRowDimmed,
+                )}
+                role="row"
+                onMouseEnter={() => setHoveredMetric(ev.id)}
+                onMouseLeave={() => setHoveredMetric(null)}
+              >
+                <span role="cell" className={styles.metricNameCell}>
+                  <span className={styles.strongText}>{ev.label}</span>
+                  <span className={styles.metricNote}>{ev.note}</span>
+                </span>
+                <span role="cell" className={styles.numCol}>
+                  {ev.current.text}
+                </span>
+                <span role="cell" className={styles.numCol}>
+                  {ev.previous.text}
+                </span>
+                <span role="cell" className={clsx(styles.numCol, deltaTone)}>
+                  {ev.difference.text}
+                </span>
+                <span role="cell" className={styles.barCol} aria-hidden="true">
+                  <span className={styles.dualBarStack}>
+                    <span className={styles.barTrack}>
+                      <span className={styles.barCurrent} style={{ width: `${curPct}%` }} />
+                    </span>
+                    <span className={styles.barTrack}>
+                      <span className={styles.barPrior} style={{ width: `${prevPct}%` }} />
+                    </span>
+                  </span>
+                </span>
+              </div>
+            );
+          })}
+
+          {hasModelSurvival && currentSurvivalRate != null && priorSurvivalRate != null ? (
+            <div
+              className={clsx(
+                styles.tableRow,
+                hoveredMetric === 'survival' && styles.tableRowActive,
+                hoveredMetric != null && hoveredMetric !== 'survival' && styles.tableRowDimmed,
+              )}
+              role="row"
+              onMouseEnter={() => setHoveredMetric('survival')}
+              onMouseLeave={() => setHoveredMetric(null)}
+            >
+              <span role="cell" className={styles.metricNameCell}>
+                <span className={styles.strongText}>Line Survival</span>
+                <span className={styles.metricNote}>
+                  Share of landed work retained in the codebase.
+                </span>
+              </span>
+              <span role="cell" className={styles.numCol}>
+                {fmtPct(currentSurvivalRate)}
+              </span>
+              <span role="cell" className={styles.numCol}>
+                {fmtPct(priorSurvivalRate)}
+              </span>
+              <span
+                role="cell"
+                className={clsx(
+                  styles.numCol,
+                  currentSurvivalRate >= priorSurvivalRate ? styles.toneClean : styles.toneCaution,
+                )}
+              >
+                {`${currentSurvivalRate >= priorSurvivalRate ? '+' : ''}${Math.round(
+                  (currentSurvivalRate - priorSurvivalRate) * 100,
+                )} pts`}
+              </span>
+              <span role="cell" className={styles.barCol} aria-hidden="true">
+                <span className={styles.dualBarStack}>
+                  <span className={styles.barTrack}>
+                    <span
+                      className={styles.barCurrent}
+                      style={{ width: `${Math.max(4, Math.round(currentSurvivalRate * 100))}%` }}
+                    />
+                  </span>
+                  <span className={styles.barTrack}>
+                    <span
+                      className={styles.barPrior}
+                      style={{ width: `${Math.max(4, Math.round(priorSurvivalRate * 100))}%` }}
+                    />
+                  </span>
+                </span>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RepoPicker({
+  label,
+  options,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  options: CompareRepoOption[];
+  selected: ResolvedRepo;
+  onSelect: (repoId: string) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const data = selected.data;
+  const displayName = data ? data.project : `Pick ${label}`;
+  const ariaLabel = data ? `${label}: ${data.project}` : `${label}: none selected`;
+
+  return (
+    <ProjectDropdown
+      ariaLabel={ariaLabel}
+      menuAriaLabel={`${ariaLabel} options`}
+      trigger={
+        <>
+          {data ? (
+            <ProjectSquircle
+              projectKey={projectSquircleKey(data.repoId, data.project)}
+              label={data.project}
+              size="xs"
+            />
+          ) : null}
+          <ProjectDropdownTriggerLabel>{displayName}</ProjectDropdownTriggerLabel>
+        </>
+      }
+      open={open}
+      onOpenChange={setOpen}
+    >
+      {options.map((opt) => (
+        <ProjectDropdownItem
+          key={opt.repoId}
+          role="menuitemradio"
+          aria-checked={data?.repoId === opt.repoId}
+          onClick={() => {
+            onSelect(opt.repoId);
+            setOpen(false);
+          }}
+        >
+          <ProjectSquircle
+            projectKey={projectSquircleKey(opt.repoId, opt.label)}
+            label={opt.label}
+            size="xs"
+          />
+          <ProjectDropdownItemName>{opt.label}</ProjectDropdownItemName>
+          <ProjectDropdownRadioCheck checked={data?.repoId === opt.repoId} />
+        </ProjectDropdownItem>
+      ))}
+    </ProjectDropdown>
+  );
+}
+
+function ScopePicker({
+  options,
+  scopeId,
+  onSelect,
+}: {
+  options: CompareRepoOption[];
+  scopeId: string;
+  onSelect: (repoId: string | null) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const current = options.find((o) => o.repoId === scopeId) ?? null;
+  const label = current ? current.label : 'All Projects';
+
+  return (
+    <ProjectDropdown
+      ariaLabel={`Comparison scope: ${label}`}
+      trigger={
+        <>
+          {current ? (
+            <ProjectSquircle
+              projectKey={projectSquircleKey(current.repoId, current.label)}
+              label={current.label}
+              size="xs"
+            />
+          ) : null}
+          <ProjectDropdownTriggerLabel>{label}</ProjectDropdownTriggerLabel>
+        </>
+      }
+      open={open}
+      onOpenChange={setOpen}
+    >
+      <ProjectDropdownItem
+        role="menuitemradio"
+        aria-checked={!current}
+        onClick={() => {
+          onSelect(null);
+          setOpen(false);
+        }}
+      >
+        <ProjectDropdownItemName>All Projects</ProjectDropdownItemName>
+        <ProjectDropdownRadioCheck checked={!current} />
+      </ProjectDropdownItem>
+      {options.map((opt) => (
+        <ProjectDropdownItem
+          key={opt.repoId}
+          role="menuitemradio"
+          aria-checked={scopeId === opt.repoId}
+          onClick={() => {
+            onSelect(opt.repoId);
+            setOpen(false);
+          }}
+        >
+          <ProjectSquircle
+            projectKey={projectSquircleKey(opt.repoId, opt.label)}
+            label={opt.label}
+            size="xs"
+          />
+          <ProjectDropdownItemName>{opt.label}</ProjectDropdownItemName>
+          <ProjectDropdownRadioCheck checked={scopeId === opt.repoId} />
+        </ProjectDropdownItem>
+      ))}
+    </ProjectDropdown>
+  );
+}
+
+function MetricCellValue({ cell }: { cell: CompareCell }): ReactNode {
+  if (cell.empty) {
+    return (
+      <Tooltip label={cell.hint || 'Not measured for this repo in this window'}>
+        <span className={styles.emptyCellVal}>--</span>
+      </Tooltip>
+    );
+  }
+  return (
+    <span className={styles.cellStack}>
+      <span className={styles.cellPrimary}>
+        {cell.visual ? (
+          <VisualBadge kind={cell.visual.kind} id={cell.visual.id} size={14} />
+        ) : null}
+        <span>{cell.value}</span>
+      </span>
+      {cell.sub ? <span className={styles.cellSub}>{cell.sub}</span> : null}
+    </span>
+  );
+}
+
+export default function CompareView(): ReactNode {
   const ranges = useAllowedRanges();
   const rangeDays = parseRange(useQueryParam('range'), ranges);
   const mode: CompareMode = useQueryParam('mode') === 'repos' ? 'repos' : 'period';
@@ -68,23 +528,37 @@ export default function CompareView() {
   const paramA = useQueryParam('a') ?? '';
   const paramB = useQueryParam('b') ?? '';
   const [showDetail, setShowDetail] = useState(false);
+
   const { overview, isLoading, error, isStale } = useOverview(rangeDays);
+  const rangeUpdating =
+    !isDemoActive() && overview.generatedAt !== '' && overview.rangeDays !== rangeDays;
+  const { snapshot: modelSnapshot } = useDeveloperModel(rangeDays, {
+    displayName: 'You',
+    repoId: scopeId || null,
+    enabled: mode === 'period',
+  });
 
   const options = useMemo(() => compareRepoOptions(overview), [overview]);
   const scopedProject = useMemo(
-    () => overview.usage.projects.find((project) => project.repoId === scopeId) ?? null,
+    () =>
+      overview.usage.projects.find((p) => !p.archived && p.repoId === scopeId) ?? null,
     [overview, scopeId],
   );
   const period = useMemo(
     () => compilePeriodComparison(overview, scopedProject),
     [overview, scopedProject],
   );
+
   const repoA = useMemo(() => resolveRepo(overview, paramA), [overview, paramA]);
   const repoB = useMemo(() => resolveRepo(overview, paramB), [overview, paramB]);
+  const dataA = repoA.data;
+  const dataB = repoB.data;
+  const sameRepo = Boolean(dataA && dataB && dataA.repoId === dataB.repoId);
   const renderItems = useMemo(
     () => buildCompareRenderItems(COMPARE_METRICS, showDetail),
     [showDetail],
   );
+  const hiddenCount = useMemo(() => countHiddenCompareMetrics(showDetail), [showDetail]);
 
   const setMode = (next: CompareMode) => {
     setQueryParams({
@@ -94,500 +568,368 @@ export default function CompareView() {
       b: next === 'repos' ? paramB || null : null,
     });
   };
+
   const setRange = (value: RangeDays) => {
     setQueryParams({ range: String(value) });
   };
 
-  if (error && !overview.usage.projects.length && period.evidence.length === 0) {
+  if (isLoading) {
+    return <RoutePending eyebrow="Compare" label="Loading comparison" delayMs={0} />;
+  }
+
+  if (error) {
     return (
-      <div className={styles.page}>
-        <StatusState
-          tone="danger"
-          eyebrow="Compare unavailable"
-          title="Could not load comparison history"
-          hint="The overview is temporarily unavailable."
-          detail={error}
-          meta="Compare"
-          actionLabel="Retry"
-          onAction={forceRefresh}
-        />
-      </div>
+      <StatusState
+        tone="danger"
+        eyebrow="Compare"
+        title="Could not load comparison"
+        hint={error}
+        actionLabel="Retry"
+        onAction={forceRefresh}
+      />
     );
   }
+
+  const currentSurvivalRate = modelSnapshot.outcomes.lineSurvival?.rate ?? null;
+  const priorSurvivalRate = modelSnapshot.accrual?.lineSurvival?.rate ?? null;
+  const hasModelSurvival = currentSurvivalRate != null && priorSurvivalRate != null;
 
   return (
     <div className={styles.page}>
-      <ViewHeader
-        eyebrow={mode === 'period' ? 'Change over time' : 'Shared window'}
-        title="Compare"
-        demo={isDemoActive()}
-      />
       <OverviewStaleBanner visible={isStale} />
 
-      <div className={styles.controls}>
-        <div
-          className={clsx(styles.modeSwitch, glass.sheet, glass.rim)}
-          role="group"
-          aria-label="Comparison type"
-        >
-          <button
-            type="button"
-            className={clsx(styles.modeButton, mode === 'period' && styles.modeButtonActive)}
-            aria-pressed={mode === 'period'}
-            onClick={() => setMode('period')}
-          >
-            Periods
-          </button>
-          <button
-            type="button"
-            className={clsx(styles.modeButton, mode === 'repos' && styles.modeButtonActive)}
-            aria-pressed={mode === 'repos'}
-            onClick={() => setMode('repos')}
-          >
-            Repos
-          </button>
-        </div>
-        {mode === 'period' && (
-          <ScopePicker
-            value={scopeId}
-            options={options}
-            missing={scopeId.length > 0 && scopedProject == null}
-            onChange={(value) => setQueryParams({ scope: value || null })}
-          />
-        )}
-        <RangePills
-          value={rangeDays}
-          onChange={(value) => setRange(value as RangeDays)}
-          options={ranges}
+      <div className={styles.headerRow}>
+        <ViewHeader
+          eyebrow={mode === 'repos' ? 'Shared window' : 'Change over time'}
+          title="Compare"
+          demo={isDemoActive()}
         />
+
+        <div className={styles.controls}>
+          <SegmentedControl<CompareMode>
+            value={mode}
+            onChange={setMode}
+            role="tablist"
+            ariaLabel="Comparison mode"
+            options={[
+              { value: 'period', label: 'Period' },
+              { value: 'repos', label: 'Repos' },
+            ]}
+          />
+
+          {mode === 'period' ? (
+            <ScopePicker
+              options={options}
+              scopeId={scopeId}
+              onSelect={(next) => setQueryParams({ scope: next })}
+            />
+          ) : null}
+
+          <RangePills
+            value={rangeDays}
+            onChange={(next) => setRange(next as RangeDays)}
+            options={ranges}
+            ariaLabel="Comparison range"
+            loading={rangeUpdating}
+          />
+        </div>
       </div>
 
-      {isLoading && !overview.usage.projects.length ? (
-        <div className={styles.loading}>
-          <SkeletonLine width="100%" height={40} />
-          <div style={{ marginTop: 20 }}>
-            <SkeletonRows count={4} columns={3} />
-          </div>
-        </div>
-      ) : mode === 'period' ? (
-        <PeriodMode
+      <div className="range-surface" data-range-updating={rangeUpdating ? 'true' : undefined}>
+      {mode === 'period' ? (
+        <PeriodDeltaPanel
           period={period}
-          scopeMissing={scopeId.length > 0 && scopedProject == null}
-          onCompareAllWork={() => setQueryParams({ scope: null })}
+          rangeDays={rangeDays}
+          scopeId={scopeId}
+          dailyTrends={scopedProject?.dailyTrends ?? overview.usage.dailyTrends}
+          hasModelSurvival={hasModelSurvival}
+          currentSurvivalRate={currentSurvivalRate}
+          priorSurvivalRate={priorSurvivalRate}
         />
       ) : (
-        <RepoMode
-          options={options}
-          repoA={repoA}
-          repoB={repoB}
-          renderItems={renderItems}
-          showDetail={showDetail}
-          onShowDetail={setShowDetail}
-          onRepoChange={(side, value) => setQueryParams({ [side]: value || null })}
-          onSwap={() => setQueryParams({ a: paramB || null, b: paramA || null })}
-        />
-      )}
-    </div>
-  );
-}
-
-function PeriodMode({
-  period,
-  scopeMissing,
-  onCompareAllWork,
-}: {
-  period: PeriodComparison;
-  scopeMissing: boolean;
-  onCompareAllWork: () => void;
-}) {
-  return (
-    <section className={styles.periodMode} aria-label="Period comparison">
-      {scopeMissing ? (
-        <StatusState
-          tone="neutral"
-          eyebrow="Project unavailable"
-          title="This project is not present in the selected window"
-          hint="Choose another project or compare all work. Seorak will not substitute a different repo."
-          meta="Compare"
-          actionLabel="Compare all work"
-          onAction={onCompareAllWork}
-        />
-      ) : (
-        <AnnotatedPeriodRead period={period} />
-      )}
-    </section>
-  );
-}
-
-function AnnotatedPeriodRead({ period }: { period: PeriodComparison }) {
-  const { snapshot, isStale } = useDeveloperModel(period.rangeDays as RangeDays, {
-    displayName: 'You',
-    repoId: period.scope.repoId,
-  });
-  const offsetMinutes = useMemo(() => new Date().getTimezoneOffset(), []);
-  const model =
-    !isStale &&
-    snapshot.scope.rangeDays === period.rangeDays &&
-    snapshot.scope.repoId === period.scope.repoId
-      ? snapshot
-      : null;
-  const presentation = useMemo(
-    () => compileCompareNarrative(period, model, { offsetMinutes }),
-    [period, model, offsetMinutes],
-  );
-
-  return (
-    <ModelNarrativeRead
-      presentation={presentation}
-      ariaLabel="How this period changed"
-    />
-  );
-}
-
-function RepoMode({
-  options,
-  repoA,
-  repoB,
-  renderItems,
-  showDetail,
-  onShowDetail,
-  onRepoChange,
-  onSwap,
-}: {
-  options: CompareRepoOption[];
-  repoA: ResolvedRepo;
-  repoB: ResolvedRepo;
-  renderItems: ReturnType<typeof buildCompareRenderItems>;
-  showDetail: boolean;
-  onShowDetail: (show: boolean) => void;
-  onRepoChange: (side: 'a' | 'b', value: string) => void;
-  onSwap: () => void;
-}) {
-  const bothPicked = repoA.status === 'ok' && repoB.status === 'ok';
-  const sameRepo = bothPicked && repoA.data!.repoId === repoB.data!.repoId;
-  const canRead = bothPicked && !sameRepo;
-  const hiddenCount = countHiddenCompareMetrics(showDetail);
-
-  if (options.length < 2) {
-    return (
-      <StatusState
-        tone="neutral"
-        eyebrow="Repo comparison"
-        title="Two repos are needed for this drill"
-        hint="Period comparison still works with all work or one project. Repo A/B fills in after a second repo has tracked activity."
-        meta="Compare"
-        actionLabel="Back to overview"
-        onAction={() => navigate('overview')}
-      />
-    );
-  }
-
-  return (
-    <section className={styles.repoMode} aria-label="Repo comparison">
-      <div className={styles.table} role="table" aria-label="Repo compare">
-        <div className={styles.headRow} role="row">
-          <span className={styles.metricHead} role="columnheader">
-            Stat
-          </span>
-          <RepoPicker
-            side="a"
-            repo={repoA}
-            options={options}
-            onChange={(value) => onRepoChange('a', value)}
-          />
-          <span className={styles.swapSlot} role="columnheader" aria-label="Swap repos">
-            {bothPicked && (
-              <Tooltip label="Swap repos" placement="bottom">
-                <button
-                  type="button"
-                  className={clsx(styles.swapButton, glass.sheet, glass.rim)}
-                  onClick={onSwap}
-                  aria-label="Swap repos"
-                >
-                  <svg
-                    className={styles.swapIcon}
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M3 5.5h9" />
-                    <path d="M9.5 3 12 5.5 9.5 8" />
-                    <path d="M13 10.5H4" />
-                    <path d="M6.5 8 4 10.5 6.5 13" />
-                  </svg>
-                </button>
-              </Tooltip>
-            )}
-          </span>
-          <RepoPicker
-            side="b"
-            repo={repoB}
-            options={options}
-            onChange={(value) => onRepoChange('b', value)}
-          />
-        </div>
-
-        {!canRead ? (
-          <div className={styles.repoState}>
-            <Banner
-              variant={sameRepo ? 'error' : 'info'}
-              eyebrow={sameRepo ? 'Same repo' : 'Choose two repos'}
-              actions={
-                sameRepo
-                  ? [{ label: 'Clear second repo', onClick: () => onRepoChange('b', '') }]
-                  : undefined
-              }
-            >
-              {sameRepo
-                ? `Both sides are ${repoA.data!.project}. Choose a different repo for one side.`
-                : 'Choose one repo for each side to compare them over the same window.'}
-            </Banner>
+        <section className={styles.panel} aria-label="Repository comparison">
+          <div className={styles.repoPickerBar}>
+            <div className={styles.pickerGroup}>
+              <span className={styles.pickerLabel}>Repo A</span>
+              <RepoPicker
+                label="Repo A"
+                options={options}
+                selected={repoA}
+                onSelect={(id) => setQueryParams({ a: id })}
+              />
+            </div>
+            <span className={styles.vsWord}>vs</span>
+            <div className={styles.pickerGroup}>
+              <span className={styles.pickerLabel}>Repo B</span>
+              <RepoPicker
+                label="Repo B"
+                options={options}
+                selected={repoB}
+                onSelect={(id) => setQueryParams({ b: id })}
+              />
+            </div>
           </div>
-        ) : (
-          <>
-            {renderItems.map((item) => {
-              if (item.kind === 'section') {
-                return (
-                  <div className={styles.sectionRow} role="row" key={`section-${item.id}`}>
-                    <span className={styles.sectionLabel} role="rowheader">
-                      {item.label}
+
+          {sameRepo && dataA ? (
+            <div className={styles.bannerWrap}>
+              <Banner
+                variant="info"
+                actions={[
+                  {
+                    label: 'Clear Second Repo',
+                    onClick: () => setQueryParams({ b: null }),
+                  },
+                ]}
+              >
+                <strong>Same repo</strong>: Both sides are {dataA.project}. Pick a different repository for Repo B.
+              </Banner>
+            </div>
+          ) : !dataA || !dataB ? (
+            <div className={styles.emptyCardInner}>
+              {options.length < 2 ? (
+                <p className={styles.emptyHint}>
+                  Capture sessions in at least two repositories to compare them side by side.
+                </p>
+              ) : (
+                <p className={styles.emptyHint}>
+                  Pick two repositories above to compare their {rangeDays}-day outcomes side by side.
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Visual A vs B head-to-head bars + tool mix strips */}
+              <div className={styles.abVisualBand}>
+                <div className={styles.abBarsCol}>
+                  {(
+                    [
+                      {
+                        label: 'Sessions',
+                        a: dataA.rollup.sessions,
+                        b: dataB.rollup.sessions,
+                        fmt: fmtCount,
+                      },
+                      ...(dataA.rollup.costUsd != null || dataB.rollup.costUsd != null
+                        ? [
+                            {
+                              label: 'Spend',
+                              a: dataA.rollup.costUsd ?? null,
+                              b: dataB.rollup.costUsd ?? null,
+                              fmt: (v: number) => formatCost(v),
+                            },
+                          ]
+                        : []),
+                      ...(dataA.rollup.shipRate != null || dataB.rollup.shipRate != null
+                        ? [
+                            {
+                              label: 'Ship Rate',
+                              a: dataA.rollup.shipRate ?? null,
+                              b: dataB.rollup.shipRate ?? null,
+                              fmt: fmtPct,
+                              fixedMax: 1,
+                            },
+                          ]
+                        : []),
+                      ...(dataA.rollup.lineSurvival?.rate != null ||
+                      dataB.rollup.lineSurvival?.rate != null
+                        ? [
+                            {
+                              label: 'Line Survival',
+                              a: dataA.rollup.lineSurvival?.rate ?? null,
+                              b: dataB.rollup.lineSurvival?.rate ?? null,
+                              fmt: fmtPct,
+                              fixedMax: 1,
+                            },
+                          ]
+                        : []),
+                    ] as Array<{
+                      label: string;
+                      a: number | null;
+                      b: number | null;
+                      fmt: (v: number) => string;
+                      fixedMax?: number;
+                    }>
+                  ).map((row) => {
+                    const max = row.fixedMax ?? Math.max(row.a ?? 0, row.b ?? 0, 1);
+                    const pctA =
+                      row.a != null && row.a > 0 ? Math.max(4, Math.round((row.a / max) * 100)) : 0;
+                    const pctB =
+                      row.b != null && row.b > 0 ? Math.max(4, Math.round((row.b / max) * 100)) : 0;
+                    return (
+                      <div key={row.label} className={styles.abBarRow}>
+                        <span className={styles.abMetricLabel}>{row.label}</span>
+                        <div className={styles.abDualBars}>
+                          <div className={styles.abBarLine}>
+                            <span className={styles.abRepoTag}>{dataA.project}</span>
+                            <span className={styles.barTrack}>
+                              {pctA > 0 ? (
+                                <span className={styles.barCurrent} style={{ width: `${pctA}%` }} />
+                              ) : null}
+                            </span>
+                            <span className={styles.abBarVal}>
+                              {row.a != null ? row.fmt(row.a) : '--'}
+                            </span>
+                          </div>
+                          <div className={styles.abBarLine}>
+                            <span className={styles.abRepoTag}>{dataB.project}</span>
+                            <span className={styles.barTrack}>
+                              {pctB > 0 ? (
+                                <span className={styles.barPrior} style={{ width: `${pctB}%` }} />
+                              ) : null}
+                            </span>
+                            <span className={styles.abBarVal}>
+                              {row.b != null ? row.fmt(row.b) : '--'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {dataA.rollup.byTool.length > 0 || dataB.rollup.byTool.length > 0 ? (
+                  <div className={styles.abStripsCol}>
+                    {dataA.rollup.byTool.length > 0 ? (
+                      <div className={styles.abStripBlock}>
+                        <span className={styles.trendLabel}>{dataA.project} Tool Mix</span>
+                        {(() => {
+                          const segs = buildToolMixSegments(dataA.rollup);
+                          const tot = dataA.rollup.byTool.reduce((s, t) => s + t.calls, 0);
+                          return (
+                            <AnnotatedStrip
+                              segments={segs}
+                              stripHeight={10}
+                              ariaLabel={`${dataA.project} tool mix`}
+                              legendValueFor={(s) =>
+                                `${Math.round((s.value / Math.max(1, tot)) * 100)}%`
+                              }
+                            />
+                          );
+                        })()}
+                      </div>
+                    ) : null}
+                    {dataB.rollup.byTool.length > 0 ? (
+                      <div className={styles.abStripBlock}>
+                        <span className={styles.trendLabel}>{dataB.project} Tool Mix</span>
+                        {(() => {
+                          const segs = buildToolMixSegments(dataB.rollup);
+                          const tot = dataB.rollup.byTool.reduce((s, t) => s + t.calls, 0);
+                          return (
+                            <AnnotatedStrip
+                              segments={segs}
+                              stripHeight={10}
+                              ariaLabel={`${dataB.project} tool mix`}
+                              legendValueFor={(s) =>
+                                `${Math.round((s.value / Math.max(1, tot)) * 100)}%`
+                              }
+                            />
+                          );
+                        })()}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className={styles.tableScroll}>
+                <div className={styles.repoTable} role="table" aria-label="Repository metrics">
+                  <div className={clsx(styles.repoRow, styles.tableHeadRow)} role="row">
+                    <span role="columnheader">Metric</span>
+                    <span role="columnheader" className={styles.repoColHead}>
+                      <ProjectSquircle
+                        projectKey={projectSquircleKey(dataA.repoId, dataA.project)}
+                        label={dataA.project}
+                        size="sm"
+                      />
+                      <span>{dataA.project}</span>
+                    </span>
+                    <span role="columnheader" className={styles.repoColHead}>
+                      <ProjectSquircle
+                        projectKey={projectSquircleKey(dataB.repoId, dataB.project)}
+                        label={dataB.project}
+                        size="sm"
+                      />
+                      <span>{dataB.project}</span>
                     </span>
                   </div>
-                );
-              }
-              const { metric } = item;
-              return (
-                <div
-                  className={styles.row}
-                  role="row"
-                  key={metric.id}
-                  style={{ '--row-index': item.index } as CSSProperties}
-                >
-                  <span className={styles.metricLabel} role="rowheader" title={metric.hint}>
-                    {metric.label}
-                  </span>
-                  <Cell cell={metric.read(repoA.data!)} />
-                  <span className={styles.swapSlot} role="cell" />
-                  <Cell cell={metric.read(repoB.data!)} />
+
+                  {(() => {
+                    // Collapse completely unmeasured sections (e.g., all-empty Context metadata)
+                    // in core mode so measured rows lead immediately above the fold.
+                    type EvaluatedRow =
+                      | { kind: 'section'; id: string; label: string }
+                      | {
+                          kind: 'metric';
+                          metric: (typeof COMPARE_METRICS)[number];
+                          cellA: CompareCell;
+                          cellB: CompareCell;
+                        };
+                    const grouped: Array<{
+                      header: { kind: 'section'; id: string; label: string } | null;
+                      rows: Array<Extract<EvaluatedRow, { kind: 'metric' }>>;
+                    }> = [];
+                    let current: (typeof grouped)[number] = { header: null, rows: [] };
+                    for (const item of renderItems) {
+                      if (item.kind === 'section') {
+                        if (current.header || current.rows.length > 0) grouped.push(current);
+                        current = { header: item, rows: [] };
+                      } else {
+                        current.rows.push({
+                          kind: 'metric',
+                          metric: item.metric,
+                          cellA: item.metric.read(dataA),
+                          cellB: item.metric.read(dataB),
+                        });
+                      }
+                    }
+                    if (current.header || current.rows.length > 0) grouped.push(current);
+
+                    const visibleGroups = showDetail
+                      ? grouped
+                      : grouped.filter((g) => g.rows.some((r) => !r.cellA.empty || !r.cellB.empty));
+
+                    return visibleGroups.flatMap((g) => [
+                      ...(g.header
+                        ? [
+                            <div key={`sec-${g.header.id}`} className={styles.sectionDivider}>
+                              {g.header.label}
+                            </div>,
+                          ]
+                        : []),
+                      ...g.rows.map(({ metric, cellA, cellB }) => (
+                        <div key={metric.id} className={styles.repoRow} role="row">
+                          <span role="cell" className={styles.metricNameCell}>
+                            <span className={styles.strongText}>{metric.label}</span>
+                          </span>
+                          <span role="cell" className={styles.numColLeft}>
+                            <MetricCellValue cell={cellA} />
+                          </span>
+                          <span role="cell" className={styles.numColLeft}>
+                            <MetricCellValue cell={cellB} />
+                          </span>
+                        </div>
+                      )),
+                    ]);
+                  })()}
                 </div>
-              );
-            })}
-            <div className={styles.detailFooter}>
-              <button
-                type="button"
-                className={clsx(styles.detailToggle, glass.sheet, glass.rim)}
-                onClick={() => onShowDetail(hiddenCount > 0)}
-                aria-expanded={showDetail}
-              >
-                {hiddenCount > 0
-                  ? `Show ${hiddenCount} more rows`
-                  : 'Show fewer rows'}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </section>
-  );
-}
+              </div>
 
-function Cell({ cell }: { cell: CompareCell }) {
-  return (
-    <div className={styles.cell} role="cell" title={cell.hint}>
-      <div className={styles.cellFace}>
-        {cell.visual && !cell.empty && (
-          <VisualBadge kind={cell.visual.kind} id={cell.visual.id} size={18} />
-        )}
-        <span className={cell.empty ? styles.cellValueEmpty : styles.cellValue}>{cell.value}</span>
-      </div>
-      {cell.sub && <span className={styles.cellSub}>{cell.sub}</span>}
-    </div>
-  );
-}
-
-function ScopePicker({
-  value,
-  options,
-  missing,
-  onChange,
-}: {
-  value: string;
-  options: CompareRepoOption[];
-  missing: boolean;
-  onChange: (value: string) => void;
-}) {
-  const selected = options.find((option) => option.value === value);
-  return (
-    <SimpleProjectPicker
-      ariaLabel={`Comparison scope: ${selected?.label ?? (missing ? 'Unavailable project' : 'All work')}`}
-      selectedValue={value}
-      selectedLabel={selected?.label ?? (missing ? 'Unavailable project' : 'All work')}
-      options={[{ value: '', label: 'All work', repoId: '' }, ...options]}
-      compact
-      onChange={onChange}
-    />
-  );
-}
-
-function RepoPicker({
-  side,
-  repo,
-  options,
-  onChange,
-}: {
-  side: 'a' | 'b';
-  repo: ResolvedRepo;
-  options: CompareRepoOption[];
-  onChange: (value: string) => void;
-}) {
-  const selected = options.find((option) => option.value === repo.requested);
-  const selectedLabel =
-    repo.status === 'ok' ? repo.data!.project : selected?.label ?? (repo.requested || 'Pick a repo');
-  const note =
-    repo.status === 'unknown'
-      ? 'No data for this repo in the selected range.'
-      : repo.status === 'ok' && repo.ambiguous
-        ? 'This old name-only link matches more than one repo. Pick the intended repo to write a stable link.'
-        : null;
-
-  return (
-    <div className={styles.repoHead} role="columnheader">
-      <SimpleProjectPicker
-        ariaLabel={`Repo ${side.toUpperCase()}: ${selectedLabel}`}
-        selectedValue={repo.requested}
-        selectedLabel={selectedLabel}
-        options={[{ value: '', label: 'Pick a repo', repoId: '' }, ...options]}
-        menuAlign={side === 'b' ? 'end' : 'start'}
-        note={note}
-        onChange={onChange}
-      />
-    </div>
-  );
-}
-
-function SimpleProjectPicker({
-  ariaLabel,
-  selectedValue,
-  selectedLabel,
-  options,
-  menuAlign = 'start',
-  note,
-  compact = false,
-  onChange,
-}: {
-  ariaLabel: string;
-  selectedValue: string;
-  selectedLabel: string;
-  options: CompareRepoOption[];
-  menuAlign?: 'start' | 'end';
-  note?: string | null;
-  compact?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const noteId = useId();
-  const selectedIndex = Math.max(
-    0,
-    options.findIndex((option) => option.value === selectedValue),
-  );
-  const focusSelected = useCallback(() => {
-    requestAnimationFrame(() => itemRefs.current[selectedIndex]?.focus());
-  }, [selectedIndex]);
-
-  function select(value: string) {
-    onChange(value);
-    setOpen(false);
-    requestAnimationFrame(() => buttonRef.current?.focus());
-  }
-
-  function onItemKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
-    let next = index;
-    if (event.key === 'ArrowDown') next = index + 1;
-    else if (event.key === 'ArrowUp') next = index - 1;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = options.length - 1;
-    else if (event.key === 'Escape') {
-      event.preventDefault();
-      setOpen(false);
-      buttonRef.current?.focus();
-      return;
-    } else return;
-    event.preventDefault();
-    itemRefs.current[(next + options.length) % options.length]?.focus();
-  }
-
-  return (
-    <div className={clsx(styles.pickerWrap, compact && styles.pickerWrapCompact)}>
-      <ProjectDropdown
-        width={compact ? 'auto' : 'fill'}
-        triggerSize={compact ? 'sm' : 'lg'}
-        menuAlign={menuAlign}
-        ariaLabel={ariaLabel}
-        menuAriaLabel={`${ariaLabel} options`}
-        ariaDescribedBy={note ? noteId : undefined}
-        open={open}
-        onOpenChange={setOpen}
-        onOpen={focusSelected}
-        triggerRef={buttonRef}
-        trigger={
-          <>
-            {selectedValue && (
-              <ProjectDropdownSwatch
-                size={compact ? 'md' : 'lg'}
-                style={{ background: projectGradient(selectedValue) }}
-              />
-            )}
-            <ProjectDropdownTriggerLabel>{selectedLabel}</ProjectDropdownTriggerLabel>
-          </>
-        }
-      >
-        {options.map((option, index) => {
-          const active = selectedValue === option.value;
-          return (
-            <ProjectDropdownItem
-              key={option.value || 'all'}
-              ref={(node) => {
-                itemRefs.current[index] = node;
-              }}
-              role="menuitemradio"
-              aria-checked={active}
-              onClick={() => select(option.value)}
-              onKeyDown={(event) => onItemKeyDown(event, index)}
-            >
-              {option.repoId && (
-                <ProjectDropdownSwatch
-                  style={{ background: projectGradient(option.repoId) }}
-                />
-              )}
-              <ProjectDropdownItemName>{option.label}</ProjectDropdownItemName>
-              <ProjectDropdownRadioCheck checked={active} />
-            </ProjectDropdownItem>
-          );
-        })}
-      </ProjectDropdown>
-      {note && (
-        <span id={noteId} className={styles.pickerNote}>
-          {note}
-        </span>
+              <div className={styles.tableFoot}>
+                <button
+                  type="button"
+                  className={styles.detailToggle}
+                  onClick={() => setShowDetail((v) => !v)}
+                >
+                  {showDetail
+                    ? 'Show Core Metrics Only'
+                    : `Show ${hiddenCount} More Detail Rows`}
+                </button>
+              </div>
+            </>
+          )}
+        </section>
       )}
+      </div>
     </div>
   );
-}
-
-function parseRange(
-  requested: string | null,
-  allowed: readonly number[],
-): RangeDays {
-  const parsed = Number(requested);
-  if ((parsed === 7 || parsed === 30 || parsed === 90) && allowed.includes(parsed)) {
-    return parsed;
-  }
-  const first = allowed.find((value): value is RangeDays => value === 7 || value === 30 || value === 90);
-  return first ?? 7;
 }

@@ -1,4 +1,5 @@
-import { DatabaseSync, type StatementResultingChanges } from "node:sqlite";
+import type { StatementResultingChanges } from "node:sqlite";
+import { DatabaseSync } from "./sqlite.ts";
 import {
   chmodSync,
   existsSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { collectorDir, sessionCursorDatabasePath } from "./paths.ts";
-import { applyWalJournal } from "./sqlite-journal.ts";
+import { applyWalJournal, restoreWalFileModes } from "./sqlite-journal.ts";
 
 const SESSION_CURSOR_SCHEMA_VERSION = 1;
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
@@ -18,7 +19,7 @@ const LEGACY_CURSOR_MAX_BYTES = 64 * 1024;
 
 export type SessionCursorKind = "transcript" | "git";
 
-interface StoredCursor {
+export interface StoredCursor {
   value: string;
   updatedAtMs: number;
 }
@@ -38,9 +39,64 @@ export interface LegacySessionCursorMigration {
   skipped: number;
 }
 
+export interface TranscriptSessionCursor {
+  uuid: string;
+  lastByteOffset?: number;
+}
+
 export interface TranscriptCursorUpdate<T> {
   result: T;
   nextValue?: string;
+  nextByteOffset?: number;
+}
+
+function parseTranscriptCursorValue(
+  raw: string | null | undefined,
+): TranscriptSessionCursor {
+  if (!raw) return { uuid: "" };
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        uuid?: unknown;
+        lastByteOffset?: unknown;
+        byteOffset?: unknown;
+      };
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof parsed.uuid === "string"
+      ) {
+        const candidate = parsed.lastByteOffset ?? parsed.byteOffset;
+        const lastByteOffset =
+          typeof candidate === "number" &&
+          Number.isSafeInteger(candidate) &&
+          candidate >= 0
+            ? candidate
+            : undefined;
+        return {
+          uuid: parsed.uuid,
+          ...(lastByteOffset !== undefined ? { lastByteOffset } : {}),
+        };
+      }
+    } catch {
+      // Treat non-JSON or malformed strings as legacy plain-UUID cursors.
+    }
+  }
+  return { uuid: raw };
+}
+
+function serializeTranscriptCursorValue(
+  uuid: string,
+  lastByteOffset?: number,
+): string {
+  if (
+    lastByteOffset !== undefined &&
+    Number.isSafeInteger(lastByteOffset) &&
+    lastByteOffset >= 0
+  ) {
+    return JSON.stringify({ uuid, lastByteOffset });
+  }
+  return uuid;
 }
 
 function cursorPrefix(kind: SessionCursorKind): string {
@@ -137,6 +193,7 @@ function openCursorDatabase(): DatabaseSync {
     if (!stat.isFile() || stat.isSymbolicLink()) {
       throw new Error(`session cursor database is not a regular file: ${path}`);
     }
+    restoreWalFileModes(path);
   }
 
   const database = new DatabaseSync(path);
@@ -296,7 +353,10 @@ function closeAfter<T>(database: DatabaseSync, operation: () => T): T {
  */
 export function withTranscriptSessionCursor<T>(
   sessionId: string,
-  operation: (lastValue: string) => TranscriptCursorUpdate<T>,
+  operation: (
+    lastValue: string,
+    lastByteOffset?: number,
+  ) => TranscriptCursorUpdate<T>,
 ): T {
   const stateDir = collectorDir();
   const legacy = exactLegacyCandidate(stateDir, "transcript", sessionId);
@@ -305,15 +365,22 @@ export function withTranscriptSessionCursor<T>(
     transaction(database, () => {
       if (legacy) importLegacyCursor(database, legacy);
       const previous = storedCursor(database, "transcript", sessionId);
-      const update = operation(previous?.value ?? "");
-      if (update.nextValue && update.nextValue !== previous?.value) {
-        upsertCursor(
-          database,
-          "transcript",
-          sessionId,
+      const parsed = parseTranscriptCursorValue(previous?.value);
+      const update = operation(parsed.uuid, parsed.lastByteOffset);
+      if (update.nextValue) {
+        const serialized = serializeTranscriptCursorValue(
           update.nextValue,
-          previous?.updatedAtMs ?? 0,
+          update.nextByteOffset,
         );
+        if (serialized !== previous?.value) {
+          upsertCursor(
+            database,
+            "transcript",
+            sessionId,
+            serialized,
+            previous?.updatedAtMs ?? 0,
+          );
+        }
       }
       return update.result;
     }),
@@ -322,10 +389,30 @@ export function withTranscriptSessionCursor<T>(
   return result;
 }
 
+export function readTranscriptSessionCursor(
+  sessionId: string,
+): TranscriptSessionCursor | null {
+  const stateDir = collectorDir();
+  const legacy = exactLegacyCandidate(stateDir, "transcript", sessionId);
+  const database = openCursorDatabase();
+  const cursor = closeAfter(database, () =>
+    transaction(database, () => {
+      if (legacy) importLegacyCursor(database, legacy);
+      const stored = storedCursor(database, "transcript", sessionId);
+      if (!stored) return null;
+      return parseTranscriptCursorValue(stored.value);
+    }),
+  );
+  if (legacy) removeLegacyCandidate(legacy);
+  return cursor;
+}
+
+/** With `over`, only over the cursor that was read with this time, or 0 where none was. */
 export function writeSessionCursor(
   kind: SessionCursorKind,
   sessionId: string,
   value: string,
+  over?: number,
 ): void {
   const stateDir = collectorDir();
   const legacy = exactLegacyCandidate(stateDir, kind, sessionId);
@@ -333,51 +420,109 @@ export function writeSessionCursor(
   closeAfter(database, () =>
     transaction(database, () => {
       if (legacy) importLegacyCursor(database, legacy);
-      const previous = storedCursor(database, kind, sessionId);
-      upsertCursor(
-        database,
-        kind,
-        sessionId,
-        value,
-        previous?.updatedAtMs ?? 0,
-      );
+      const previousUpdatedAtMs = storedCursor(database, kind, sessionId)?.updatedAtMs ?? 0;
+      if (over !== undefined && over !== previousUpdatedAtMs) return;
+      upsertCursor(database, kind, sessionId, value, previousUpdatedAtMs);
     }),
   );
   if (legacy) removeLegacyCandidate(legacy);
+}
+
+/** Put `value` in the place of `read`, and keep the time it was written at, by which a start is
+ *  known. False when something else has been written since it was read. */
+export function amendSessionCursor(
+  kind: SessionCursorKind,
+  sessionId: string,
+  read: string,
+  value: string,
+): boolean {
+  const database = openCursorDatabase();
+  return closeAfter(database, () => {
+    const { changes } = database
+      .prepare("UPDATE session_cursor SET value = ? WHERE kind = ? AND session_id = ? AND value = ?")
+      .run(value, kind, sessionId, read);
+    return Number(changes) > 0;
+  });
+}
+
+/** The stored cursor with the time it was written, which no other write of this row shares. */
+export function readStoredSessionCursor(
+  kind: SessionCursorKind,
+  sessionId: string,
+): StoredCursor | null {
+  const legacy = exactLegacyCandidate(collectorDir(), kind, sessionId);
+  const database = openCursorDatabase();
+  const stored = closeAfter(database, () =>
+    transaction(database, () => {
+      if (legacy) importLegacyCursor(database, legacy);
+      return storedCursor(database, kind, sessionId);
+    }),
+  );
+  if (legacy) removeLegacyCandidate(legacy);
+  return stored;
 }
 
 export function readSessionCursor(
   kind: SessionCursorKind,
   sessionId: string,
 ): string | null {
-  const stateDir = collectorDir();
-  const legacy = exactLegacyCandidate(stateDir, kind, sessionId);
-  const database = openCursorDatabase();
-  const value = closeAfter(database, () =>
-    transaction(database, () => {
-      if (legacy) importLegacyCursor(database, legacy);
-      return storedCursor(database, kind, sessionId)?.value ?? null;
-    }),
-  );
-  if (legacy) removeLegacyCandidate(legacy);
-  return value;
+  const stored = readStoredSessionCursor(kind, sessionId)?.value ?? null;
+  if (stored === null) return null;
+  return kind === "transcript" ? parseTranscriptCursorValue(stored).uuid || null : stored;
 }
 
+/** What is stored, for a command that only reads: it makes no database and changes none.
+ *  SQLite can leave its two work files beside one that is there. */
+export function peekSessionCursor(kind: SessionCursorKind, sessionId: string): StoredCursor | null {
+  const legacy = exactLegacyCandidate(collectorDir(), kind, sessionId);
+  const stored = peekDatabase((database) => storedCursor(database, kind, sessionId));
+  const isLegacyNewer = legacy !== null && legacy.updatedAtMs > (stored?.updatedAtMs ?? 0);
+  return isLegacyNewer ? legacy : stored;
+}
+
+/** The sessions whose stored cursor holds this text, for a command that only reads. */
+export function peekSessionCursorsWith(
+  kind: SessionCursorKind,
+  text: string,
+): { sessionId: string; value: string }[] {
+  const rows = peekDatabase((database) =>
+    database
+      .prepare(
+        `SELECT session_id AS sessionId, value FROM session_cursor
+          WHERE kind = ? AND instr(value, ?) > 0`,
+      )
+      .all(kind, text),
+  );
+  return (rows ?? []) as { sessionId: string; value: string }[];
+}
+
+function peekDatabase<T>(read: (database: DatabaseSync) => T): T | null {
+  const path = sessionCursorDatabasePath();
+  if (!existsSync(path)) return null;
+  // `readOnly` is a runtime option the bundled Node typings predate (as in local-store/schema.ts).
+  const database = new DatabaseSync(path, {
+    readOnly: true,
+  } as unknown as ConstructorParameters<typeof DatabaseSync>[1]);
+  return closeAfter(database, () => {
+    database.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
+    return read(database);
+  });
+}
+
+/** Delete the cursor that was read with this time. One written since then stays. */
 export function deleteSessionCursor(
   kind: SessionCursorKind,
   sessionId: string,
+  updatedAtMs: number,
 ): void {
-  const stateDir = collectorDir();
-  const legacy = exactLegacyCandidate(stateDir, kind, sessionId);
   const database = openCursorDatabase();
   closeAfter(database, () =>
     transaction(database, () => {
       database
-        .prepare("DELETE FROM session_cursor WHERE kind = ? AND session_id = ?")
-        .run(kind, sessionId);
+        .prepare("DELETE FROM session_cursor WHERE kind = ? AND session_id = ? AND updated_at_ms = ?")
+        .run(kind, sessionId, updatedAtMs);
     }),
   );
-  if (legacy) removeLegacyCandidate(legacy);
 }
 
 /**

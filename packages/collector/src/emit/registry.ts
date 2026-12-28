@@ -13,8 +13,11 @@ import {
   COST_CAPABILITIES,
   COST_SCOPES,
   DURATION_CAPABILITIES,
+  LINE_SURVIVAL_RUNGS as SHARED_LINE_SURVIVAL_RUNGS,
+  RUN_VERIFICATION_STATUSES,
   TOOL_RESULT_CAPABILITIES,
   USAGE_WINDOW_CAPABILITIES,
+  VERIFICATION_CHECK_KINDS,
   type SessionEvent,
 } from "@seorak/types";
 
@@ -35,7 +38,26 @@ export const AGENT_IDS: readonly string[] = Object.keys(CAPABILITY_REGISTRY);
  * the deep-validator never needs a special case for them.
  */
 export const EMIT_ALLOWLIST: Record<SessionEvent["kind"], readonly string[]> = {
-  "session.start": ["kind", "eventId", "sessionId", "at", "repoId", "repoLabel", "agent", "agentVersion", "capabilities", "branchWorkType"],
+  "session.start": [
+    "kind",
+    "eventId",
+    "sessionId",
+    "at",
+    "repoId",
+    "repoLabel",
+    "agent",
+    "agentVersion",
+    "capabilities",
+    "branchWorkType",
+    // GitHub `owner/name` only, under the default-OFF githubRepository opt-in; the
+    // deep validator pins its shape so no url, host, path, or token can ride here.
+    "githubRepository",
+    "parentSessionId",
+    "rootSessionId",
+    "depth",
+    "startedIntoFullMachine",
+    "accountRef",
+  ],
   "tool.call": [
     "kind",
     "eventId",
@@ -65,11 +87,16 @@ export const EMIT_ALLOWLIST: Record<SessionEvent["kind"], readonly string[]> = {
     "models",
     "verificationKind",
     "verificationPassed",
+    "alsoPassedKinds",
+    "unresolvedKinds",
     // Closed enums derived on-machine (CAPTURE-FOUNDATION): file language family
     // (fileSignals-gated) + within-session undo kind. Both value-pinned in the
     // validators.
     "fileLanguage",
     "undoKind",
+    "spawnedSessionId",
+    "spawnedSessionIds",
+    "durationMs",
   ],
   "session.end": ["kind", "eventId", "sessionId", "at", "reason"],
   // ENUM ONLY — the Claude Code notification `message` is CONTENT and must never be
@@ -171,8 +198,141 @@ export const EMIT_ALLOWLIST: Record<SessionEvent["kind"], readonly string[]> = {
   // `windows` is a nested array, so the top-level key-check cannot see inside it: the
   // agent.quota validator pins every item's keys and every value's magnitude. `tool` is
   // VALUE-pinned to the closed agent enum. Numbers and a closed id only, no content.
-  "agent.quota": ["kind", "eventId", "sessionId", "at", "tool", "windows"],
+  "agent.quota": ["kind", "eventId", "sessionId", "at", "tool", "accountRef", "windows"],
+  // How a turn ended, never why: the provider's error, its details, and the last
+  // message are never lifted onto the event. The deep validator pins the outcome.
+  "session.turn": ["kind", "eventId", "sessionId", "at", "outcome"],
+  // Hourly whole-machine load, swap, hardware denominator, and process-tree rollup
+  // (ADR 009). Every nested object and array item is key-pinned and value-pinned.
+  "machine.load": [
+    "kind",
+    "eventId",
+    "sessionId",
+    "at",
+    "deviceId",
+    "bucket",
+    "hardware",
+    "latestLoad1m",
+    "latestSwapUsedBytes",
+    "observedSeconds",
+    "saturatedSeconds",
+    "peakLoad1m",
+    "peakAt",
+    "peakSwapBytes",
+    "unattributedCoreSeconds",
+    "byProject",
+    "byAgent",
+    "saturationWindows",
+  ],
+  // Episodic heavy-command snapshot (ADR 009). `command` is value-pinned to a
+  // content-free descriptor shape so raw CLI arguments, paths, and prompts never ship.
+  "machine.command": [
+    "kind",
+    "eventId",
+    "sessionId",
+    "at",
+    "deviceId",
+    "commandRunId",
+    "command",
+    "startedAt",
+    "endedAt",
+    "durationSeconds",
+    "avgCores",
+    "peakCores",
+    "peakMemoryBytes",
+    "cpuCores",
+    "load1mAtStart",
+    "startedIntoFullMachine",
+    "ranDuringSaturation",
+    "repoId",
+    "repoLabel",
+    "joinedSessionId",
+    "agent",
+  ],
+  // Deterministic Run Verification Receipt, diff hygiene facts, and optional
+  // cross-agent rescue attribution (ADR 010). Nested receipt and hygiene objects
+  // are key-pinned and value-pinned in validateSessionIntegrity.
+  "session.integrity": [
+    "kind",
+    "eventId",
+    "sessionId",
+    "at",
+    "repoId",
+    "repoLabel",
+    "receipt",
+    "rescuedFromSessionId",
+    "rescuedFromAgent",
+    "rescuedFilesCount",
+  ],
+  // Content-free context compaction marker: envelope plus optional closed trigger enum.
+  "session.compact": ["kind", "eventId", "sessionId", "at", "trigger"],
 } as const;
+
+export const INTEGRITY_RECEIPT_ALLOWLIST: readonly string[] = [
+  "status",
+  "editCalls",
+  "verifiedKinds",
+  "verificationRunsTotal",
+  "verificationRunsPassed",
+  "lastVerificationPassed",
+  "unverifiedEditsAfterCheck",
+  "hygiene",
+];
+
+export const INTEGRITY_HYGIENE_ALLOWLIST: readonly string[] = [
+  "diffInspected",
+  "testFilesDeleted",
+  "testCasesDeleted",
+  "skipsAdded",
+  "suppressionsAdded",
+  "editThrashFiles",
+  "assertionsWeakened",
+  "gateFilesModified",
+  "emptyCatchesAdded",
+];
+
+export const INTEGRITY_STATUSES: readonly string[] = RUN_VERIFICATION_STATUSES;
+export const INTEGRITY_CHECK_KINDS: readonly string[] = VERIFICATION_CHECK_KINDS;
+export const OPEN_AGENT_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export const MACHINE_HARDWARE_ALLOWLIST: readonly string[] = [
+  "chip",
+  "physicalCores",
+  "logicalCores",
+  "memoryBytes",
+  "platform",
+  "arch",
+];
+
+export const MACHINE_PROJECT_SLICE_ALLOWLIST: readonly string[] = [
+  "repoId",
+  "repoLabel",
+  "loggedCoreSeconds",
+  "unloggedCoreSeconds",
+  "peakCores",
+  "peakMemoryBytes",
+  "saturatedSeconds",
+];
+
+export const MACHINE_AGENT_SLICE_ALLOWLIST: readonly string[] = [
+  "agent",
+  "coreSeconds",
+  "peakCores",
+];
+
+export const MACHINE_SATURATION_WINDOW_ALLOWLIST: readonly string[] = [
+  "startedAt",
+  "endedAt",
+  "durationSeconds",
+  "peakLoad1m",
+  "avgLoad1m",
+  "peakSwapBytes",
+  "repoIds",
+  "agents",
+];
+
+export const MACHINE_CHIP_SHAPE = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,127}$/;
+export const MACHINE_ARCH_SHAPE = /^[A-Za-z0-9._-]{1,32}$/;
 
 /** The CLOSED key set of an `agent.quota.windows[]` item. Mirrors MODEL_ITEM_ALLOWLIST:
  *  the top-level key-check cannot see INSIDE an array, so an item key that is not here
@@ -194,7 +354,7 @@ export const SALTED_HASH_RE = /^[0-9a-f]{64}$/;
 /** The closed enums the line-survival deep-validate pins (kept in lockstep with
  *  @seorak/types LineSurvivalFate / LineSurvivalRung / GitContext). */
 export const LINE_SURVIVAL_FATES: readonly string[] = ["retained", "overwritten", "unreachable", "unknown"];
-export const LINE_SURVIVAL_RUNGS: readonly string[] = ["3d"];
+export const LINE_SURVIVAL_RUNGS: readonly string[] = SHARED_LINE_SURVIVAL_RUNGS;
 export const GIT_CONTEXTS: readonly string[] = ["no-repo", "detached", "dirty-at-start", "no-remote", "clean"];
 
 /** The CLOSED tool.call.toolName value set (CAPTURE-FOUNDATION ADR-CF2, the P0
@@ -247,6 +407,7 @@ export const MODEL_ITEM_ALLOWLIST: readonly string[] = [
   "outputTokens",
   "cacheReadTokens",
   "cacheWriteTokens",
+  "cacheWrite1hTokens",
   "costUsd",
 ] as const;
 
@@ -270,7 +431,10 @@ export const SESSION_TOKENS_MODEL_ALLOWLIST: readonly string[] = [
  * pricing table. The adapter pins it and this is the runtime backstop, so a rollout
  * whose `model` grew into a path, a prompt, or anything else cannot ship it.
  * All six ids in the local corpus pass (gpt-5.6-sol, gpt-5.5, gpt-5.4-mini, gpt-5.4,
- * gpt-5.1-codex, gpt-5-codex).
+ * gpt-5.1-codex, gpt-5-codex). It is the event schema's own rule for a model, so
+ * nothing passes here that the schema then refuses with all its tokens. Neither takes
+ * the colon every Ollama tag carries: `wireModelId` in adapters/types.ts turns it into
+ * a dash first. `/` stays out, so a path cannot pass.
  */
 export const MODEL_ID_SHAPE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -281,7 +445,7 @@ export const MODEL_ID_SHAPE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
  * discipline as the codex adapter's sanitizeVersion (which pins its own leg at
  * derivation); this is the runtime backstop for every adapter.
  *
- * Exported through emit.ts so the Claude-Code derivation (hooks.ts) can degrade a
+ * Exported through emit.ts so that hook-events/session-start.ts can degrade a
  * malformed env value to "unknown" against the EXACT pin the tripwire enforces — one
  * constant, so the derivation and the backstop can never drift.
  */

@@ -25,7 +25,17 @@ describe("local plane closed route classification", () => {
     });
   });
 
-  it("pins the four API reads to scopes and route budgets", () => {
+  it("pins API reads to scopes and route budgets", () => {
+    expect(classifyLocalPlaneRequestTarget("/api/v1/usage-limits", "GET"))
+      .toMatchObject({
+        authority: "api",
+        route: "usage-limits",
+        scope: "limits:read",
+        routeClass: "aggregate",
+      });
+    // Account-wide: no project, date, or window selector is accepted.
+    expect(classifyLocalPlaneRequestTarget("/api/v1/usage-limits?project=x", "GET"))
+      .toMatchObject({ authority: "reserved-refusal", status: 404 });
     expect(classifyLocalPlaneRequestTarget(
       "/api/v1/period-summary?days=7",
       "GET",
@@ -125,6 +135,35 @@ describe("local plane closed route classification", () => {
         authority: "reserved-refusal",
         status: 405,
         allow: "POST",
+      });
+    }
+  });
+
+  it("refuses every method on the local-only reads as an unknown path where the binding lacks them", () => {
+    const unknown = classifyLocalPlaneRequestTarget("/api/v1/not-a-route", "GET");
+    const loopback = { localOnlyReads: true };
+    for (const path of [
+      "/api/v1/capacity",
+      "/api/v1/footprint",
+      "/api/v1/resources",
+      "/api/v1/leaks?rangeDays=7",
+      `/api/v1/sessions/ses_${"0".repeat(32)}/footprint`,
+    ]) {
+      for (const method of ["GET", "POST", "DELETE", "HEAD", "OPTIONS"]) {
+        // Saying the binding lacks them, and saying nothing, are the same: closed.
+        for (const route of [
+          classifyLocalPlaneRequestTarget(path, method, { localOnlyReads: false }),
+          classifyLocalPlaneRequestTarget(path, method),
+        ]) {
+          expect({ path, method, route: { ...route, url: null } })
+            .toEqual({ path, method, route: { ...unknown, url: null } });
+        }
+      }
+      expect(classifyLocalPlaneRequestTarget(path, "GET", loopback).authority).toBe("api");
+      expect(classifyLocalPlaneRequestTarget(path, "POST", loopback)).toMatchObject({
+        authority: "reserved-refusal",
+        status: 405,
+        allow: "GET",
       });
     }
   });

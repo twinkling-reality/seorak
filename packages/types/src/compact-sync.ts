@@ -8,6 +8,11 @@
  * This module performs no transport, authentication, encryption, or storage.
  */
 
+import {
+  RUN_VERIFICATION_STATUSES,
+  type RunVerificationStatus,
+} from "./integrity.ts";
+
 export const COMPACT_SYNC_PROTOCOL_VERSION = 1 as const;
 export const COMPACT_SYNC_ACCEPTED_PROTOCOL_VERSIONS = [
   COMPACT_SYNC_PROTOCOL_VERSION,
@@ -65,6 +70,28 @@ export interface CompactSyncSession {
   cacheWriteTokens: number;
   costUsd: number | null;
   models: CompactSyncModelTotals[];
+  /** Optional grounded machine-load fact recorded at session.start (ADR 009). */
+  startedIntoFullMachine?: boolean;
+  /** Optional parent session id in a multi-agent execution DAG (ADR 010). */
+  parentSessionId?: string;
+  /** Optional root orchestrator session id in a multi-agent execution DAG (ADR 010). */
+  rootSessionId?: string;
+  /** Optional non-negative DAG depth (ADR 010). */
+  depth?: number;
+  /** Optional deterministic Run Verification Receipt status (ADR 010). */
+  integrityStatus?: RunVerificationStatus;
+}
+
+export interface CompactSyncHourMachine {
+  cpuCores: number;
+  observedSeconds: number;
+  saturatedSeconds: number;
+  peakLoad1m: number | null;
+  peakSwapBytes: number | null;
+  loggedCoreSeconds: number;
+  unloggedCoreSeconds: number;
+  unattributedCoreSeconds: number;
+  heavyCommandCount: number;
 }
 
 export interface CompactSyncHour {
@@ -79,6 +106,12 @@ export interface CompactSyncHour {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   costUsd: number | null;
+  /** Optional hourly machine-load rollup carried inline within the existing 97-statement D1 budget.
+   *  It describes the installation that sent the batch; the worker stores each
+   *  installation's hours apart, so a second computer never overwrites the first.
+   *  A machine-full moment is not a live transition: `full_machine` reaches the
+   *  hosted side only as a `machine.command` event under full sync. */
+  machine?: CompactSyncHourMachine;
 }
 
 export interface CompactSyncArchive {
@@ -293,13 +326,30 @@ function parseSession(value: unknown): CompactSyncSession | null {
     "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
     "costUsd", "models",
   ] as const;
-  if (!isRecord(value) || !hasOnlyKeys(value, keys)) return null;
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, keys, [
+      "startedIntoFullMachine",
+      "parentSessionId",
+      "rootSessionId",
+      "depth",
+      "integrityStatus",
+    ])
+  ) return null;
   if (
     !isId(value.streamId) || !isSafeInteger(value.revision, 1) ||
     !isIso(value.startedAt) || !isIso(value.lastEventAt) ||
     !(value.endedAt === null || isIso(value.endedAt)) ||
     !["active", "idle", "stuck", "ended"].includes(String(value.status)) ||
     typeof value.awaitingInput !== "boolean" ||
+    !(value.startedIntoFullMachine === undefined || typeof value.startedIntoFullMachine === "boolean") ||
+    !(value.parentSessionId === undefined || isId(value.parentSessionId)) ||
+    !(value.rootSessionId === undefined || isId(value.rootSessionId)) ||
+    !(value.depth === undefined || isSafeInteger(value.depth)) ||
+    !(
+      value.integrityStatus === undefined ||
+      (RUN_VERIFICATION_STATUSES as readonly unknown[]).includes(value.integrityStatus)
+    ) ||
     !isBoundedString(value.repoId, 128, 0) ||
     !isBoundedString(value.repoLabel, COMPACT_SYNC_LIMITS.labelCharacters, 0) ||
     !isBoundedString(value.agent, 64) ||
@@ -317,13 +367,34 @@ function parseSession(value: unknown): CompactSyncSession | null {
   return { ...(value as unknown as CompactSyncSession), models: models as CompactSyncModelTotals[] };
 }
 
+function parseHourMachine(value: unknown): CompactSyncHourMachine | null {
+  const keys = [
+    "cpuCores", "observedSeconds", "saturatedSeconds", "peakLoad1m",
+    "peakSwapBytes", "loggedCoreSeconds", "unloggedCoreSeconds",
+    "unattributedCoreSeconds", "heavyCommandCount",
+  ] as const;
+  if (!isRecord(value) || !hasOnlyKeys(value, keys)) return null;
+  if (
+    !isSafeInteger(value.cpuCores, 1) ||
+    !isFiniteNumber(value.observedSeconds) || value.observedSeconds > 3600 ||
+    !isFiniteNumber(value.saturatedSeconds) || value.saturatedSeconds > value.observedSeconds ||
+    !isNullableFinite(value.peakLoad1m) ||
+    !(value.peakSwapBytes === null || isSafeInteger(value.peakSwapBytes)) ||
+    !isFiniteNumber(value.loggedCoreSeconds) ||
+    !isFiniteNumber(value.unloggedCoreSeconds) ||
+    !isFiniteNumber(value.unattributedCoreSeconds) ||
+    !isSafeInteger(value.heavyCommandCount)
+  ) return null;
+  return value as unknown as CompactSyncHourMachine;
+}
+
 function parseHour(value: unknown): CompactSyncHour | null {
   const keys = [
     "hour", "revision", "sessionsStarted", "sessionsEnded", "toolCalls",
     "erroredCalls", "inputTokens", "outputTokens", "cacheReadTokens",
     "cacheWriteTokens", "costUsd",
   ] as const;
-  if (!isRecord(value) || !hasOnlyKeys(value, keys)) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, keys, ["machine"])) return null;
   if (
     typeof value.hour !== "string" ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/.test(value.hour) ||
@@ -336,7 +407,12 @@ function parseHour(value: unknown): CompactSyncHour | null {
     !isSafeInteger(value.cacheReadTokens) || !isSafeInteger(value.cacheWriteTokens) ||
     !isNullableFinite(value.costUsd)
   ) return null;
-  return value as unknown as CompactSyncHour;
+  if (value.machine === undefined) {
+    return value as unknown as CompactSyncHour;
+  }
+  const machine = parseHourMachine(value.machine);
+  if (machine === null) return null;
+  return { ...(value as unknown as CompactSyncHour), machine };
 }
 
 function decodedBase64Bytes(value: string): number | null {
@@ -458,6 +534,18 @@ export function parseCompactSyncReceipt(value: unknown): CompactSyncReceipt | nu
     isHash(value.batchSha256) && isIso(value.receivedAt) && isSafeInteger(value.entitlementRevision, 1)
     ? value as unknown as CompactSyncReceipt
     : null;
+}
+
+/** The newest receipt that the cell holds of one installation, or the one asked for by its sequence. */
+export interface CompactSyncChainResponse {
+  receipt: CompactSyncReceipt | null;
+}
+
+export function parseCompactSyncChainResponse(value: unknown): CompactSyncChainResponse | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ["receipt"])) return null;
+  if (value.receipt === null) return { receipt: null };
+  const receipt = parseCompactSyncReceipt(value.receipt);
+  return receipt === null ? null : { receipt };
 }
 
 export function parseCompactSyncErrorResponse(value: unknown): CompactSyncErrorResponse | null {

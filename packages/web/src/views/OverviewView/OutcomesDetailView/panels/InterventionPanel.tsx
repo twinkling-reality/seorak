@@ -24,7 +24,13 @@ import {
 import { formatRelativeTime } from '../../../../lib/relativeTime.js';
 import type { OverviewSnapshot } from '../../../../lib/apiSchemas.js';
 import type { DataStatus } from '../../../../lib/stores/pollingTypes.js';
-import { navigateToReplay, setQueryParam, useQueryParam } from '../../../../lib/router.js';
+import {
+  navigate,
+  navigateToDetail,
+  navigateToReplay,
+  setQueryParam,
+  useQueryParam,
+} from '../../../../lib/router.js';
 import { count, countMetric, windowPhrase } from '../../../../lib/voice/index.js';
 
 import styles from '../OutcomesDetailView.module.css';
@@ -133,25 +139,45 @@ export function InterventionPanel({ overview, fired = [], firedStatus }: Props) 
       },
     ];
 
+    const allHaveSession = sortedFired.every((e) => Boolean(e.sessionId));
+
     questions.push(
       listQuestion({
         id: 'what-fired',
         question: 'What needed your attention?',
         answer: (
           <>
-            {countMetric(fired.length, 'session')} tripped a watch limit over{' '}
-            {windowPhrase(overview.rangeDays)}.
+            {countMetric(fired.length, allHaveSession ? 'session' : 'watch event')} tripped a watch
+            limit over {windowPhrase(overview.rangeDays)}.
           </>
         ),
         children: (
           <EntityTable
             columns={firedColumns}
             rows={sortedFired}
-            rowKey={(e) => `${e.sessionId}-${e.kind}-${e.triggeredAt}`}
-            onRowClick={(e) => navigateToReplay(e.sessionId, e.repoId)}
-            rowLabel={(e) => `Replay the ${firedSignal(e)} session`}
-            actionLabel="Replay"
-            ariaLabel="Sessions that tripped a watch limit"
+            rowKey={(e) => `${e.sessionId || 'machine'}-${e.kind}-${e.triggeredAt}-${e.body}`}
+            onRowClick={(e) => {
+              if (e.sessionId) {
+                navigateToReplay(
+                  e.sessionId,
+                  e.repoId || null,
+                  overview.rangeDays === 30 || overview.rangeDays === 90 ? overview.rangeDays : 7,
+                );
+              } else if (e.kind === 'machine_memory') {
+                navigate('footprint');
+              } else if (e.kind === 'full_machine') {
+                navigateToDetail('activity', 'machine', 'nudge');
+              } else {
+                navigateToDetail('usage', 'cost', 'daily');
+              }
+            }}
+            rowLabel={(e) =>
+              e.sessionId
+                ? `Replay the ${firedSignal(e)} session`
+                : `Inspect ${firedSignal(e)}`
+            }
+            actionLabel={allHaveSession ? 'Replay' : 'Open'}
+            ariaLabel="Events that tripped a watch limit"
           />
         ),
       }),

@@ -11,11 +11,9 @@ honesty), not only widget coverage switches.
 
 ## How it works
 
-1. The `?demo` URL flag (or any dev build) shows two surfaces:
-   - **Popover**: the bottom-right scenario switcher (`components/DemoSwitcher`).
-     Grouped by category, with plain-English summaries.
-   - **Browse page**: `/demo` (`views/DemoView`). The full table of every
-     scenario with category / dimensions / affects-views columns.
+1. The `?demo` URL flag (or any dev build) shows the scenario switcher
+   (`components/DemoSwitcher`) docked in the sidebar footer, grouped by
+   category with plain-English summaries and `/` search.
 2. Picking a scenario writes the id to the URL and dispatches a
    `seorak:demo-scenario-changed` event.
 3. Consumers subscribe to that event and short-circuit their network calls when

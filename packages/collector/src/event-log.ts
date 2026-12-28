@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, fstatSync, openSync, readSync } from "node:fs";
 import {
-  appendFile,
+  lstat,
   mkdir,
   open,
   readFile,
@@ -11,7 +12,8 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   acknowledgedEventLogPath,
@@ -23,9 +25,22 @@ import {
 export const EVENT_LOG_COMPACTION_BYTES = 16 * 1024 * 1024;
 const LOCK_RETRY_MS = 10;
 const LOCK_WAIT_MS = 5_000;
-const LOCK_STALE_MS = 30_000;
+/** How old a lock that names no process has to be before others may take it. */
+const LOCK_STALE_MS = 1_000;
+/** Only of a lock older than this is it asked whether its owner's process id belongs to
+ *  another program now. Whoever holds one is done in milliseconds, but for a rollover. */
+const LOCK_ASK_MS = 15_000;
+/** How long the name of an owner file counts while the file has no text. */
+const LOCK_OWNER_NAME_MS = 30_000;
+/** How much of the end of the log a writer reads before it appends. */
+const EVENT_LOG_TAIL_BYTES = 64 * 1024;
+/** The largest process id a system can give. `process.kill` throws for one beyond it. */
+const LARGEST_PID = 0x7fff_ffff;
 const LOCK_OWNER_PREFIX = "owner-";
 const LOCK_OWNER_SUFFIX = ".json";
+
+/** What a lock needs of the paths: its folder, and the folder that one is made in. */
+type LockPaths = Pick<EventLogPathContext, "directory" | "lock">;
 
 interface LockOwner {
   version: 1;
@@ -90,31 +105,61 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function ownerPid(value: unknown): number | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
-    typeof (value as { pid?: unknown }).pid !== "number" ||
-    !Number.isInteger((value as { pid: number }).pid) ||
-    (value as { pid: number }).pid <= 0
-  ) {
-    return null;
-  }
-  return (value as { pid: number }).pid;
+function pidOrNull(value: unknown): number | null {
+  return Number.isInteger(value) && (value as number) > 0 && (value as number) <= LARGEST_PID
+    ? (value as number)
+    : null;
 }
 
+function ownerPid(value: unknown): number | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return pidOrNull((value as { pid?: unknown }).pid);
+}
+
+/**
+ * The text of an owner file says whose it is. Until it is written the name does,
+ * so an owner is known from the moment its file exists. The dot after the
+ * process id keeps that name apart from an older collector's `owner-<uuid>.json`,
+ * which can begin with digits. A power cut can leave a name without its text, so
+ * the name counts only for a while.
+ */
 async function readOwnerPid(path: string): Promise<number | null> {
   try {
     return ownerPid(JSON.parse(await readFile(path, "utf8")));
   } catch {
-    return null;
+    const named = /^owner-([1-9]\d*)\./.exec(basename(path));
+    if (named === null) return null;
+    const ageMs = await pathAgeMs(path);
+    return ageMs === null || ageMs > LOCK_OWNER_NAME_MS ? null : pidOrNull(Number(named[1]));
   }
 }
 
+/**
+ * Asks once in a wait, however often it is called, whether the process id of a lock's owner
+ * belongs to somebody else now. The answer takes a run of `ps`, which holds up everything
+ * else in this process. False when it cannot be known, so that the owner counts as alive.
+ */
+function ownerIdReader(): (pid: number, ownerPath: string) => Promise<boolean> {
+  let asked = false;
+  let reused: string | undefined;
+  return async (pid, ownerPath) => {
+    // With the number, because an older collector's lock is a file whose path never changes.
+    const owner = `${pid} ${ownerPath}`;
+    if (asked) return owner === reused;
+    const signed = await stat(ownerPath).catch(() => null);
+    if (signed === null || Date.now() - signed.mtimeMs <= LOCK_ASK_MS) return false;
+    asked = true;
+    // Loaded here, so that no hook pays for it at its start.
+    const { pidReuseReader } = await import("./session-pid.ts");
+    if (pidReuseReader()(pid, signed.mtimeMs)) reused = owner;
+    return owner === reused;
+  };
+}
+
+/** A time in the future is as old as it is far away: the clock was set back since. */
 async function pathAgeMs(path: string): Promise<number | null> {
   try {
-    return Math.max(0, Date.now() - (await stat(path)).mtimeMs);
+    return Math.abs(Date.now() - (await stat(path)).mtimeMs);
   } catch {
     return null;
   }
@@ -130,7 +175,16 @@ async function removeLockDirectory(
       await unlink(join(lockPath, entry));
       removedEntry = true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      // A folder in here is not Seorak's, so it is put aside with all it holds. By
+      // its own name: a successor's lock has no entry of that name to lose.
+      try {
+        if (!(await lstat(join(lockPath, entry))).isDirectory()) return false;
+        await rename(join(lockPath, entry), `${lockPath}.${randomUUID()}.aside`);
+        removedEntry = true;
+      } catch {
+        return false;
+      }
     }
   }
   // Another recovery may have removed the observed owner and a successor may
@@ -145,9 +199,12 @@ async function removeLockDirectory(
 }
 
 /**
- * Recover only a demonstrably dead owner, or malformed state that has remained
- * unchanged past the abandonment window. Age alone never licenses stealing
- * from a live PID: event-log rollover can legitimately outlast 30 seconds.
+ * Recover only a demonstrably dead owner, also when another program has its
+ * process id now, or a lock that has named no process
+ * for longer than the abandonment window. Age alone never licenses stealing
+ * from a live PID: event-log rollover can legitimately outlast any window. A
+ * maker that was held up before it signed can lose its folder here, and
+ * claimLock lets it notice that before it works.
  *
  * A legacy file lock from pre-token collectors remains readable for a safe
  * cutover. It is removed only after its PID is dead (or malformed and stale).
@@ -155,18 +212,22 @@ async function removeLockDirectory(
 async function recoverAbandonedLock(
   lockPath: string,
   staleMs: number,
+  idWasReused: ReturnType<typeof ownerIdReader>,
 ): Promise<boolean> {
+  const isHeldBy = async (pid: number, ownerPath: string): Promise<boolean> =>
+    isProcessAlive(pid) && !(await idWasReused(pid, ownerPath));
   let lockStat;
   try {
-    lockStat = await stat(lockPath);
+    // The lock itself, never what it leads to: a link is no lock that Seorak made.
+    lockStat = await lstat(lockPath);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 
   if (!lockStat.isDirectory()) {
-    const pid = await readOwnerPid(lockPath);
+    const pid = lockStat.isSymbolicLink() ? null : await readOwnerPid(lockPath);
     if (pid !== null) {
-      if (isProcessAlive(pid)) return false;
+      if (await isHeldBy(pid, lockPath)) return false;
       try {
         await unlink(lockPath);
         return true;
@@ -174,7 +235,7 @@ async function recoverAbandonedLock(
         return (error as NodeJS.ErrnoException).code === "ENOENT";
       }
     }
-    if (Date.now() - lockStat.mtimeMs <= staleMs) return false;
+    if (Math.abs(Date.now() - lockStat.mtimeMs) <= staleMs) return false;
     try {
       await unlink(lockPath);
       return true;
@@ -192,9 +253,10 @@ async function recoverAbandonedLock(
 
   let sawDeadOwner = false;
   for (const entry of entries) {
-    const pid = await readOwnerPid(join(lockPath, entry));
+    const ownerPath = join(lockPath, entry);
+    const pid = await readOwnerPid(ownerPath);
     if (pid === null) continue;
-    if (isProcessAlive(pid)) return false;
+    if (await isHeldBy(pid, ownerPath)) return false;
     sawDeadOwner = true;
   }
   if (!sawDeadOwner) {
@@ -205,55 +267,79 @@ async function recoverAbandonedLock(
   return removeLockDirectory(lockPath, entries);
 }
 
+/**
+ * Make the lock folder, sign it, and only then look whether the lock is ours. It
+ * is when our file is the only one in the folder. Whoever was held up between
+ * making and signing may find that its folder was taken away, or that it has
+ * signed its successor's. It then takes its own file back and answers false.
+ * Every process signs before it looks, so of two in one folder at least one
+ * sees the other.
+ */
+async function claimLock(lockPath: string, owner: LockOwner): Promise<string | null> {
+  const ownerName = `${LOCK_OWNER_PREFIX}${owner.pid}.${owner.token}${LOCK_OWNER_SUFFIX}`;
+  const ownerPath = join(lockPath, ownerName);
+  try {
+    await mkdir(lockPath, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return null;
+  }
+  let alone = false;
+  try {
+    const handle = await open(ownerPath, "wx", 0o600);
+    try {
+      // Deliberately not fsynced. Contenders read the owner through the page
+      // cache, so it is visible the moment the write returns, crashed process
+      // or not. Only a power loss can lose it, and recovery already treats an
+      // empty or missing owner as abandoned after half a minute at most, which
+      // after a reboot has in practice already passed. On macOS this sync was
+      // an F_FULLFSYNC, about 6 ms per append and stronger than the plain
+      // fsync SQLite gives the event it guards.
+      await handle.writeFile(JSON.stringify(owner), "utf8");
+    } finally {
+      await handle.close();
+    }
+    // Only owners count. Some disks put a file of their own beside each new one.
+    const owners = (await readdir(lockPath)).filter((name) => name.startsWith(LOCK_OWNER_PREFIX));
+    alone = owners.length === 1 && owners[0] === ownerName;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  } finally {
+    if (!alone) {
+      await unlink(ownerPath).catch(() => {});
+      await rmdir(lockPath).catch(() => {});
+    }
+  }
+  return alone ? ownerPath : null;
+}
+
 async function acquireLock(
-  paths: EventLogPathContext,
+  paths: LockPaths,
   options: EventLogLockOptions,
 ): Promise<{ ownerPath: string }> {
   const waitMs = Math.max(0, options.waitMs ?? LOCK_WAIT_MS);
   const retryMs = Math.max(1, options.retryMs ?? LOCK_RETRY_MS);
   const staleMs = Math.max(0, options.staleMs ?? LOCK_STALE_MS);
-  const deadline = Date.now() + waitMs;
+  // Not the clock on the wall, which can be set back while a hook waits.
+  const deadline = performance.now() + waitMs;
+  const idWasReused = ownerIdReader();
   await mkdir(paths.directory, { recursive: true, mode: 0o700 });
 
-  while (true) {
-    const token = randomUUID();
-    const ownerPath = join(
-      paths.lock,
-      `${LOCK_OWNER_PREFIX}${token}${LOCK_OWNER_SUFFIX}`,
-    );
-    try {
-      await mkdir(paths.lock, { mode: 0o700 });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EEXIST") throw error;
-      if (await recoverAbandonedLock(paths.lock, staleMs)) continue;
-      if (Date.now() >= deadline) {
-        throw new EventLogLockTimeoutError(paths.lock, waitMs);
-      }
-      await delay(retryMs);
-      continue;
-    }
-
-    const owner: LockOwner = {
+  for (let late = false; ; ) {
+    const ownerPath = await claimLock(paths.lock, {
       version: 1,
       pid: process.pid,
-      token,
+      token: randomUUID(),
       at: Date.now(),
-    };
-    try {
-      const handle = await open(ownerPath, "wx", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(owner), "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      return { ownerPath };
-    } catch (error) {
-      await unlink(ownerPath).catch(() => {});
-      await rmdir(paths.lock).catch(() => {});
-      throw error;
+    });
+    if (ownerPath !== null) return { ownerPath };
+    const freed = await recoverAbandonedLock(paths.lock, staleMs, idWasReused);
+    // Whoever frees the lock when its time is up may try once more, not for ever.
+    if (performance.now() >= deadline) {
+      if (late || !freed) throw new EventLogLockTimeoutError(paths.lock, waitMs);
+      late = true;
     }
+    if (!freed) await delay(retryMs);
   }
 }
 
@@ -283,7 +369,7 @@ async function releaseLock(
 }
 
 export async function withEventLogLock<T>(
-  paths: EventLogPathContext,
+  paths: LockPaths,
   operation: () => Promise<T>,
   options: EventLogLockOptions = {},
 ): Promise<T> {
@@ -297,22 +383,61 @@ export async function withEventLogLock<T>(
   });
 }
 
+/** The end of the log: its last whole lines, and what a write that was cut short left after them. */
+export interface EventLogTail {
+  lines: string;
+  cut: Buffer;
+}
+
+/** A log that is missing or cannot be read has no end. The append that follows reports the second. */
+export function readEventLogTail(path: string): EventLogTail {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path, "r");
+    const { size } = fstatSync(descriptor);
+    const buffer = Buffer.alloc(Math.min(size, EVENT_LOG_TAIL_BYTES));
+    const read = readSync(descriptor, buffer, 0, buffer.length, size - buffer.length);
+    const bytes = buffer.subarray(0, read);
+    const end = bytes.lastIndexOf("\n") + 1;
+    return { lines: bytes.toString("utf8", 0, end), cut: bytes.subarray(end) };
+  } catch {
+    return { lines: "", cut: Buffer.alloc(0) };
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
+/**
+ * Append whole lines. What a writer needs under the lock and before its lines,
+ * it does in `text`, which is given the end of the log. A line that a full disk
+ * cut is finished when the text begins with it. Otherwise the text starts on a
+ * line of its own, so that a cut line never takes the next event with it.
+ */
 export async function appendEventLine(
-  line: string,
+  text: string | ((tail: EventLogTail) => string),
   paths: EventLogPathContext = resolveEventLogPathContext(),
   lockOptions: EventLogLockOptions = {},
-  beforeAppend?: () => void | Promise<void>,
 ): Promise<void> {
   await withEventLogLock(
     paths,
     async () => {
-      await beforeAppend?.();
-      await appendFile(paths.events, line, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
+      const tail = readEventLogTail(paths.events);
+      appendAfterTail(paths, tail, typeof text === "string" ? text : text(tail));
     },
     lockOptions,
+  );
+}
+
+/** Under the lock, and synchronous, so that a process does as little as it can between the
+ *  commit in the history and the line that repeats it. */
+function appendAfterTail(paths: EventLogPathContext, { cut }: EventLogTail, text: string): void {
+  if (text === "") return;
+  const bytes = Buffer.from(text, "utf8");
+  const finishesCut = bytes.subarray(0, cut.length).equals(cut);
+  appendFileSync(
+    paths.events,
+    finishesCut ? bytes.subarray(cut.length) : Buffer.concat([Buffer.from("\n"), bytes]),
+    { mode: 0o600 },
   );
 }
 
@@ -334,9 +459,15 @@ async function writeEventLogGeneration(
   const temporary = `${paths.generation}.${randomUUID()}.tmp`;
   await writeFile(temporary, String(generation), {
     encoding: "utf8",
+    flag: "wx",
     mode: 0o600,
   });
-  await rename(temporary, paths.generation);
+  try {
+    await rename(temporary, paths.generation);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 async function recoverAcknowledgedGenerationsUnlocked(
@@ -396,7 +527,7 @@ export interface EventLogCompactionResult {
   compacted: boolean;
   bytesReclaimed: number;
   generation: number;
-  reason?: "below-threshold" | "shipping-behind" | "attribution-behind";
+  reason?: "below-threshold" | "shipping-behind" | "attribution-behind" | "lines-owed";
 }
 
 /**
@@ -410,6 +541,11 @@ export async function compactAcknowledgedEventLog(options: {
   shippingOffset: number;
   attributionOffset: number;
   minimumBytes?: number;
+  /** The lines that stored events are owed. No later log gets them, so this one does, and it
+   *  rolls over once both have read them. */
+  linesOwed?: (tail: EventLogTail, paths: EventLogPathContext) => string;
+  /** Test hook invoked immediately after rotating the retired log aside. */
+  afterRotate?: () => void | Promise<void>;
 }): Promise<EventLogCompactionResult> {
   const paths = resolveEventLogPathContext();
   return withEventLogLock(paths, async () => {
@@ -447,6 +583,12 @@ export async function compactAcknowledgedEventLog(options: {
         reason: "attribution-behind",
       };
     }
+    const tail = readEventLogTail(paths.events);
+    const owed = options.linesOwed?.(tail, paths) ?? "";
+    if (owed !== "") {
+      appendAfterTail(paths, tail, owed);
+      return { compacted: false, bytesReclaimed: 0, generation, reason: "lines-owed" };
+    }
 
     const nextGeneration = generation + 1;
     const acknowledgedPath = acknowledgedEventLogPath(
@@ -454,17 +596,22 @@ export async function compactAcknowledgedEventLog(options: {
       nextGeneration,
     );
     await rename(paths.events, acknowledgedPath);
+    await options.afterRotate?.();
+    // Every byte in acknowledgedPath is already acknowledged by both durable
+    // consumers, and acknowledgedPath is the durable commit marker for
+    // nextGeneration. Never unlink paths.events or move acknowledgedPath back
+    // over it: a concurrent writer may have already appended new events there,
+    // and recoverAcknowledgedEventLogs deterministically finishes generation
+    // advancement and cleanup if a later step fails.
+    await writeEventLogGeneration(paths, nextGeneration);
     try {
       await writeFile(paths.events, "", {
         encoding: "utf8",
         flag: "wx",
         mode: 0o600,
       });
-      await writeEventLogGeneration(paths, nextGeneration);
     } catch (error) {
-      await unlink(paths.events).catch(() => {});
-      await rename(acknowledgedPath, paths.events).catch(() => {});
-      throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
     await unlink(acknowledgedPath).catch(() => {});
     return {

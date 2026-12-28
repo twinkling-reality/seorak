@@ -7,10 +7,11 @@
  * the default-OFF `fileLabels` capture toggle.
  */
 import { createHash } from "node:crypto";
-import { basename, dirname } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { FileCategory, FileLanguage } from "@seorak/types";
 import { deriveFileLanguage } from "./file-language.ts";
-import { readOrCreateSalt } from "./git.ts";
+import { readOrCreateSalt } from "./salt.ts";
 
 export interface FileIdentity {
   fileId: string;
@@ -89,6 +90,32 @@ export function deriveFileCategory(path: string): FileCategory {
 }
 
 /**
+ * Canonicalize an absolute path through `realpathSync.native` so symlinked roots
+ * (such as `/tmp` -> `/private/tmp` or `/var` -> `/private/var` on macOS) hash
+ * identically to `git rev-parse --show-toplevel` paths in `commit-watcher.ts`.
+ * When the target file or leaf subdirectories do not exist yet or were deleted,
+ * climb to the nearest existing ancestor directory and join the remaining tail.
+ */
+export function canonicalizeFilePath(rawPath: string): string {
+  if (!isAbsolute(rawPath)) return rawPath;
+  let current = resolve(rawPath);
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync.native(current);
+      return tail.length === 0 ? real : join(real, ...tail.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return resolve(rawPath);
+      }
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
  * Derive the salted file identity of an edit-family call. Returns undefined —
  * never a partial — for non-edit tools and payloads without a usable path, so
  * absence keeps meaning "not an attributable edit".
@@ -97,31 +124,42 @@ export function deriveFileIdentity(
   toolName: string | undefined,
   toolInput: Record<string, unknown> | undefined,
   withLabels: boolean,
+  cwd?: string,
 ): FileIdentity | undefined {
   if (!toolName || !toolInput) return undefined;
   const pathKey = EDIT_FAMILY_PATH_KEYS[toolName];
   if (!pathKey) return undefined;
-  const path = toolInput[pathKey];
-  if (typeof path !== "string" || path.length === 0) return undefined;
-  return fileIdentityForPath(path, withLabels);
+  const rawPath = toolInput[pathKey];
+  if (typeof rawPath !== "string" || rawPath.length === 0) return undefined;
+  const resolved = isAbsolute(rawPath)
+    ? rawPath
+    : cwd && isAbsolute(cwd)
+      ? resolve(cwd, rawPath)
+      : rawPath;
+  return fileIdentityForPath(resolved, withLabels);
+}
+
+/** The id of a file by a path that is known to have no link in it, without a look at the disk. */
+export function fileIdOf(path: string): string {
+  return saltedId(readOrCreateSalt(), path);
 }
 
 /**
- * The path-level identity derivation both adapters share: Claude reaches it
- * through the tool-name → path-key table above; the Codex adapter calls it
- * directly with a `patch_apply_end.changes` key (an absolute path, read here
- * and discarded). Same salt, same recipe, so "file
- * heat" means one thing across tools.
+ * The path-level identity derivation all adapters share: Claude reaches it
+ * through the tool-name -> path-key table above; tailing and hook adapters call
+ * it directly with a resolved path (read here, canonicalized, and discarded).
+ * Same salt, same recipe, so file heat and git attribution match across tools.
  */
 export function fileIdentityForPath(path: string, withLabels: boolean): FileIdentity {
+  const canonical = canonicalizeFilePath(path);
   const salt = readOrCreateSalt();
-  const dir = dirname(path);
-  const language = deriveFileLanguage(path);
+  const dir = dirname(canonical);
+  const language = deriveFileLanguage(canonical);
   return {
-    fileId: saltedId(salt, path),
+    fileId: saltedId(salt, canonical),
     dirId: saltedId(salt, dir),
-    fileCategory: deriveFileCategory(path),
+    fileCategory: deriveFileCategory(canonical),
     ...(language !== undefined ? { fileLanguage: language } : {}),
-    ...(withLabels ? { fileLabel: basename(path), dirLabel: basename(dir) } : {}),
+    ...(withLabels ? { fileLabel: basename(canonical), dirLabel: basename(dir) } : {}),
   };
 }

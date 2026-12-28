@@ -31,15 +31,29 @@ function formatThresholdValue(
   if (key === 'longSessionMinutes' || key === 'wentColdMinutes') return `${bound} min`;
   if (key === 'stuckLoopRepeatedToolCalls') return `${bound} repeats`;
   if (key === 'stuckLoopErroredToolCalls') return `${bound} failed retries`;
+  if (key === 'fullMachineLoadMultiplier') {
+    return bound === 1 ? 'load at one full set of cores' : `load at ${bound}x cores`;
+  }
+  if (key === 'heavyCommandMinCores') return `a ${bound}-core command`;
+  if (key === 'machineMemoryReserveGiB') return `${bound} GiB memory reserve`;
+  if (key === 'machineSwapGrowthMiBPerMin') return `${bound} MiB/min swap growth`;
+  if (key === 'staleVerificationEdits') {
+    return `${bound} unverified ${bound === 1 ? 'edit' : 'edits'}`;
+  }
+  if (key === 'accountQuotaWarningPercent') return `${bound}% warning`;
+  if (key === 'accountQuotaCriticalPercent') return `${bound}% critical`;
+  if (key === 'projectSpendSharePercent') return `${bound}% of daily spend`;
+  if (key === 'sessionTokenBudgetK') return `${bound}k tokens`;
   return `${bound}${unit ? ` ${unit}` : ''}`;
 }
 
-/** All eight watch limits for the detail panel, in catalog display order. */
+/** All catalog watch limits for the detail panel, in catalog display order. */
 export function thresholdCards(thresholds: InterventionThresholds): ThresholdCard[] {
   return SIGNAL_IDS.map((kind) => {
     const meta = SIGNAL_CATALOG[kind];
-    // A signal with two thresholds (stuck_loop: failed-retries OR repeats) trips
-    // on EITHER, so join with "or" — never a middot (no `·` in dashboard copy).
+    // stuck_loop trips on EITHER threshold ("or"); full_machine requires BOTH
+    // load >= multiplier AND command >= minCores ("and"). Never use a middot.
+    const joiner = kind === 'full_machine' ? ' and ' : ' or ';
     const value =
       meta.thresholds.length === 0
         ? 'Event-driven'
@@ -48,7 +62,7 @@ export function thresholdCards(thresholds: InterventionThresholds): ThresholdCar
               const bound = thresholds[t.key] ?? t.default;
               return formatThresholdValue(t.key, t.unit, bound);
             })
-            .join(' or ');
+            .join(joiner);
     return {
       kind,
       label: meta.label,

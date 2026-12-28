@@ -14,9 +14,17 @@ export type SignalId =
   | "long_session"
   | "stuck_loop"
   | "went_cold"
+  | "full_machine"
+  | "machine_memory"
+  | "file_collision"
+  | "stale_verification"
   | "session_ended"
   | "daily_cost_cap"
-  | "first_error";
+  | "first_error"
+  | "project_spend_share"
+  | "token_budget"
+  | "account_quota_high"
+  | "account_quota_reset";
 
 /** The notification interruption level a fired signal carries onto its push
  *  (the subset of the `@mobile-surfaces` notification slice enum Seorak uses).
@@ -40,12 +48,17 @@ export type InterruptionLevel = "passive" | "active" | "timeSensitive";
 export interface Intervention {
   /** The signal that fired — the discriminator, identical to its `SignalId`. */
   kind: SignalId;
+  /** Joined `SessionId` when session-attributed, or `""` for cross-session
+   *  (`daily_cost_cap`), whole-machine (`machine_memory`), and unlogged
+   *  (`full_machine`) fires. */
   sessionId: SessionId;
-  /** Repo display label (basename) — the notification TITLE. "All projects" for
-   *  the cross-project `daily_cost_cap`, which is not scoped to one repo. */
+  /** Repo display label (basename), the notification TITLE. "All projects" for
+   *  the cross-project `daily_cost_cap`, or "This machine" for `machine_memory`
+   *  and outside-repository `full_machine` fires. */
   project: string;
-  /** Salted per-repo id — the per-project mute/override keying id (never a path).
-   *  Empty for `daily_cost_cap` (it spans every project). */
+  /** Salted per-repo id, the per-project mute/override keying id (never a path).
+   *  Empty for `daily_cost_cap`, `machine_memory`, or an outside-repository
+   *  `full_machine` fire. */
   repoId: string;
   triggeredAt: IsoTimestamp;
   /** Human signal name ("Cost spike") — the catalog `label`, rendered as the
@@ -95,6 +108,28 @@ export interface InterventionThresholds {
   /** Total measured spend across ALL projects today past which `daily_cost_cap`
    *  fires once per calendar day. An aggregate bound, never per-session. */
   dailyCostCapUsd: number;
+  /** Load-average multiple of logical CPU cores (`load1m >= multiplier * cpuCores`)
+   *  at or past which the machine counts as already full when a heavy command starts. */
+  fullMachineLoadMultiplier: number;
+  /** Sustained CPU core consumption at or above which a command counts as heavy
+   *  for `full_machine` evaluation. */
+  heavyCommandMinCores: number;
+  /** Minimum available-memory reserve floor in GiB used by `machine_memory`
+   *  (matches `DEFAULT_CAPACITY_SETTINGS.memoryReserveMinBytes`). */
+  machineMemoryReserveGiB: number;
+  /** 10-minute swap growth rate in MiB/min past which `machine_memory` fires
+   *  (matches `DEFAULT_CAPACITY_SETTINGS.swapGrowthBytesPerMinute`). */
+  machineSwapGrowthMiBPerMin: number;
+  /** A receipt's `unverifiedEditsAfterCheck` at or above which `stale_verification` fires. */
+  staleVerificationEdits: number;
+  /** Warning utilization percent (5h or 7d) at or past which `account_quota_high` fires. */
+  accountQuotaWarningPercent: number;
+  /** Critical utilization percent (5h or 7d) at or past which `account_quota_high` escalates. */
+  accountQuotaCriticalPercent: number;
+  /** Share (%) of today's measured spend across 2+ projects at or past which `project_spend_share` fires. */
+  projectSpendSharePercent: number;
+  /** Single-session token budget (thousands of tokens) at or past which `token_budget` fires. */
+  sessionTokenBudgetK: number;
 }
 
 export const DEFAULT_THRESHOLDS: InterventionThresholds = {
@@ -105,4 +140,13 @@ export const DEFAULT_THRESHOLDS: InterventionThresholds = {
   stuckLoopErroredToolCalls: 3,
   wentColdMinutes: 10,
   dailyCostCapUsd: 20,
+  fullMachineLoadMultiplier: 1,
+  heavyCommandMinCores: 2,
+  machineMemoryReserveGiB: 4,
+  machineSwapGrowthMiBPerMin: 256,
+  staleVerificationEdits: 1,
+  accountQuotaWarningPercent: 85,
+  accountQuotaCriticalPercent: 95,
+  projectSpendSharePercent: 70,
+  sessionTokenBudgetK: 500,
 };

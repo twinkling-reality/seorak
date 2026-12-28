@@ -207,7 +207,7 @@ describe('buildAgentsNarrative', () => {
     expect(text).toContain('Codex stays in seorak; Claude Code roams both.');
     const reach = noteById(n, 'reach')!;
     expect(reach.section).toBe('where');
-    expect(reach.citations).toContain('Claude Code ran in seorak and chinmeister');
+    expect(reach.citations).toContain('Claude Code ran in seorak and billing-api');
     expect(reach.citations).toContain('Codex ran in seorak');
   });
 
@@ -222,7 +222,7 @@ describe('buildAgentsNarrative', () => {
         ],
       },
       {
-        project: 'chinmeister',
+        project: 'billing-api',
         repoId: 'r-2',
         byAgent: [
           agent('claude-code', { sessions: 5, toolCalls: 10 }),
@@ -303,6 +303,6 @@ describe('edit-volume rounding edge', () => {
     expect(text).not.toContain('100% of edit volume');
     expect(text).not.toContain('other 0%');
     expect(text).toContain('nearly all edit volume');
-    expect(text).toContain('Codex wrote 2 of the 70,492 measured lines.');
+    expect(text).toContain(`Codex wrote 2 of the ${(70_492).toLocaleString()} measured lines.`);
   });
 });

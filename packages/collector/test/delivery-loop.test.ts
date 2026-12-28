@@ -198,7 +198,7 @@ describe("EventDeliveryLoop", () => {
     let shutdownResolved = false;
     const shutdown = loop.trigger().then(() => {
       shutdownResolved = true;
-      loop.stop();
+      return loop.stop();
     });
     await Promise.resolve();
     expect(shutdownResolved).toBe(false);
@@ -207,6 +207,32 @@ describe("EventDeliveryLoop", () => {
     await Promise.all([active, shutdown]);
     expect(drain).toHaveBeenCalledTimes(2);
     expect(shutdownResolved).toBe(true);
+  });
+
+  it("starts no drain once it was stopped, and has stopped when the one at work is over", async () => {
+    let release: (() => void) | undefined;
+    const first = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const drain = vi.fn(async () => {
+      await first;
+      return caughtUp;
+    });
+    const loop = new EventDeliveryLoop({ drain, persistStatus: async () => {} });
+
+    void loop.trigger();
+    void loop.trigger();
+    let stopped = false;
+    const stopping = loop.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(stopped).toBe(false);
+
+    release!();
+    await stopping;
+    await loop.trigger();
+    expect(drain).toHaveBeenCalledTimes(1);
   });
 
   it("turns a pre-network drain exception into a scheduled retry", async () => {

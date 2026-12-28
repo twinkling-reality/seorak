@@ -13,7 +13,7 @@ import {
 // reached through the Vite `/api` proxy in dev (see vite.config.ts). Reads carry
 // the owner-lock access token as `Authorization: Bearer <token>` when one is
 // stored (AUTH-OWNER-LOCK.md); an open worker ignores it. No profile/URL
-// resolution (that was the chinmeister multi-tenant client and is intentionally
+// resolution (that was an earlier multi-tenant prototype and is intentionally
 // gone). These tests pin the real surface.
 
 function okJson(body, { status = 200, etag = null, cacheStatus = null } = {}) {

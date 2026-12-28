@@ -9,13 +9,13 @@ import { useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePollingStore, setOverviewRange } from '../lib/stores/polling.js';
 import {
+  createEmptyOverview,
   type Intervention,
   type OverviewSnapshot,
 } from '../lib/apiSchemas.js';
 import type { DataStatus } from '../lib/stores/pollingTypes.js';
 import { allowedRanges, type RangeDays } from '../views/OverviewView/overview-utils.js';
-import { getDemoData } from '../lib/demo/index.js';
-import { buildDemoInterventions } from '../lib/demo/interventions.js';
+import { useDemoBundle } from '../lib/demoLoader.js';
 import { useDemoScenario } from './useDemoScenario.js';
 import { deriveOverviewViewState, mergeLiveOverview } from './overviewViewState.js';
 
@@ -34,6 +34,7 @@ export interface UseOverviewResult {
 
 export function useOverview(rangeDays: number): UseOverviewResult {
   const demo = useDemoScenario();
+  const demoBundle = useDemoBundle(demo.active);
 
   // Keep the poll window in sync with the picker. Demo also uses this so
   // store-backed surfaces see the same range-aware fixture as the view.
@@ -63,9 +64,17 @@ export function useOverview(rangeDays: number): UseOverviewResult {
   );
 
   if (demo.active) {
+    if (demoBundle) {
+      return {
+        overview: demoBundle.getDemoData(demo.scenarioId, rangeDays).overview,
+        isLoading: false,
+        error: null,
+        isStale: false,
+      };
+    }
     return {
-      overview: getDemoData(demo.scenarioId, rangeDays).overview,
-      isLoading: false,
+      overview: overviewData ?? createEmptyOverview(rangeDays),
+      isLoading: overviewData == null,
       error: null,
       isStale: false,
     };
@@ -98,16 +107,17 @@ const NO_PROJECTS: readonly ProjectOption[] = [];
  */
 export function useProjectOptions(rangeDays: number): readonly ProjectOption[] {
   const demo = useDemoScenario();
+  const demoBundle = useDemoBundle(demo.active);
   const stored = usePollingStore((s) => s.overviewData?.usage.projects);
-  // `getDemoData` REBUILDS the whole scenario — every rollup, every series — on
+  // `getDemoData` REBUILDS the whole scenario -- every rollup, every series -- on
   // each call, so it is memoized on the scenario rather than run per render just
   // to read a project list off the result.
   const demoProjects = useMemo(
     () =>
-      demo.active
-        ? getDemoData(demo.scenarioId, rangeDays).overview.usage.projects
+      demo.active && demoBundle
+        ? demoBundle.getDemoData(demo.scenarioId, rangeDays).overview.usage.projects
         : undefined,
-    [demo.active, demo.scenarioId, rangeDays],
+    [demo.active, demoBundle, demo.scenarioId, rangeDays],
   );
   const projects = demoProjects ?? stored;
   return useMemo(
@@ -173,6 +183,7 @@ export interface UseInterventionsResult {
 
 export function useInterventions(): UseInterventionsResult {
   const demo = useDemoScenario();
+  const demoBundle = useDemoBundle(demo.active);
   const { interventions, status, overviewData } = usePollingStore(
     useShallow((s) => ({
       interventions: s.interventions,
@@ -182,10 +193,13 @@ export function useInterventions(): UseInterventionsResult {
   );
 
   if (demo.active) {
+    if (!demoBundle) {
+      return { interventions, status: overviewData ? 'ready' : 'loading' };
+    }
     const rangeDays = overviewData?.rangeDays ?? 30;
     return {
-      interventions: buildDemoInterventions(
-        getDemoData(demo.scenarioId, rangeDays).overview,
+      interventions: demoBundle.buildDemoInterventions(
+        demoBundle.getDemoData(demo.scenarioId, rangeDays).overview,
       ),
       status: 'ready',
     };

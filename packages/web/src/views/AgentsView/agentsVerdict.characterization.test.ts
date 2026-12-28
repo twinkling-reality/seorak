@@ -18,7 +18,7 @@
  * WHAT IT DOES NOT COVER: anything the fixtures do not reach. It is a regression
  * net over the branches enumerated in SCENARIOS, not a proof of total equivalence.
  */
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type {
   AgentDailyPoint,
@@ -130,7 +130,7 @@ const PROJECTS: ProjectRollup[] = [
     ],
   },
   {
-    project: 'chinmeister',
+    project: 'billing-api',
     repoId: 'r-2',
     byAgent: [
       agent('claude-code', { sessions: 3, toolCalls: 110, lines: { added: 260, removed: 80 } }),
@@ -314,7 +314,27 @@ const SCENARIOS: Scenario[] = [
   }),
 ];
 
+const originalToLocaleString = Number.prototype.toLocaleString;
+
 describe('agents verdict output, pinned over a fixture matrix', () => {
+  let localeSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+  beforeAll(() => {
+    localeSpy = vi
+      .spyOn(Number.prototype, 'toLocaleString')
+      .mockImplementation(function (
+        this: number,
+        locales?: Intl.LocalesArgument,
+        options?: Intl.NumberFormatOptions,
+      ) {
+        return originalToLocaleString.call(this, locales ?? 'en-US', options);
+      });
+  });
+
+  afterAll(() => {
+    localeSpy?.mockRestore();
+  });
+
   for (const s of SCENARIOS) {
     it(`is unchanged for: ${s.name}`, () => {
       const narrative = buildAgentsNarrative(

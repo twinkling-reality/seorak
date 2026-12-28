@@ -96,6 +96,10 @@ const DEFAULT_NOTIFY = {
     long_session: { enabled: true },
     stuck_loop: { enabled: true },
     went_cold: { enabled: true },
+    full_machine: { enabled: true },
+    machine_memory: { enabled: true },
+    file_collision: { enabled: true },
+    stale_verification: { enabled: true },
     session_ended: { enabled: false },
     daily_cost_cap: { enabled: false },
     first_error: { enabled: false },
@@ -104,7 +108,8 @@ const DEFAULT_NOTIFY = {
   perProject: {},
 };
 
-const availabilityFor = (...evidence) => deriveNotificationAvailability(evidence);
+const availabilityFor = (...evidence) =>
+  deriveNotificationAvailability(evidence, { machineLoad: true });
 const CLAUDE_AVAILABILITY = availabilityFor({
   agent: 'claude-code',
   capabilities: CAPABILITY_REGISTRY['claude-code'],
@@ -112,6 +117,8 @@ const CLAUDE_AVAILABILITY = availabilityFor({
 
 const FILE_LABELS_ARIA =
   'Show real file and folder names on your repos, basename only?';
+const GITHUB_REPOSITORY_ARIA =
+  "Share each repo's GitHub owner/name with integrations you grant repository names?";
 
 let settingsViewPromise;
 
@@ -182,13 +189,24 @@ async function loadSettingsView({
   mockFetchInterventions = vi.fn().mockResolvedValue(interventions);
   mockFetchCaptureSettings = vi
     .fn()
-    .mockResolvedValue({ lineCounts: true, gitMomentum: true, fileSignals: true, fileLabels: false });
+    .mockResolvedValue({
+      lineCounts: true,
+      gitMomentum: true,
+      fileSignals: true,
+      toolchain: true,
+      fileLabels: false,
+      repoLabels: false,
+      githubRepository: false,
+    });
   mockUpdateCaptureSettings = vi.fn((patch) =>
     Promise.resolve({
       lineCounts: true,
       gitMomentum: true,
       fileSignals: true,
+      toolchain: true,
       fileLabels: false,
+      repoLabels: false,
+      githubRepository: false,
       ...patch,
     }),
   );
@@ -314,7 +332,7 @@ describe('SettingsView', () => {
 
     expect(container.textContent).not.toContain('Not set');
     expect(container.textContent).not.toContain('Letters, numbers, and underscores. 3–20 characters.');
-    expect(container.querySelector('[aria-label="Set username"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Set Username"]')).not.toBeNull();
 
     const profileTab = container.querySelector('[data-tab="profile"]');
     expect(profileTab?.textContent).toContain('Manage');
@@ -604,7 +622,7 @@ describe('SettingsView', () => {
     await selectSettingsSection(container, 'Profile');
 
     const signOutBtn = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent.includes('Sign out'),
+      b.textContent.includes('Sign Out'),
     );
     await act(async () => {
       signOutBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -622,7 +640,7 @@ describe('SettingsView', () => {
     const { container, unmount } = renderComponent(SettingsView, {});
 
     const deleteButton = [...container.querySelectorAll('button')].find((button) =>
-      button.textContent.includes('Delete Seorak account'),
+      button.textContent.includes('Delete Seorak Account'),
     );
     expect(deleteButton).not.toBeUndefined();
     await act(async () => {
@@ -641,7 +659,7 @@ describe('SettingsView', () => {
     const { container, unmount } = renderComponent(SettingsView, {});
 
     const signOutBtn = [...container.querySelectorAll('button')].find((button) =>
-      button.textContent.includes('Sign out'),
+      button.textContent.includes('Sign Out'),
     );
     await act(async () => {
       signOutBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -668,19 +686,25 @@ describe('SettingsView', () => {
     expect(container.textContent).toContain('Alerts');
     expect(container.textContent).toContain('Notify when a session');
     expect(container.textContent).toContain('goes quiet');
+    expect(container.textContent).toContain('already-full machine');
+    expect(container.textContent).toContain('memory pressure hits critical');
+    expect(container.textContent).toContain('same file in one checkout');
+    expect(container.textContent).toContain('after its last passing check');
     expect(container.textContent).toContain('Notify when today');
-    expect(container.querySelectorAll('[data-testid="alerts-watch-row"]').length).toBe(8);
+    expect(container.textContent).toContain('outsized share of today');
+    expect(container.textContent).toContain('token volume crosses your budget');
+    expect(container.querySelectorAll('[data-testid="alerts-watch-row"]').length).toBe(16);
 
     unmount();
   });
 
   it.each([
-    ['Claude-only', CLAUDE_AVAILABILITY, 8, 0],
+    ['Claude-only', CLAUDE_AVAILABILITY, 16, 0],
     [
       'Codex-only',
       availabilityFor({ agent: 'codex', capabilities: CAPABILITY_REGISTRY.codex }),
-      5,
-      3,
+      12,
+      4,
     ],
     [
       'mixed',
@@ -688,14 +712,14 @@ describe('SettingsView', () => {
         { agent: 'codex', capabilities: CAPABILITY_REGISTRY.codex },
         { agent: 'claude-code', capabilities: CAPABILITY_REGISTRY['claude-code'] },
       ),
-      8,
+      16,
       0,
     ],
     [
       'unknown agent',
       availabilityFor({ agent: 'future-agent', capabilities: NO_CAPABILITIES }),
-      2,
-      6,
+      4,
+      12,
     ],
   ])('renders %s watch availability honestly', async (_name, notificationAvailability, available, unavailable) => {
     const SettingsView = await loadSettingsView({ notificationAvailability });
@@ -713,6 +737,25 @@ describe('SettingsView', () => {
     unmount();
   });
 
+  it('marks machine observer watches unavailable until the machine observer has reported', async () => {
+    const SettingsView = await loadSettingsView({
+      notificationAvailability: deriveNotificationAvailability([
+        { agent: 'claude-code', capabilities: CAPABILITY_REGISTRY['claude-code'] },
+      ]),
+    });
+    const { container, unmount } = renderComponent(SettingsView, {});
+    await selectSettingsSection(container, 'Alerts');
+    await flushEffects();
+
+    expect(container.querySelectorAll('[data-availability="available"]')).toHaveLength(14);
+    expect(container.querySelectorAll('[data-availability="unavailable"]')).toHaveLength(2);
+    expect(container.textContent).toContain(
+      'No machine load reading has arrived from the collector yet, so this watch cannot fire.',
+    );
+
+    unmount();
+  });
+
   it('fails closed while agent availability is still unknown', async () => {
     const SettingsView = await loadSettingsView({
       notificationAvailability: deriveNotificationAvailability([]),
@@ -721,8 +764,8 @@ describe('SettingsView', () => {
     await selectSettingsSection(container, 'Alerts');
     await flushEffects();
 
-    expect(container.querySelectorAll('[data-availability="unknown"]')).toHaveLength(8);
-    expect(container.querySelectorAll('[data-availability="unknown"] button:disabled')).toHaveLength(8);
+    expect(container.querySelectorAll('[data-availability="unknown"]')).toHaveLength(16);
+    expect(container.querySelectorAll('[data-availability="unknown"] button:disabled')).toHaveLength(16);
     expect(container.textContent).toContain(
       'Watch availability appears after Seorak captures an agent session.',
     );
@@ -831,6 +874,69 @@ describe('SettingsView', () => {
     unmount();
   });
 
+  it('rejects global AlertThresholdBound edits below SignalThresholdMeta.min and re-seeds', async () => {
+    const SettingsView = await loadSettingsView();
+    const { container, unmount } = renderComponent(SettingsView, {});
+    await selectSettingsSection(container, 'Alerts');
+    await flushEffects();
+
+    const staleInput = container.querySelector(
+      'input[aria-label="Stale verification Unverified edits"]',
+    );
+    expect(staleInput).not.toBeNull();
+    expect(staleInput.min).toBe('1');
+    const initialValue = staleInput.value;
+
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    ).set;
+    await act(async () => {
+      setter.call(staleInput, '0.5');
+      staleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      staleInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      staleInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      staleInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await flushEffects();
+
+    expect(staleInput.value).toBe(initialValue);
+    expect(mockUpdateNotificationSettings).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('filters uncustomized archived projects while rendering orphaned perProject overrides', async () => {
+    const SettingsView = await loadSettingsView({
+      projects: [
+        { project: 'seorak', repoId: 'r_live' },
+        { project: 'archived-idle', repoId: 'r_arch_idle', archived: true },
+        { project: 'archived-muted', repoId: 'r_arch_muted', archived: true },
+      ],
+      notify: {
+        ...DEFAULT_NOTIFY,
+        perProject: {
+          r_arch_muted: { muted: true },
+          '98765432abcdef00': { muted: false, overrides: { cost_spike: { enabled: false } } },
+        },
+      },
+    });
+    const { container, unmount } = renderComponent(SettingsView, {});
+    await selectSettingsSection(container, 'Alerts');
+    await flushEffects();
+
+    const rows = [...container.querySelectorAll('[data-testid="alerts-project-row"]')];
+    const text = rows.map((r) => r.textContent ?? '').join(' | ');
+    expect(text).toContain('seorak');
+    expect(text).not.toContain('archived-idle');
+    expect(text).toContain('archived-muted');
+    expect(text).toContain('98765432');
+
+    unmount();
+  });
+
   it('renders alert controls in demo with local-only toggles', async () => {
     const SettingsView = await loadSettingsView({ demo: true });
     const { container, unmount } = renderComponent(SettingsView, {});
@@ -886,7 +992,7 @@ describe('SettingsView', () => {
     await flushEffects();
 
     expect(container.querySelector('[data-testid="capture-controls"]')).not.toBeNull();
-    expect(container.querySelectorAll('[data-testid="capture-toggle-row"]').length).toBe(4);
+    expect(container.querySelectorAll('[data-testid="capture-toggle-row"]').length).toBe(7);
     expect(container.textContent).not.toContain('Raw file names');
 
     unmount();
@@ -911,6 +1017,24 @@ describe('SettingsView', () => {
     expect(
       container.querySelector(`[aria-label="${FILE_LABELS_ARIA}"]`).getAttribute('aria-checked'),
     ).toBe('true');
+
+    unmount();
+  });
+
+  it('offers the GitHub repository opt-in, off by default, and round-trips it', async () => {
+    const SettingsView = await loadSettingsView();
+    const { container, unmount } = renderComponent(SettingsView, {});
+    await selectSettingsSection(container, 'Capture');
+    await flushEffects();
+
+    const toggle = container.querySelector(`[aria-label="${GITHUB_REPOSITORY_ARIA}"]`);
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flushEffects();
+    expect(mockUpdateCaptureSettings).toHaveBeenCalledWith({ githubRepository: true });
 
     unmount();
   });
@@ -956,7 +1080,7 @@ describe('SettingsView', () => {
     // `?section=` pointing elsewhere in the shared jsdom URL.
     await selectSettingsSection(container, 'Profile');
 
-    expect(container.textContent).not.toContain('Private integrations');
+    expect(container.textContent).not.toContain('Private Integrations');
     // The rest of Profile is untouched: this withholds one panel, not the tab.
     expect(container.querySelector('[data-tab="profile"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit username"]')).not.toBeNull();
@@ -971,7 +1095,7 @@ describe('SettingsView', () => {
     await flushEffects();
     await selectSettingsSection(container, 'Profile');
 
-    expect(container.textContent).toContain('Private integrations');
+    expect(container.textContent).toContain('Private Integrations');
 
     unmount();
   });
@@ -987,7 +1111,7 @@ describe('SettingsView', () => {
     await flushEffects();
     await selectSettingsSection(container, 'Profile');
 
-    expect(container.textContent).toContain('Private integrations');
+    expect(container.textContent).toContain('Private Integrations');
 
     unmount();
   });
@@ -999,8 +1123,8 @@ describe('SettingsView', () => {
 
     const captureTab = container.querySelector('[data-tab="capture"]');
     const alertsTab = container.querySelector('[data-tab="alerts"]');
-    expect(captureTab?.textContent).toContain('3 of 4 on');
-    expect(alertsTab?.textContent).toContain('5 of 8 on');
+    expect(captureTab?.textContent).toContain('4 of 7 on');
+    expect(alertsTab?.textContent).toContain('9 of 16 on');
 
     unmount();
   });

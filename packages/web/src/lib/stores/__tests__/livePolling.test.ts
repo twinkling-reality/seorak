@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock the network + demo gate so we drive pollLiveOnce deterministically. The
 // store imports these by specifier; vitest matches the resolved module id.
@@ -12,7 +12,14 @@ vi.mock('../../demoMode.js', async (importActual) => {
   return { ...actual, isDemoActive: vi.fn(() => false) };
 });
 
-import { nextLiveDelay, pollLiveOnce, pollingActions, resetPollingState } from '../polling.js';
+import {
+  nextLiveDelay,
+  pollLiveOnce,
+  pollingActions,
+  resetPollingState,
+  startPolling,
+  stopPolling,
+} from '../polling.js';
 import { LIVE_POLL_MS, LIVE_IDLE_POLL_MS } from '../../constants.js';
 import { fetchLive } from '../../api.js';
 import { isDemoActive } from '../../demoMode.js';
@@ -56,6 +63,51 @@ describe('nextLiveDelay — adaptive cadence (§ADR-006)', () => {
     expect(nextLiveDelay(true, 3)).toBe(LIVE_POLL_MS * 8);
     expect(nextLiveDelay(true, 9)).toBe(LIVE_POLL_MS * 8); // still capped
     expect(nextLiveDelay(false, 5)).toBe(LIVE_IDLE_POLL_MS * 8);
+  });
+});
+
+describe('the /live loop - what counts as live', () => {
+  beforeEach(() => {
+    // The page's clock is a day off on purpose: the age of a wait is the board's own.
+    vi.useFakeTimers({ now: new Date('2026-06-09T10:00:00.000Z') });
+  });
+  afterEach(() => {
+    stopPolling();
+    vi.useRealTimers();
+  });
+
+  /** How long the loop waits after a poll that answered with this board. */
+  async function delayAfter(live: unknown[]): Promise<number> {
+    mockFetchLive.mockResolvedValue({ generatedAt: '2026-06-08T10:35:00.000Z', live });
+    startPolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockFetchLive).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS);
+    if (mockFetchLive.mock.calls.length === 2) return LIVE_POLL_MS;
+    await vi.advanceTimersByTimeAsync(LIVE_IDLE_POLL_MS - LIVE_POLL_MS - 1);
+    expect(mockFetchLive).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockFetchLive).toHaveBeenCalledTimes(2);
+    return LIVE_IDLE_POLL_MS;
+  }
+  const waitingSince = (lastEventAt: string) =>
+    summary({ sessionId: 's2', awaitingInput: true, lastEventAt });
+
+  it('asks slowly when no session is open', async () => {
+    expect(await delayAfter([])).toBe(LIVE_IDLE_POLL_MS);
+  });
+
+  it('asks slowly when the only session has waited for 30 minutes', async () => {
+    expect(await delayAfter([waitingSince('2026-06-08T10:05:00.000Z')])).toBe(LIVE_IDLE_POLL_MS);
+  });
+
+  it('asks fast while a wait is younger than 30 minutes', async () => {
+    expect(await delayAfter([waitingSince('2026-06-08T10:05:00.001Z')])).toBe(LIVE_POLL_MS);
+  });
+
+  it('asks fast while a session works beside an old wait', async () => {
+    const board = [waitingSince('2026-06-07T12:00:00.000Z'), summary()];
+    expect(await delayAfter(board)).toBe(LIVE_POLL_MS);
   });
 });
 

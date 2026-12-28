@@ -8,6 +8,7 @@ import type {
   AgentOutcomeRollup,
   ResolvedSessionCapabilities,
 } from '@seorak/types';
+import { usagePartialSchema } from './usage-partial.js';
 
 export const sessionCapabilitiesSchema: z.ZodType<ResolvedSessionCapabilities> = z.object({
   hasTokens: z.boolean(),
@@ -36,10 +37,14 @@ export const sessionCapabilitiesSchema: z.ZodType<ResolvedSessionCapabilities> =
   // still fails the current contract.
   usageWindow: z.preprocess(
     (value) =>
-      value === undefined || value === 'count' || value === 'ratio' || value === 'none'
+      value === undefined ||
+      value === 'count' ||
+      value === 'ratio' ||
+      value === 'both' ||
+      value === 'none'
         ? value
         : 'none',
-    z.enum(['count', 'ratio', 'none']),
+    z.enum(['count', 'ratio', 'both', 'none']),
   ),
 }) as unknown as z.ZodType<ResolvedSessionCapabilities>;
 
@@ -55,6 +60,7 @@ export const agentRollupSchema: z.ZodType<AgentRollup> = z.object({
   toolCalls: z.number(),
   tokensTotal: z.number(),
   costUsd: z.number().nullable(),
+  partial: usagePartialSchema.optional(),
   // Edit-tool line volume; null until in-window rows for this agent carry the
   // derivation. Fairest cross-tool compare (multi-tool.md Appendix A).
   lines: z
@@ -110,6 +116,7 @@ export const agentDailyPointSchema: z.ZodType<AgentDailyPoint> = z.object({
     .object({ added: z.number(), removed: z.number() })
     .nullable(),
   tokensTotal: z.number().nullable(),
+  partial: usagePartialSchema.optional(),
 });
 
 export const agentModelRollupSchema: z.ZodType<AgentModelRollup> = z.object({
@@ -118,6 +125,7 @@ export const agentModelRollupSchema: z.ZodType<AgentModelRollup> = z.object({
   calls: z.number(),
   tokensTotal: z.number(),
   costUsd: z.number().nullable(),
+  partial: usagePartialSchema.optional(),
 }) as unknown as z.ZodType<AgentModelRollup>;
 
 export const agentCoverageSchema: z.ZodType<AgentCoverage> = z.object({

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 
 import { DetailView, type DetailTabDef } from '../../../components/DetailView/index.js';
 import RangePills from '../../../components/RangePills/RangePills.jsx';
@@ -12,8 +12,13 @@ import { formatScope, type RangeDays } from '../overview-utils.js';
 import { DirectoriesPanel } from './panels/DirectoriesPanel.js';
 import { FilesPanel } from './panels/FilesPanel.js';
 import { GitPanel } from './panels/GitPanel.js';
+import { fmtRatio } from '../../../lib/performanceFormat.js';
 
-const CODEBASE_TABS = ['files', 'directories', 'git'] as const;
+const ExplorationPanel = lazy(() =>
+  import('./panels/ExplorationPanel.js').then((m) => ({ default: m.ExplorationPanel })),
+);
+
+const CODEBASE_TABS = ['files', 'directories', 'exploration', 'git'] as const;
 type CodebaseTab = (typeof CODEBASE_TABS)[number];
 
 function isCodebaseTab(value: string | null | undefined): value is CodebaseTab {
@@ -61,6 +66,11 @@ export default function CodebaseDetailView({
       value: dirCount > 0 ? fmtCount(dirCount) : '--',
     },
     {
+      id: 'exploration',
+      label: 'Exploration',
+      value: fmtRatio(overview.performance.exploration.readsPerEdit),
+    },
+    {
       id: 'git',
       // Names the number, not the tool that produced it ("23 git" reads as nothing).
       label: 'Commits',
@@ -88,6 +98,11 @@ export default function CodebaseDetailView({
       {activeTab === 'files' && <FilesPanel overview={overview} />}
       {activeTab === 'directories' && (
         <DirectoriesPanel overview={overview} showCrossRepo={showCrossRepo} />
+      )}
+      {activeTab === 'exploration' && (
+        <Suspense fallback={null}>
+          <ExplorationPanel overview={overview} showCrossRepo={showCrossRepo} />
+        </Suspense>
       )}
       {activeTab === 'git' && <GitPanel overview={overview} />}
     </DetailView>

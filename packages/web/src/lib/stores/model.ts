@@ -37,13 +37,22 @@ export type ModelRangeDays = OverviewRangeDays;
 interface ModelStoreState {
   snapshot: DeveloperModelSnapshot | null;
   status: DataStatus;
+  /** True while a scope/range refetch is in flight with a prior snapshot still visible. */
+  isUpdating: boolean;
   /** HARD error string: set ONLY when there is no snapshot to show. Once we hold a
    *  snapshot a failed refresh degrades to `status: 'stale'` with `error: null`. */
   error: string | null;
 }
 
-interface InternalModelState {
+const MAX_MODEL_SCOPES = 6;
+
+interface CachedModelEntry {
+  snapshot: DeveloperModelSnapshot;
   etag: string | null;
+  status: DataStatus;
+}
+
+interface InternalModelState {
   scopeKey: string | null;
   rangeDays: ModelRangeDays;
   repoId: string | null;
@@ -53,25 +62,47 @@ interface InternalModelState {
   inFlightScope: string | null;
   /** One-shot guard so the idle prefetch fires at most once per session. */
   prefetched: boolean;
+  /** Bounded multi-scope LRU cache so Compare repo-scoped reads never evict the
+   *  global portrait and range switches revalidate via 304 instantly. */
+  cache: Map<string, CachedModelEntry>;
 }
 
 function createInternalModelState(): InternalModelState {
   return {
-    etag: null,
     scopeKey: null,
     rangeDays: MODEL_DEFAULT_RANGE_DAYS,
     repoId: null,
     abort: null,
     inFlightScope: null,
     prefetched: false,
+    cache: new Map(),
   };
 }
 
 const internal = createInternalModelState();
 
+function touchCacheEntry(key: string): CachedModelEntry | undefined {
+  const hit = internal.cache.get(key);
+  if (!hit) return undefined;
+  internal.cache.delete(key);
+  internal.cache.set(key, hit);
+  return hit;
+}
+
+function writeCacheEntry(key: string, entry: CachedModelEntry): void {
+  internal.cache.delete(key);
+  internal.cache.set(key, entry);
+  while (internal.cache.size > MAX_MODEL_SCOPES) {
+    const oldest = internal.cache.keys().next().value;
+    if (oldest === undefined) break;
+    internal.cache.delete(oldest);
+  }
+}
+
 const modelStore = createStore<ModelStoreState>(() => ({
   snapshot: null,
   status: 'idle',
+  isUpdating: false,
   error: null,
 }));
 
@@ -118,10 +149,8 @@ export async function fetchModel(
   if (!opts.force && internal.inFlightScope === scopeKey) return;
 
   const scopeChanged = internal.scopeKey !== scopeKey;
-  // A different scope is a different body → the old ETag would 304 us into keeping
-  // the previous scope's snapshot. Drop it so this fetch pulls the new body; the
-  // prior snapshot stays visible (no flash to loading) until the new one lands.
-  if (scopeChanged) internal.etag = null;
+  const cached = touchCacheEntry(scopeKey);
+  const requestEtag = cached ? cached.etag : null;
 
   internal.rangeDays = rangeDays;
   internal.repoId = repoId;
@@ -131,19 +160,42 @@ export async function fetchModel(
   internal.abort = controller;
   internal.inFlightScope = scopeKey;
 
-  // Only enter the full loading state when there is nothing to show yet.
-  modelStore.setState((s) => ({ status: s.snapshot ? s.status : ('loading' as DataStatus) }));
+  // If this scope is already warm in our multi-scope LRU cache, display it
+  // immediately and revalidate in the background with its own ETag. Otherwise
+  // keep the prior snapshot visible (no loading flash) while marking isUpdating.
+  if (cached) {
+    internal.scopeKey = scopeKey;
+    modelStore.setState({
+      snapshot: cached.snapshot,
+      status: cached.status,
+      isUpdating: false,
+      error: null,
+    });
+  } else {
+    modelStore.setState((s) => ({
+      status: s.snapshot ? s.status : ('loading' as DataStatus),
+      isUpdating: s.snapshot !== null && scopeChanged,
+    }));
+  }
 
   try {
     const result = await fetchDeveloperModel(rangeDays, {
       repoId,
-      etag: internal.etag,
+      etag: requestEtag,
       signal: controller.signal,
     });
     if (result.notModified) {
+      const nextStatus: DataStatus = isAggregateCacheStale(result.cacheStatus)
+        ? 'stale'
+        : 'ready';
       internal.scopeKey = scopeKey;
+      if (cached) {
+        writeCacheEntry(scopeKey, { ...cached, status: nextStatus });
+      }
       modelStore.setState({
-        status: isAggregateCacheStale(result.cacheStatus) ? 'stale' : 'ready',
+        ...(cached ? { snapshot: cached.snapshot } : {}),
+        status: nextStatus,
+        isUpdating: false,
         error: null,
       });
       return;
@@ -153,11 +205,19 @@ export async function fetchModel(
     // A response does not own this cache slot until its body satisfies the
     // current contract. Saving its validators first could make a later 304 bless
     // malformed data while the UI kept showing an older portrait.
-    internal.etag = result.etag;
+    const nextStatus: DataStatus = isAggregateCacheStale(result.cacheStatus)
+      ? 'stale'
+      : 'ready';
+    writeCacheEntry(scopeKey, {
+      snapshot,
+      etag: result.etag,
+      status: nextStatus,
+    });
     internal.scopeKey = scopeKey;
     modelStore.setState({
       snapshot,
-      status: isAggregateCacheStale(result.cacheStatus) ? 'stale' : 'ready',
+      status: nextStatus,
+      isUpdating: false,
       error: null,
     });
   } catch (err) {
@@ -168,16 +228,24 @@ export async function fetchModel(
     }
     modelStore.setState((s) => ({
       status: (s.snapshot ? 'stale' : 'error') as DataStatus,
+      isUpdating: false,
       error: s.snapshot ? null : formatError(err),
     }));
   } finally {
-    if (internal.inFlightScope === scopeKey) internal.inFlightScope = null;
+    if (internal.inFlightScope === scopeKey) {
+      internal.inFlightScope = null;
+      modelStore.setState({ isUpdating: false });
+    }
   }
 }
 
 /** Re-fetch the current scope, bypassing the dedupe/ETag (the Retry affordance). */
 export function refreshModel(): void {
-  internal.etag = null;
+  const key = scopeKeyOf(internal.rangeDays, internal.repoId);
+  const existing = internal.cache.get(key);
+  if (existing) {
+    internal.cache.set(key, { ...existing, etag: null });
+  }
   void fetchModel(internal.rangeDays, internal.repoId, { force: true });
 }
 
@@ -209,7 +277,7 @@ export function prefetchModel(rangeDays: ModelRangeDays = MODEL_DEFAULT_RANGE_DA
 export function resetModelStore(): void {
   if (internal.abort) internal.abort.abort();
   Object.assign(internal, createInternalModelState());
-  modelStore.setState({ snapshot: null, status: 'idle', error: null });
+  modelStore.setState({ snapshot: null, status: 'idle', isUpdating: false, error: null });
 }
 
 export function useModelStore<T>(selector: (state: ModelStoreState) => T): T {

@@ -35,22 +35,6 @@
     },
     {
       "check": "package-boundaries",
-      "key": "packages/worker/test/agent-first-seen.test.ts imports undeclared development dependency @cloudflare/workers-types",
-      "acceptedOn": "2026-08-04",
-      "owner": "ADR 005 stage B4",
-      "why": "The worker suite reads a type package it never declares and resolves it by hoisting from wrangler's own dependency tree. A hoisted resolution is not a contract, and it breaks the moment the workspace root changes, which is what the split does.",
-      "falsifiedWhen": "packages/worker declares @cloudflare/workers-types in devDependencies, or the suite stops importing it."
-    },
-    {
-      "check": "package-boundaries",
-      "key": "packages/worker/test/headline-cost-coherence.test.ts imports undeclared development dependency @cloudflare/workers-types",
-      "acceptedOn": "2026-08-04",
-      "owner": "ADR 005 stage B4",
-      "why": "The second file with the same undeclared resolution.",
-      "falsifiedWhen": "packages/worker declares @cloudflare/workers-types in devDependencies, or the suite stops importing it."
-    },
-    {
-      "check": "package-boundaries",
       "key": "packages/web/src/views/SettingsView/__tests__/settingsSectionParity.test.jsx contains a non-literal dynamic import",
       "acceptedOn": "2026-08-04",
       "owner": "ADR 005 stage B1b",

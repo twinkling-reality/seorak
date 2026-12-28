@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PROTOCOL_MANIFEST_FILE,
   dataPlaneProtocol,
+  devApiProxy,
   headersFile,
   inlineScripts,
 } from './buildPlugins.js';
@@ -90,8 +92,13 @@ describe.each(Object.entries(ENTRIES))('%s entry', (_name, html) => {
     expect(headers).toMatch(/font-src 'self' data:;/);
   });
 
-  it('carries no chinmeister design-source leftover', () => {
-    expect(headers).not.toMatch(/chinmeister/i);
+  it('carries no external https origin or workers.dev host in the CSP', () => {
+    const cspLine = headers
+      .split('\n')
+      .find((line) => line.trim().startsWith('Content-Security-Policy:'));
+    expect(cspLine).toBeDefined();
+    expect(cspLine).not.toMatch(/https?:\/\//i);
+    expect(cspLine).not.toMatch(/workers\.dev/i);
   });
 
   // These three close the exfiltration channels that do NOT need script
@@ -117,20 +124,21 @@ describe('retired Directory headers', () => {
   it.each([
     '/@/*',
     '/openapi.json',
-    '/llms.txt',
-    '/llms-full.txt',
-    '/docs/*',
+    '/docs/public',
+    '/docs/public/*',
     '/developers',
     '/blog/private-record-public-identity',
   ])('asks a crawler to drop %s', (path) => {
-    const rule = headers.slice(headers.indexOf(`\n${path}\n`));
-    expect(rule, path).toContain('X-Robots-Tag: noindex');
+    // The path's own next line: a later rule sets the same header.
+    expect(headers).toContain(`\n${path}\n  X-Robots-Tag: noindex\n`);
   });
 
-  it('leaves the live site indexable', () => {
-    // The catch-all must never carry noindex: that would deindex the whole site.
+  it('leaves the live site and product developer docs indexable', () => {
     const catchAll = headers.slice(headers.indexOf('/*'), headers.indexOf('# The public Directory'));
     expect(catchAll).not.toContain('X-Robots-Tag');
+    for (const livePath of ['/docs\n', '/docs/*\n', '/llms.txt\n', '/llms-full.txt\n']) {
+      expect(headers).not.toContain(`\n${livePath}`);
+    }
   });
 });
 
@@ -152,14 +160,16 @@ describe('inlineScripts', () => {
 describe.skipIf(!SITE_PRESENT)('the two entries', () => {
   it('do not share a script hash, because they do not share a script', () => {
     const [dashboard] = hashesFor(ENTRIES.dashboard);
-    const [site] = hashesFor(ENTRIES.site);
+    const [site] = hashesFor(ENTRIES.site!);
     expect(dashboard).not.toBe(site);
   });
 
-  it('differ because only the site has two halves to choose between', () => {
-    // The site's resolver classifies the path first; the dashboard's cannot,
-    // because every path this document answers is the dashboard.
-    expect(inlineScripts(ENTRIES.site)[0]).toContain('/dashboard');
+  it('both resolve the shared seorak:theme preference across marketing and dashboard', () => {
+    // Marketing now shares the Light/Dark theme system with the dashboard, so
+    // neither entry special-cases `/dashboard` to force light mode on other routes.
+    expect(inlineScripts(ENTRIES.site!)[0]).toContain('seorak:theme');
+    expect(inlineScripts(ENTRIES.site!)[0]).not.toContain('/dashboard');
+    expect(inlineScripts(ENTRIES.dashboard)[0]).toContain('seorak:theme');
     expect(inlineScripts(ENTRIES.dashboard)[0]).not.toContain('/dashboard');
   });
 });
@@ -179,7 +189,7 @@ describe('the data-plane protocol manifest', () => {
     // finds nothing and refuses a bundle that is perfectly good.
     expect(PROTOCOL_MANIFEST_FILE).toBe('data-plane-protocol.json');
     const plane = readFileSync(
-      resolve(WEB_ROOT, '../collector/src/local-plane.ts'),
+      resolve(WEB_ROOT, '../collector/src/local-plane/assets.ts'),
       'utf8',
     );
     expect(plane).toContain(`"${PROTOCOL_MANIFEST_FILE}"`);
@@ -204,6 +214,39 @@ describe('the data-plane protocol manifest', () => {
       expect(written.dataPlaneProtocolVersion).toBe(DATA_PLANE_PROTOCOL_VERSION);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the dev data proxy', () => {
+  const target = 'http://127.0.0.1:4317';
+  const answerFor = (remoteAddress: string | undefined) =>
+    devApiProxy(target)['/api'].bypass(
+      { socket: { remoteAddress } } as IncomingMessage,
+      undefined,
+      {},
+    );
+
+  it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])('proxies for this computer at %s', (address) => {
+    expect(answerFor(address)).toBeUndefined();
+  });
+
+  it.each(['192.168.1.20', '::ffff:192.168.1.20', '10.0.0.4', 'fe80::1', '', undefined])(
+    'answers 404 to a device at %s',
+    (address) => {
+      // `false` is Vite's word for a 404. Anything else would hand on the history.
+      expect(answerFor(address)).toBe(false);
+    },
+  );
+
+  it('is the only proxy a dev server declares', () => {
+    for (const config of [
+      resolve(WEB_ROOT, 'vite.config.ts'),
+      ...(SITE_PRESENT ? [SITE_CONFIG] : []),
+    ]) {
+      expect(readFileSync(config, 'utf8').match(/^ *proxy:.*$/gm)?.map((line) => line.trim())).toEqual([
+        'proxy: devApiProxy(DEV_API_TARGET),',
+      ]);
     }
   });
 });

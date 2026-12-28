@@ -9,6 +9,15 @@
 
 import type { HourBucket, HourlyEndReasons, EndReasonCount } from '@seorak/types';
 
+/** Format a 24-hour clock hour as a compact glyph ("12a", "9a", "12p", "3p"). */
+export function hourGlyph(h: number): string {
+  const wrapped = ((h % 24) + 24) % 24;
+  if (wrapped === 0) return '12a';
+  if (wrapped < 12) return `${wrapped}a`;
+  if (wrapped === 12) return '12p';
+  return `${wrapped - 12}p`;
+}
+
 /** The viewer's UTC offset in HOURS, east-positive (US-Pacific = -8, Tokyo = +9). */
 export function localOffsetHours(): number {
   // getTimezoneOffset() returns minutes WEST of UTC, so negate for east-positive.

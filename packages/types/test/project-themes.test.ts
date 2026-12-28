@@ -26,8 +26,8 @@ test("empty / missing / junk all read as the default (no themes)", () => {
 test("a valid token survives the coerce round-trip (the F2 persistence guard)", () => {
   const stored = { byRepo: { repoA: { color: "indigo" }, repoB: { color: "green" } } };
   const out = coerceProjectThemes(stored);
-  assert.equal(out.byRepo.repoA.color, "indigo");
-  assert.equal(out.byRepo.repoB.color, "green");
+  assert.equal(out.byRepo.repoA!.color, "indigo");
+  assert.equal(out.byRepo.repoB!.color, "green");
   assert.equal(projectColorToken(out, "repoA"), "indigo");
 });
 
@@ -42,7 +42,7 @@ test("a null entry un-themes a project (drops it)", () => {
   // null, and coerce must drop it so the project falls back to its default look.
   const out = coerceProjectThemes({ byRepo: { repoA: null, repoB: { color: "red" } } });
   assert.equal(out.byRepo.repoA, undefined);
-  assert.equal(out.byRepo.repoB.color, "red");
+  assert.equal(out.byRepo.repoB!.color, "red");
 });
 
 test("the empty-string repoId (the 'All projects' aggregate) is never themable", () => {

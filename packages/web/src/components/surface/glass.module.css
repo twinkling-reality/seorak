@@ -52,12 +52,12 @@
   -webkit-backdrop-filter: var(--surface-glass-blur);
 }
 
-/* .sheetNote — the annotation card's grade: the reading-surface fill with a
+/* .sheetNote -- the annotation card's grade: the reading-surface fill with a
  * CATEGORY WASH laid over it, tinted by the consumer's --glass-tint (defaulting to
- * the lavender accent, so an untinted consumer gets today's look). The tint rides a
- * second background layer rather than a consumer-side `background`, because these
- * classes share specificity with consumer classes and an overlapping property would
- * be settled by bundle order — the same contract .rim documents above.
+ * the Glacial Sky accent so an untinted consumer matches the luminous spectrum).
+ * The tint rides a second background layer rather than a consumer-side `background`,
+ * because these classes share specificity with consumer classes and an overlapping
+ * property would be settled by bundle order, the same contract .rim documents above.
  *
  * DESIGN_LANGUAGE.md sanctions glass for "short contextual annotations", which this
  * is, and forbids it for "dense data tables". The moment a note grows past a

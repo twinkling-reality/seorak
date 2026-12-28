@@ -22,7 +22,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SessionEvent } from "@seorak/types";
+import { parseSessionEvent } from "@seorak/types/event-validation";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildGitMomentum } from "../src/git.ts";
 import { parseClaudeCodeHook } from "../src/adapters/claude-code.ts";
 import { sanitizeToolName } from "../src/tool-name.ts";
 import {
@@ -32,14 +35,13 @@ import {
   assertEmitSafe,
 } from "../src/emit.ts";
 import {
-  classifyVerification,
-  toGitMomentum,
   toRepoToolchain,
   toSessionDelta,
   toSessionEnd,
   toSessionNotification,
   toSessionPrompt,
   toSessionStart,
+  toSessionTurn,
   toToolCall,
 } from "../src/hooks.ts";
 
@@ -129,7 +131,7 @@ function hostileInput(overrides: Record<string, unknown> = {}): any {
 }
 
 function assertNoSentinels(value: unknown, label: string): void {
-  // An undefined event (e.g. toGitMomentum when momentum is disabled or cwd is
+  // An undefined event (e.g. buildGitMomentum when momentum is disabled or cwd is
   // not a repo) trivially carries no content — nothing is emitted at all.
   // JSON.stringify(undefined) is undefined, so guard before scanning.
   const serialized = value === undefined ? "" : JSON.stringify(value);
@@ -176,10 +178,10 @@ describe("SENTINEL-LEAK: builders never copy content onto an emitted event", () 
     assertNoSentinels(event, "toSessionEnd");
   });
 
-  it("toGitMomentum (disabled) emits no content sentinels", () => {
-    const event = toGitMomentum(startCanon());
+  it("buildGitMomentum (disabled) emits no content sentinels", () => {
+    const event = buildGitMomentum(process.cwd(), "s", "e", new Date().toISOString());
     // Disabled momentum is undefined; either way it must carry no sentinel.
-    assertNoSentinels(event, "toGitMomentum(disabled)");
+    assertNoSentinels(event, "buildGitMomentum(disabled)");
   });
 
   it("every built event also survives a serialized scan when momentum is enabled but cwd is not a repo", () => {
@@ -191,8 +193,8 @@ describe("SENTINEL-LEAK: builders never copy content onto an emitted event", () 
       toSessionStart(startCanon({ cwd })),
       toToolCall(toolInput),
       toSessionEnd(endCanon({ cwd })),
-      toGitMomentum(startCanon({ cwd })),
-      toSessionDelta(endCanon({ cwd })),
+      buildGitMomentum(cwd, "s", "e", new Date().toISOString()),
+      toSessionDelta(endCanon({ cwd }), null),
     ];
     for (const event of events) {
       assertNoSentinels(event, "built event (momentum enabled, no-repo)");
@@ -267,7 +269,7 @@ describe("session.notification allowlist (needs-you enum only — never the mess
       notification_type: "permission_prompt",
       message: "SENTINEL-secret-message",
     });
-    const event = toSessionNotification(input);
+    const event = toSessionNotification(input!);
     expect(event).toBeDefined();
     expect(event?.notificationType).toBe("permission_prompt");
     expect(JSON.stringify(event)).not.toContain("SENTINEL");
@@ -328,7 +330,7 @@ describe("session.linesurvival allowlist (counts + closed enums only — the bla
       { toplevel: "/Users/x/repo" },
       { branch: "fix/secret-leak" },
       { blame: "const SECRET='sk-live'" },
-      { author: "Glendon Chin" },
+      { author: "Alex Rivera" },
       { message: "patch the breach" },
     ]) {
       expect(() => assertEmitSafe({ ...lineSurvival, ...poison } as any), JSON.stringify(poison)).toThrow(
@@ -344,9 +346,12 @@ describe("session.linesurvival allowlist (counts + closed enums only — the bla
     expect(() => assertEmitSafe({ ...lineSurvival, linesSurviving: "8" })).toThrow(EmitAllowlistError);
   });
 
-  it("THROWS on an out-of-enum fate / rung / gitContext", () => {
+  it("accepts all three maturation rungs (3d, 7d, 30d) and THROWS on an out-of-enum fate / rung / gitContext", () => {
+    for (const rung of ["3d", "7d", "30d"] as const) {
+      expect(() => assertEmitSafe({ ...lineSurvival, rung })).not.toThrow();
+    }
     expect(() => assertEmitSafe({ ...lineSurvival, fate: "reverted" })).toThrow(EmitAllowlistError);
-    expect(() => assertEmitSafe({ ...lineSurvival, rung: "7d" })).toThrow(EmitAllowlistError);
+    expect(() => assertEmitSafe({ ...lineSurvival, rung: "14d" })).toThrow(EmitAllowlistError);
     expect(() => assertEmitSafe({ ...lineSurvival, gitContext: "fix/secret-branch" })).toThrow(
       EmitAllowlistError,
     );
@@ -436,10 +441,10 @@ describe("ALLOWLIST: assertEmitSafe passes legit events, throws on poisoned ones
   const sessionEnd = toSessionEnd(endCanon());
 
   it("passes every legitimately-built event", () => {
-    expect(() => assertEmitSafe(sessionStart)).not.toThrow();
+    expect(() => assertEmitSafe(sessionStart!)).not.toThrow();
     expect(() => assertEmitSafe(toolCallOk)).not.toThrow();
     expect(() => assertEmitSafe(toolCallFail)).not.toThrow();
-    expect(() => assertEmitSafe(sessionEnd)).not.toThrow();
+    expect(() => assertEmitSafe(sessionEnd!)).not.toThrow();
   });
 
   it("passes a valid tool.call with a well-formed models[] item", () => {
@@ -450,6 +455,20 @@ describe("ALLOWLIST: assertEmitSafe passes legit events, throws on poisoned ones
       ],
     } as any;
     expect(() => assertEmitSafe(event)).not.toThrow();
+  });
+
+  it("takes in a models[] item the part of the cache writes that is kept for one hour, and no more", () => {
+    const wrote = (cacheWrite1hTokens: unknown) =>
+      ({
+        ...toolCallOk,
+        models: [
+          { model: "claude-sonnet-4-6", inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 5, cacheWrite1hTokens, costUsd: 0 },
+        ],
+      }) as any;
+    for (const kept of [0, 3, 5]) expect(() => assertEmitSafe(wrote(kept))).not.toThrow();
+    for (const kept of [6, -1, 0.5, "3", null]) {
+      expect(() => assertEmitSafe(wrote(kept)), String(kept)).toThrow(EmitAllowlistError);
+    }
   });
 
   it("THROWS on a valid event poisoned with an extra disallowed key (event.command)", () => {
@@ -502,16 +521,46 @@ describe("ALLOWLIST: assertEmitSafe passes legit events, throws on poisoned ones
       "source",
       "model",
     ];
-    for (const keys of Object.values(EMIT_ALLOWLIST)) {
+    for (const [kind, keys] of Object.entries(EMIT_ALLOWLIST)) {
       for (const f of forbidden) {
-        expect(keys.includes(f), `${f} must not be allowlisted`).toBe(false);
+        // `machine.command` names its sanitized descriptor field `command` on the
+        // shared wire contract, value-pinned to MACHINE_COMMAND_DESCRIPTOR_PATTERN
+        // so raw shell commands (`SENTINEL_CMD`, spaces, paths, flags) always throw.
+        if (kind === "machine.command" && f === "command") continue;
+        expect(keys.includes(f), `${f} must not be allowlisted on ${kind}`).toBe(false);
       }
     }
+    expect(() =>
+      assertEmitSafe({
+        kind: "machine.command",
+        eventId: "mc-sentinel",
+        sessionId: "machine:dev",
+        at: "2026-11-17T10:00:00.000Z",
+        deviceId: "dev",
+        commandRunId: "run-1",
+        command: "SENTINEL_CMD",
+        startedAt: "2026-11-17T10:00:00.000Z",
+        endedAt: null,
+        durationSeconds: 15,
+        avgCores: 4,
+        peakCores: 4,
+        peakMemoryBytes: 1024,
+        cpuCores: 8,
+        load1mAtStart: 10,
+        startedIntoFullMachine: true,
+        ranDuringSaturation: true,
+        repoId: null,
+        repoLabel: null,
+        joinedSessionId: null,
+        agent: null,
+      }),
+    ).toThrow(EmitAllowlistError);
     // models[] items only ever carry the allowed per-model accounting keys
     // (tokens + cache split + advisory cost) — never a model-side content key.
     expect([...MODEL_ITEM_ALLOWLIST].sort()).toEqual(
       [
         "cacheReadTokens",
+        "cacheWrite1hTokens",
         "cacheWriteTokens",
         "costUsd",
         "inputTokens",
@@ -527,6 +576,9 @@ describe("toolName is sanitized to a closed set — a private MCP name never shi
     expect(sanitizeToolName("Edit")).toBe("Edit");
     expect(sanitizeToolName("Bash")).toBe("Bash");
     expect(sanitizeToolName("Read")).toBe("Read");
+    // The launcher of subagents, which was called Task before.
+    expect(sanitizeToolName("Agent")).toBe("Task");
+    expect(sanitizeToolName("Task")).toBe("Task");
     // A private MCP server name must collapse to the bounded bucket, never ship.
     expect(sanitizeToolName("mcp__acmecorp_internal__deploy_prod")).toBe("mcp");
     expect(sanitizeToolName("mcp__stripe_billing__refund")).toBe("mcp");
@@ -633,9 +685,8 @@ describe("verification signal classifies-then-discards the command", () => {
   // The REAL Claude Code payload shape: PostToolUse with no exit_code anywhere.
   // (0 exit_code hits across 5,148 local transcripts; the fixture above that
   // supplies `exit_code: 0` is synthetic and is the reason this hole went unseen.)
-  // PostToolUse fires ONLY on exit 0 — a non-zero exit routes to
-  // PostToolUseFailure (anthropics/claude-code#6371, closed "not planned") — so
-  // which-hook-fired IS the result signal and this is a real, observed PASS.
+  // A non-zero exit routes to PostToolUseFailure, and `tool_response` names the
+  // exceptions (claude-code-bash-end.test.ts), so this is a real, observed PASS.
   it("PostToolUse on a verification command with NO exit signal => passed true", () => {
     const event = toToolCall(
       canon({
@@ -688,15 +739,6 @@ describe("verification signal classifies-then-discards the command", () => {
     expect(bad.errored).toBe(true);
   });
 
-  it("classifyVerification maps representative commands and returns null otherwise", () => {
-    expect(classifyVerification("npm test")).toBe("test");
-    expect(classifyVerification("pnpm run test --watch=false")).toBe("test");
-    expect(classifyVerification("npx tsc --noEmit")).toBe("typecheck");
-    expect(classifyVerification("eslint .")).toBe("lint");
-    expect(classifyVerification("npm run build")).toBe("build");
-    expect(classifyVerification("git status")).toBeNull();
-    expect(classifyVerification("echo hello")).toBeNull();
-  });
 });
 
 describe("parseReason / reason mapping (via toSessionEnd)", () => {
@@ -739,7 +781,7 @@ describe("session.start capabilities (3 booleans, allowlisted + deep-validated)"
   it("toSessionStart emits the claude-code capability set for the default adapter, and passes assertEmitSafe", () => {
     const event = toSessionStart(startCanon()) as any;
     expect(event.agent).toBe("claude-code");
-    expect(event.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: true, duration: "measured", verification: "both", costScope: "call", usageWindow: "count" });
+    expect(event.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: true, duration: "measured", verification: "both", costScope: "call", usageWindow: "both" });
     expect(() => assertEmitSafe(event)).not.toThrow();
     // capabilities are booleans + closed enums — no content can ride inside.
     assertNoSentinels(event, "toSessionStart(capabilities)");
@@ -836,7 +878,7 @@ describe("session.start carries a salted repoId + basename repoLabel, NEVER an a
 
   it("passes a well-formed session.start, THROWS when a smuggled workingDir/absolute path rides on it", () => {
     const event = toSessionStart(startCanon());
-    expect(() => assertEmitSafe(event)).not.toThrow();
+    expect(() => assertEmitSafe(event!)).not.toThrow();
 
     // A smuggled absolute-path key (the exact leak this contract closes) must throw.
     expect(() =>
@@ -851,6 +893,27 @@ describe("session.start carries a salted repoId + basename repoLabel, NEVER an a
     ).toThrow(EmitAllowlistError);
   });
 
+  it("allows a GitHub owner/name on session.start, and only in that shape", () => {
+    expect(EMIT_ALLOWLIST["session.start"].includes("githubRepository")).toBe(true);
+    const event = toSessionStart(startCanon());
+    expect(() =>
+      assertEmitSafe({ ...(event as any), githubRepository: "owner/name" } as any),
+    ).not.toThrow();
+    for (const githubRepository of [
+      "/Users/x/secret/repo",
+      "https://github.com/owner/name",
+      "https://token@github.com/owner/name",
+      "Owner/Name",
+      "owner/name/extra",
+      7,
+    ]) {
+      expect(() =>
+        assertEmitSafe({ ...(event as any), githubRepository } as any),
+        String(githubRepository),
+      ).toThrow(EmitAllowlistError);
+    }
+  });
+
   it("the session.start allowlist contains no path/content key", () => {
     for (const k of ["workingDir", "cwd", "path", "toplevel", "transcriptPath"]) {
       expect(
@@ -858,6 +921,35 @@ describe("session.start carries a salted repoId + basename repoLabel, NEVER an a
         `${k} must not be allowlisted on session.start`,
       ).toBe(false);
     }
+  });
+});
+
+describe("session.turn: how a turn ended, never why", () => {
+  it("allowlists the envelope and the outcome only, and pins the outcome", () => {
+    expect([...EMIT_ALLOWLIST["session.turn"]].sort()).toEqual(
+      ["at", "eventId", "kind", "outcome", "sessionId"],
+    );
+    const event = toSessionTurn(canon({
+      hook_event_name: "StopFailure",
+      error: "authentication_failed",
+      error_details: "SENTINEL_ERR",
+      last_assistant_message: "SENTINEL_CONTENT",
+    }));
+    expect(event).toMatchObject({ kind: "session.turn", outcome: "failed" });
+    expect(() => assertEmitSafe(event!)).not.toThrow();
+    const serialized = JSON.stringify(event);
+    for (const sentinel of SENTINELS) expect(serialized).not.toContain(sentinel);
+    expect(serialized).not.toContain("authentication_failed");
+    for (const outcome of ["interrupted", "rate_limit", 1]) {
+      expect(() => assertEmitSafe({ ...(event as any), outcome } as any)).toThrow(EmitAllowlistError);
+    }
+    expect(() => assertEmitSafe({ ...(event as any), error: "rate_limit" } as any))
+      .toThrow(EmitAllowlistError);
+  });
+
+  it("builds nothing from any other phase", () => {
+    expect(toSessionTurn(startCanon())).toBeUndefined();
+    expect(toSessionTurn(endCanon())).toBeUndefined();
   });
 });
 
@@ -883,7 +975,7 @@ describe("strict Claude hook authority", () => {
     expect(start.kind).toBe("session.start");
     expect(start.agent).toBe("claude-code");
     expect(start.sessionId).toBe("disp-sess");
-    expect(start.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: true, duration: "measured", verification: "both", costScope: "call", usageWindow: "count" });
+    expect(start.capabilities).toEqual({ hasTokens: true, hasCacheTokens: true, cost: "estimated", toolResult: "both", endReason: true, duration: "measured", verification: "both", costScope: "call", usageWindow: "both" });
 
     const tool = toToolCall(canon(rawToolFail)) as any;
     expect(tool.kind).toBe("tool.call");
@@ -914,7 +1006,6 @@ describe("strict Claude hook authority", () => {
   it("does not mint start or end events without a native session id", () => {
     expect(toSessionStart(canon({ hook_event_name: "SessionStart", session_id: undefined }))).toBeUndefined();
     expect(toSessionEnd(canon({ hook_event_name: "SessionEnd", session_id: undefined }))).toBeUndefined();
-    expect(toGitMomentum(canon({ hook_event_name: "SessionStart", session_id: undefined }))).toBeUndefined();
     expect(toRepoToolchain(canon({ hook_event_name: "SessionStart", session_id: undefined }))).toBeUndefined();
   });
 
@@ -924,7 +1015,14 @@ describe("strict Claude hook authority", () => {
     expect(toSessionEnd(tool)).toBeUndefined();
   });
 
-  it("maps only the six supported Claude Code phases", () => {
+  it("maps only the eight supported Claude Code hook events", () => {
+    expect(parseClaudeCodeHook({ hook_event_name: "Stop" })).toMatchObject({
+      phase: "turnEnd",
+      turnOutcome: "completed",
+    });
+    expect(parseClaudeCodeHook({ hook_event_name: "StopFailure", error: "server_error" }))
+      .toMatchObject({ phase: "turnEnd", turnOutcome: "failed" });
+    expect(parseClaudeCodeHook({ hook_event_name: "SubagentStop" })).toBeUndefined();
     expect(parseClaudeCodeHook({ hook_event_name: "SessionStart" })?.phase).toBe("start");
     expect(parseClaudeCodeHook({ hook_event_name: "PostToolUse" })?.phase).toBe("toolUse");
     expect(parseClaudeCodeHook({ hook_event_name: "PostToolUseFailure" })?.phase).toBe(
@@ -1008,7 +1106,7 @@ describe("session.prompt allowlist (ENVELOPE ONLY — the prompt text never ship
         hook_event_name: "UserPromptSubmit",
         session_id: "s1",
         prompt: "SENTINEL_PROMPT delete the production database",
-      }),
+      })!,
     );
     expect(event).toBeDefined();
     expect(Object.keys(event!).sort()).toEqual(["at", "eventId", "kind", "sessionId"]);
@@ -1063,8 +1161,9 @@ describe("session.start agentVersion DERIVATION: a malformed env value degrades,
   // The Claude-Code leg reads process.env.CLAUDE_CODE_VERSION, an env var anyone
   // can set. Shipped verbatim, a non-conforming value (e.g. a nightly tag with a
   // space) would hit the emit pin and THROW inside the session-start hook, which
-  // has no try/catch — silencing the whole session and its repo registration.
-  // hooks.ts degrades it to "unknown" at derivation against the SAME exported pin.
+  // then records `hook-failed` and exits 1, with the session's start and its repo
+  // registration lost. hook-events/session-start.ts degrades it to "unknown" at
+  // derivation against the SAME exported pin.
   let savedVersion: string | undefined;
   beforeEach(() => {
     savedVersion = process.env.CLAUDE_CODE_VERSION;
@@ -1114,12 +1213,18 @@ describe("tool.call fileLanguage + undoKind value-pins (closed enums — ADR-CF5
   const toolCall = () => toToolCall(canon({ hook_event_name: "PostToolUse", tool_name: "Edit" }))!;
 
   it("passes valid fileLanguage / undoKind and rejects non-enum values", () => {
-    expect(() => assertEmitSafe({ ...toolCall(), fileLanguage: "rust" })).not.toThrow();
-    expect(() => assertEmitSafe({ ...toolCall(), undoKind: "reset-hard" })).not.toThrow();
-    expect(() => assertEmitSafe({ ...toolCall(), fileLanguage: "cobol" })).toThrow(EmitAllowlistError);
-    expect(() => assertEmitSafe({ ...toolCall(), undoKind: "stash" })).toThrow(EmitAllowlistError);
+    expect(() => assertEmitSafe({ ...toolCall(), fileLanguage: "rust" } as SessionEvent)).not.toThrow();
+    expect(() => assertEmitSafe({ ...toolCall(), undoKind: "reset-hard" } as SessionEvent)).not.toThrow();
+    expect(() =>
+      assertEmitSafe({ ...toolCall(), fileLanguage: "cobol" } as unknown as SessionEvent),
+    ).toThrow(EmitAllowlistError);
+    expect(() =>
+      assertEmitSafe({ ...toolCall(), undoKind: "stash" } as unknown as SessionEvent),
+    ).toThrow(EmitAllowlistError);
     // A raw path smuggled as a language must throw, not ride.
-    expect(() => assertEmitSafe({ ...toolCall(), fileLanguage: "/Users/x/secret.rs" })).toThrow(
+    expect(() =>
+      assertEmitSafe({ ...toolCall(), fileLanguage: "/Users/x/secret.rs" } as unknown as SessionEvent),
+    ).toThrow(
       EmitAllowlistError,
     );
   });
@@ -1165,5 +1270,72 @@ describe("git.momentum repoShape deep value-check (the FIRST git.momentum deep b
       EmitAllowlistError,
     );
     expect(() => assertEmitSafe({ ...momentum, repoShape: "not-an-object" })).toThrow(EmitAllowlistError);
+  });
+});
+
+/** Both validators must give the same answer, or a call is kept on one side only. */
+describe("alsoPassedKinds and unresolvedKinds of a tool.call", () => {
+  const base = {
+    kind: "tool.call",
+    eventId: "e",
+    sessionId: "s",
+    at: "2026-12-01T10:00:00.000Z",
+    toolName: "Bash",
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+  };
+  const passed = { ...base, errored: false, verificationKind: "test", verificationPassed: true };
+  const accepted = (event: object): [boolean, boolean] => {
+    let emitted = true;
+    try {
+      assertEmitSafe(event as Parameters<typeof assertEmitSafe>[0]);
+    } catch (error) {
+      if (!(error instanceof EmitAllowlistError)) throw error;
+      emitted = false;
+    }
+    return [emitted, parseSessionEvent(event) !== null];
+  };
+
+  it.each([
+    [passed, ["lint"]],
+    [passed, ["build", "typecheck", "lint"]],
+    [{ ...base, verificationKind: "test" }, ["lint"]],
+  ])("goes out and comes in: %j with %j", (call, alsoPassedKinds) => {
+    expect(accepted({ ...call, alsoPassedKinds })).toEqual([true, true]);
+  });
+
+  it.each([
+    [passed, []],
+    [passed, ["test"]],
+    [passed, ["lint", "lint"]],
+    [passed, ["deploy"]],
+    [passed, "lint"],
+    [passed, null],
+    [passed, ["test", "build", "typecheck", "lint"]],
+    [base, ["lint"]],
+    [{ ...passed, errored: true }, ["lint"]],
+    [{ ...passed, verificationPassed: false }, ["lint"]],
+    [{ ...passed, verificationKind: "deploy" }, ["lint"]],
+    [{ ...passed, verificationKind: null }, ["lint"]],
+    [passed, new Array(1)],
+  ])("is refused by both: %j with %j", (call, alsoPassedKinds) => {
+    expect(accepted({ ...call, alsoPassedKinds })).toEqual([false, false]);
+  });
+
+  it.each<[boolean, object, unknown]>([
+    [true, { ...base, errored: true }, ["test"]],
+    [true, { ...passed, alsoPassedKinds: ["build"] }, ["typecheck", "lint"]],
+    [false, passed, ["test"]],
+    [false, { ...passed, alsoPassedKinds: ["build"] }, ["build"]],
+    [false, base, []],
+    [false, base, ["lint", "lint"]],
+    [false, base, ["deploy"]],
+    [false, base, "lint"],
+    [false, base, new Array(1)],
+  ])("gets one answer about unresolvedKinds, %s: %j with %j", (answer, call, unresolvedKinds) => {
+    expect(accepted({ ...call, unresolvedKinds })).toEqual([answer, answer]);
   });
 });

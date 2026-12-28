@@ -163,11 +163,10 @@ describe('CompareView', () => {
 
     // Both repos surfaced (pickers) and all metric rows present.
     expect(text).toContain('Compare');
-    expect(text).toContain('Shared window');
     expect(text).toContain('seorak');
     expect(text).toContain('mobile-surfaces');
     expect(text).toContain('Sessions');
-    expect(text).toContain('Ship rate');
+    expect(text).toContain('Ship Rate');
     expect(container.querySelector('[aria-label="Repo A: seorak"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Repo B: mobile-surfaces"]')).not.toBeNull();
 
@@ -190,7 +189,7 @@ describe('CompareView', () => {
     expect(rowText.indexOf('12')).toBeLessThan(rowText.indexOf('30'));
 
     // Ship rate reads each repo's own scalar.
-    const shipRow = rows.find((r) => (r.textContent ?? '').startsWith('Ship rate'));
+    const shipRow = rows.find((r) => (r.textContent ?? '').startsWith('Ship Rate'));
     expect(shipRow?.textContent).toContain('80%');
     expect(shipRow?.textContent).toContain('20%');
 
@@ -229,10 +228,10 @@ describe('CompareView', () => {
     const banner = container.querySelector('[role="status"]');
     expect(banner?.textContent).toContain('Same repo');
     expect(banner?.textContent).toContain('Both sides are seorak');
-    expect(container.textContent).not.toContain('Ship rate');
+    expect(container.textContent).not.toContain('Ship Rate');
 
     const clear = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Clear second repo',
+      (button) => button.textContent === 'Clear Second Repo',
     );
     act(() => clear!.click());
     expect(h.setQueryParams).toHaveBeenCalledWith({ b: null });
@@ -270,7 +269,7 @@ describe('CompareView', () => {
     h.params = { mode: 'repos', a: 'r-seorak', b: 'r-mobile' };
 
     const { container, unmount } = render();
-    expect(container.textContent).toContain('Demo data');
+    expect(container.textContent).toContain('Demo Data');
     unmount();
   });
 
@@ -286,7 +285,7 @@ describe('CompareView', () => {
     unmount();
   });
 
-  it('leads with an annotated read whose terms reveal exact current and prior evidence', () => {
+  it('leads with a direct visual period comparison table showing exact current, prior, and delta figures', () => {
     const overview = createEmptyOverview(7);
     overview.usage.totals.sessionsDelta = { current: 12, previous: 8 };
     overview.usage.cost.delta = { current: 5, previous: 7 };
@@ -296,29 +295,17 @@ describe('CompareView', () => {
 
     const { container, unmount } = render();
     const text = container.textContent ?? '';
-    expect(text).toContain('Change over time');
-    expect(text).toContain(
-      'Compared with the prior 7 days, session activity grew and measured cost fell.',
-    );
-    expect(text).not.toContain('Last 7 days vs prior 7 days');
-    expect(text).not.toContain('See the numbers');
-    expect(text).not.toContain('Current-only stats');
-    expect(text).not.toContain('Ship rate');
-    expect(container.querySelector('[role="table"]')).toBeNull();
-
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const sessions = buttons.find((button) => button.textContent === 'session activity grew');
-    expect(sessions?.getAttribute('aria-expanded')).toBe('false');
-
-    act(() => sessions!.click());
-    const evidence = container.querySelector('[role="region"][aria-label="Sessions"]');
-    expect(evidence?.textContent).toContain('Last 7 days: 12');
-    expect(evidence?.textContent).toContain('Prior 7 days: 8');
-    expect(sessions?.getAttribute('aria-expanded')).toBe('true');
+    expect(text).toContain('Last 7d vs prior 7d');
+    expect(container.querySelector('[role="table"]')).not.toBeNull();
+    expect(text).toContain('12');
+    expect(text).toContain('8');
+    expect(text).toContain('+4');
+    expect(text).toContain('$5.00');
+    expect(text).toContain('$7.00');
     unmount();
   });
 
-  it('adds developer-model shifts and outcome memory when both period legs are measured', () => {
+  it('adds line survival comparison when both period legs are measured', () => {
     vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(240);
     const overview = createEmptyOverview(30);
     overview.usage.totals.sessionsDelta = { current: 18, previous: 12 };
@@ -358,16 +345,10 @@ describe('CompareView', () => {
 
     const { container, unmount } = render();
     const text = container.textContent ?? '';
-    expect(text).toContain('Your workday moved from morning into evening.');
-    expect(text).toContain(
-      'More of your landed work stayed in the code than in the period before.',
-    );
-    expect(
-      container.querySelector('button[data-annotation-term="morning into evening"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('button[data-annotation-term="stayed in the code"]'),
-    ).not.toBeNull();
+    expect(text).toContain('Line Survival');
+    expect(text).toContain('82%');
+    expect(text).toContain('60%');
+    expect(text).toContain('+22 pts');
     unmount();
   });
 
@@ -387,16 +368,10 @@ describe('CompareView', () => {
 
     const { container, unmount } = render();
     const text = container.textContent ?? '';
-    expect(text).toContain(
-      'Compared with the prior 30 days, session activity grew and measured cost rose.',
-    );
     expect(container.querySelector('[aria-label="Comparison scope: seorak"]')).not.toBeNull();
-    expect(text).not.toContain('+3');
-    const sessions = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'session activity grew',
-    );
-    act(() => sessions!.click());
-    expect(container.querySelector('[aria-label="Sessions"]')?.textContent).toContain('Change: +3');
+    expect(text).toContain('12');
+    expect(text).toContain('9');
+    expect(text).toContain('+3');
     expect(text).not.toContain('Two repos are needed');
     unmount();
   });

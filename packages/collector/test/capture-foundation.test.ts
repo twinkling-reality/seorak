@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { classifyBranchWorkType } from "../src/branch-work-type.ts";
 import { deriveFileLanguage } from "../src/file-language.ts";
 import { classifyUndo } from "../src/hooks.ts";
-import { deriveRepoShape } from "../src/repo-shape.ts";
+import { buildGitMomentum } from "../src/git.ts";
 import { detectFramework, detectPackageManager, detectToolchain } from "../src/toolchain.ts";
 
 describe("classifyBranchWorkType — prefix → closed enum, branch string discarded", () => {
@@ -66,7 +66,7 @@ describe("classifyUndo — git command → closed enum, command discarded", () =
     expect(classifyUndo("git revert abc1234")).toBe("revert");
     expect(classifyUndo("git clean -fd")).toBe("clean");
     expect(classifyUndo("git restore .")).toBe("restore");
-    expect(classifyUndo("git restore --staged src/x.ts")).toBe("restore");
+    expect(classifyUndo("git restore --staged --worktree src/x.ts")).toBe("restore");
     expect(classifyUndo("git checkout -- src/x.ts")).toBe("restore");
     expect(classifyUndo("git checkout .")).toBe("restore");
   });
@@ -74,6 +74,8 @@ describe("classifyUndo — git command → closed enum, command discarded", () =
   it("does NOT classify a branch switch or a non-undo command", () => {
     expect(classifyUndo("git checkout main")).toBeUndefined(); // a switch, not a discard
     expect(classifyUndo("git reset --soft HEAD~1")).toBeUndefined(); // soft reset keeps the tree
+    expect(classifyUndo("git restore --staged src/x.ts")).toBeUndefined(); // unstages, the file stays
+    expect(classifyUndo("git clean -d")).toBeUndefined(); // git deletes nothing without -f
     expect(classifyUndo("npm test")).toBeUndefined();
     expect(classifyUndo("git status")).toBeUndefined();
     expect(classifyUndo(undefined)).toBeUndefined();
@@ -121,11 +123,11 @@ describe("detectToolchain — enums only, the manifest is read then discarded", 
   });
 });
 
-describe("deriveRepoShape — gated on a real repo, bands only", () => {
+describe("the shape of a repository, gated on a real one", () => {
   it("returns undefined for a non-git directory (honest-empty gate)", () => {
     const dir = mkdtempSync(join(tmpdir(), "seorak-rs-"));
     try {
-      expect(deriveRepoShape(dir)).toBeUndefined();
+      expect(buildGitMomentum(dir, "s", "e", new Date().toISOString())).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

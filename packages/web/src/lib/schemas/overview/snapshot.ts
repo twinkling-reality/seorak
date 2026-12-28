@@ -4,10 +4,13 @@ import {
   DEFAULT_THRESHOLDS,
   UNKNOWN_NOTIFICATION_AVAILABILITY,
   WIDEST_OVERVIEW_RANGE_DAYS,
+  emptyIntegrityReading,
+  emptyMachineReading,
+  emptyPerformanceSnapshot,
 } from '@seorak/types';
 import type { OverviewSnapshot } from '@seorak/types';
 import { sessionSummarySchema } from './session.js';
-import { dailyPointSchema, periodDeltaSchema, projectRollupSchema } from './projects.js';
+import { dailyPointSchema, costDeltaSchema, periodDeltaSchema, projectRollupSchema } from './projects.js';
 import { endReasonCountSchema, dailyEndReasonsSchema, hourlyEndReasonsSchema } from './end-reasons.js';
 import { hourBucketSchema, agentHourPointSchema } from './activity.js';
 import { toolCallRollupSchema, modelRollupSchema, verificationRollupSchema } from './tools.js';
@@ -25,6 +28,10 @@ import {
   usageAllowanceSchema,
   notificationAvailabilitySchema,
 } from './interventions.js';
+import { machineReadingSnapshotSchema } from './machine.js';
+import { integrityReadingSnapshotSchema } from './integrity.js';
+import { performanceSnapshotSchema } from './performance.js';
+import { usagePartialSchema } from './usage-partial.js';
 
 export const overviewSnapshotSchema: z.ZodType<OverviewSnapshot> = z.object({
   generatedAt: z.string(),
@@ -47,6 +54,7 @@ export const overviewSnapshotSchema: z.ZodType<OverviewSnapshot> = z.object({
   notificationAvailability: notificationAvailabilitySchema.optional(),
   live: z.array(sessionSummarySchema),
   usage: z.object({
+    partial: usagePartialSchema.optional(),
     totals: z.object({
       sessions: z.number(),
       toolCalls: z.number(),
@@ -71,7 +79,7 @@ export const overviewSnapshotSchema: z.ZodType<OverviewSnapshot> = z.object({
       // `.catch([])` so a malformed entry costs this field and nothing else. The headline
       // must never be blanked by the field that exists to explain the headline.
       unpricedModels: z.array(unpricedModelSchema).catch([]).optional().default([]),
-      delta: periodDeltaSchema.nullable(),
+      delta: costDeltaSchema.nullable(),
     }),
     // Edit-tool line delta (collector on-machine derivation, counts only).
     // z.object() STRIPS unknown keys, so this MUST be declared or GET /overview
@@ -260,6 +268,12 @@ export const overviewSnapshotSchema: z.ZodType<OverviewSnapshot> = z.object({
     // Verification pass-rate by kind; honest-empty [] until verification runs land.
     verification: z.array(verificationRollupSchema),
   }),
+  // Whole-machine hardware, > 1x core saturation windows, per-project / per-agent
+  // CPU attribution, and heavy child commands (ADR 009). MUST be declared here or
+  // z.object() strip mode silently drops it.
+  machine: machineReadingSnapshotSchema,
+  integrity: integrityReadingSnapshotSchema,
+  performance: performanceSnapshotSchema.optional().default(() => emptyPerformanceSnapshot()),
 }) as unknown as z.ZodType<OverviewSnapshot>;
 
 export type { OverviewSnapshot };
@@ -333,5 +347,8 @@ export function createEmptyOverview(rangeDays = 30): OverviewSnapshot {
       agentOutcomesUnusable: 0,
       verification: [],
     },
+    machine: emptyMachineReading(),
+    integrity: emptyIntegrityReading(),
+    performance: emptyPerformanceSnapshot(),
   };
 }

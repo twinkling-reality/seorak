@@ -1,7 +1,8 @@
+import { useMemo } from 'react';
 import { OVERVIEW_RANGE_DAYS } from '@seorak/types';
-import clsx from 'clsx';
-import styles from './RangePills.module.css';
-import glass from '../surface/glass.module.css';
+import SegmentedControl, {
+  type SegmentedControlSize,
+} from '../SegmentedControl/SegmentedControl.js';
 
 interface Props<T extends string | number> {
   value: T;
@@ -11,11 +12,12 @@ interface Props<T extends string | number> {
   suffix?: string;
   ariaLabel?: string;
   formatLabel?: (value: T) => string;
+  size?: SegmentedControlSize;
+  /** True while the newly chosen window is in flight; animates a calm inline sweep on the active pill. */
+  loading?: boolean;
+  className?: string;
 }
 
-/** Callers that pass no `options` get the worker's supported windows, so the
- *  default pill row can never advertise a range `/overview` would refuse.
- *  Replay passes its own list because it also offers a 1-day window. */
 const DEFAULT_OPTIONS = OVERVIEW_RANGE_DAYS;
 
 function pillLabel<T extends string | number>(
@@ -35,24 +37,28 @@ export default function RangePills<T extends string | number>({
   suffix = 'd',
   ariaLabel = 'Time range',
   formatLabel,
+  size = 'md',
+  loading = false,
+  className,
 }: Props<T>) {
+  const segmentedOptions = useMemo(
+    () =>
+      options.map((opt) => ({
+        value: opt,
+        label: pillLabel(opt, suffix, formatLabel),
+      })),
+    [options, suffix, formatLabel],
+  );
+
   return (
-    <div
-      className={clsx(styles.rangeSelector, glass.sheet, glass.rim)}
-      role="group"
-      aria-label={ariaLabel}
-    >
-      {options.map((opt) => (
-        <button
-          key={String(opt)}
-          type="button"
-          className={clsx(styles.rangeButton, value === opt && styles.rangeActive)}
-          onClick={() => onChange(opt)}
-          aria-pressed={value === opt}
-        >
-          {pillLabel(opt, suffix, formatLabel)}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      value={value}
+      onChange={onChange}
+      options={segmentedOptions}
+      ariaLabel={ariaLabel}
+      size={size}
+      loading={loading}
+      className={className}
+    />
   );
 }

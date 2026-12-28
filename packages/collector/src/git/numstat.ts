@@ -89,6 +89,28 @@ export function parseNumstatLine(
   return { added, deleted, path };
 }
 
+const QUOTED_CHARS: Readonly<Record<string, string>> = {
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+};
+
+/** A path as git prints it. It puts one that has a double quote, a backslash or a control
+ *  character in quotes, whatever `core.quotePath` says, and that is the name of no file. */
+export function unquotePath(raw: string): string {
+  const quoted = /^"([^]*)"$/.exec(raw);
+  if (quoted === null) return raw;
+  return quoted[1]!.replace(/\\(?:([0-7]{3})|([^]))/g, (_whole, octal?: string, char?: string) =>
+    octal === undefined
+      ? (QUOTED_CHARS[char!] ?? char!)
+      : String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
 /**
  * Resolve a `--numstat` path field to the path the lines LIVE AT after the commit.
  * With rename detection on (`-M`), git factors the common parts of a rename:
@@ -99,10 +121,16 @@ export function parseNumstatLine(
  *   "old.ts => new.ts"             -> "new.ts"         (no common parts)
  *   "src/plain.ts"                 -> "src/plain.ts"   (not a rename)
  *
+ * It leaves the common parts in when one of the two names has to be quoted (unquotePath).
+ *
  * We want the TARGET because blame reads the tip, where only the new path exists.
  * Exported for its unit test. LOCAL ONLY — never emitted.
  */
 export function resolveNumstatPath(raw: string): string {
+  // A name without quotes around it has no double quote in it.
+  if (raw.includes('"')) {
+    return unquotePath(/^(?:"(?:[^"\\]|\\.)*"|[^"]*) => ([^]*)$/.exec(raw)?.[1] ?? raw);
+  }
   const brace = /^(.*)\{(.*?) => (.*?)\}(.*)$/.exec(raw);
   if (brace) {
     // Collapse the "" case ("{foo/ => }bar") which would otherwise leave a double slash.
@@ -112,9 +140,27 @@ export function resolveNumstatPath(raw: string): string {
   return arrow.length === 2 ? arrow[1]! : raw;
 }
 
+/** A `--numstat` path field with its name as git stores it, for the counts. A rename stays as
+ *  git prints it, "old => new", unless a name in it is quoted: then it is the new name. */
+export function storedPath(raw: string): string {
+  return raw.includes('"') ? resolveNumstatPath(raw) : raw;
+}
+
 /** Marks a commit-header line in the walkers' `git log` output. It cannot be a leading
  *  SPACE, which is the obvious choice: `git()` trims the whole stdout, so the first
  *  commit's header would lose its marker and be misread as a numstat line — silently
  *  dropping the NEWEST commit from every walk. "@@@" survives the trim, and a numstat
  *  line can never begin with it (those begin with a digit or "-"). */
 export const SENTINEL = "@@@";
+
+/** The path a renamed file had before, out of the same field, or null when it was not renamed. */
+export function renamedFrom(raw: string): string | null {
+  if (raw.includes('"')) {
+    const old = /^("(?:[^"\\]|\\.)*"|[^"]*) => [^]*$/.exec(raw)?.[1];
+    return old === undefined ? null : unquotePath(old);
+  }
+  const brace = /^(.*)\{(.*?) => (.*?)\}(.*)$/.exec(raw);
+  if (brace) return `${brace[1]}${brace[2]}${brace[4]}`.replace(/\/{2,}/g, "/");
+  const arrow = raw.split(" => ");
+  return arrow.length === 2 ? arrow[0]! : null;
+}

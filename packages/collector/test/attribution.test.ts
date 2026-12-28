@@ -18,15 +18,24 @@
  *  (e) agent-level totals stay EXACT when two sessions of the SAME agent share a file.
  *  (f) rename paths resolve to the target (what blame reads at the tip).
  */
+import type { SessionEvent } from "@seorak/types";
 import { describe, expect, it } from "vitest";
 import {
   type AttributionWalk,
+  type LandedCommit,
   attributeCommits,
   groupBySession,
 } from "../src/attribution.ts";
+import { pruneLastCommitAt } from "../src/commit-watcher.ts";
 import { resolveNumstatPath } from "../src/git.ts";
 import type { ObservedCommit } from "../src/git.ts";
-import { type FileTouchLedger, agentsTouching, emptyLedger, pruneLedger } from "../src/ledger.ts";
+import {
+  type FileTouchLedger,
+  agentsTouching,
+  applyEventsToLedger,
+  emptyLedger,
+  pruneLedger,
+} from "../src/ledger.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -50,19 +59,50 @@ function commit(sha: string, at: number, files: [string, number][]): ObservedCom
   return { sha, at, files: files.map(([path, added]) => ({ path, added })) };
 }
 
-function walk(commits: ObservedCommit[], ledger: FileTouchLedger, floor = 0): AttributionWalk {
-  return attributeCommits(commits, {
-    ledger,
+function walk(
+  commits: ObservedCommit[],
+  ledger: FileTouchLedger,
+  floor = 0,
+  folders = {},
+): AttributionWalk {
+  const landed = commits.map((each) => ({
+    ...each,
+    folders: ["/repo"],
+    until: each.at,
     toplevel: "/repo",
-    windowFloorMs: floor,
-    fileIdOf,
-    lastCommitAt: {},
-  });
+    branch: "main",
+  }));
+  return attributeCommits(landed, { ledger, windowFloorMs: floor, fileIdOf, folders });
 }
 
 // ── (a) + (b) the buckets and the window ────────────────────────────────────
 
 describe("attributeCommits — the three buckets are exhaustive", () => {
+  it("moves the credit of a commit with very many files at once, as nothing else runs meanwhile", () => {
+    const paths = Array.from({ length: 5_000 }, (_, n) => `f${n}.ts`);
+    const amended: LandedCommit = {
+      ...commit("new", T0 + 2, paths.map((path) => [path, 1])),
+      folders: ["/repo"],
+      until: T0 + 2,
+      toplevel: "/repo",
+      branch: "main",
+      insteadOf: new Map(paths.map((path) => [path, [{ sha: "old", path }]])),
+    };
+    const old = { at: T0, files: Object.fromEntries(paths.map((path) => [path, "s1"])) };
+    const ledger = ledgerWith({ s1: "claude-code" }, {});
+    const began = performance.now();
+    const { credited } = attributeCommits([amended], {
+      ledger,
+      windowFloorMs: 0,
+      fileIdOf,
+      folders: {},
+      credited: { old },
+    });
+    expect(performance.now() - began).toBeLessThan(3_000);
+    expect(credited.old).toBeUndefined();
+    expect(credited.new!.files).toEqual(old.files);
+  });
+
   it("attributes a file to the sole agent that touched it before the commit", () => {
     const ledger = ledgerWith(
       { s1: "claude-code" },
@@ -134,6 +174,36 @@ describe("attributeCommits — the three buckets are exhaustive", () => {
     expect(w.coverage.unattributed).toBe(15);
   });
 
+  it("WINDOW: an edit is charged once when its commit is walked again, as after a rebase", () => {
+    const ledger = ledgerWith(
+      { s1: "claude-code" },
+      { "/repo/a.ts": [1, 3].map((hours) => ({ sessionId: "s1", at: T0 + hours * HOUR })) },
+    );
+    const commits = [
+      commit("c1", T0 + 2 * HOUR, [["a.ts", 40]]),
+      commit("c2", T0 + 4 * HOUR, [["a.ts", 15]]),
+    ];
+    const first = walk(commits, ledger);
+    expect(first.coverage.byAgent).toEqual({ "claude-code": 55 });
+
+    const byHand = commit("c3", T0 + 6 * HOUR, [["a.ts", 7]]);
+    const again = walk([...commits, byHand], ledger, 0, first.folders);
+    expect(again.coverage.byAgent).toEqual({});
+  });
+
+  it("WINDOW: an edit in the same second as its commit belongs to it, not to the NEXT one", () => {
+    const ledger = ledgerWith(
+      { s1: "claude-code" },
+      { "/repo/a.ts": [{ sessionId: "s1", at: T0 + HOUR + 999 }] },
+    );
+    // Git keeps no more of a commit's time than the second.
+    const w = walk(
+      [commit("c1", T0 + HOUR, [["a.ts", 40]]), commit("c2", T0 + 2 * HOUR, [["a.ts", 15]])],
+      ledger,
+    );
+    expect(w.commits.map((c) => c.files[0]!.verdict.kind)).toEqual(["attributed", "unattributed"]);
+  });
+
   it("a 0-added file (pure deletion / pure rename) carries no denominator and is skipped", () => {
     const ledger = ledgerWith(
       { s1: "claude-code" },
@@ -169,6 +239,29 @@ describe("attributeCommits — two agents on one file is CONTESTED, never guesse
     }
     // The whole point: a contested file is COUNTED, so the surface can say so, rather
     // than being resolved by a coin flip that would look exactly like a real result.
+  });
+
+  it("one session that edited the file in two folders of the repository keeps the credit", () => {
+    const ledger = ledgerWith(
+      { s1: "claude-code" },
+      {
+        "/repo/a.ts": [{ sessionId: "s1", at: T0 + HOUR }],
+        "/other/a.ts": [{ sessionId: "s1", at: T0 + 2 * HOUR }],
+      },
+    );
+    const landed = {
+      ...commit("c1", T0 + 3 * HOUR, [["a.ts", 12]]),
+      folders: ["/repo", "/other"],
+      until: T0 + 3 * HOUR,
+      toplevel: "/repo",
+      branch: "main",
+    };
+    const w = attributeCommits([landed], { ledger, windowFloorMs: 0, fileIdOf, folders: {} });
+    expect(w.commits[0]!.files[0]!.verdict).toEqual({
+      kind: "attributed",
+      agent: "claude-code",
+      sessionId: "s1",
+    });
   });
 
   it("two agents in the same COMMIT but on DIFFERENT files split cleanly", () => {
@@ -328,6 +421,15 @@ describe("resolveNumstatPath — a rename resolves to the TARGET (what blame rea
   });
 });
 
+// ── what is kept between two walks ──────────────────────────────────────────
+
+describe("pruneLastCommitAt", () => {
+  it("takes a commit from a clock that is ahead for one made now, so later edits still count", () => {
+    const times = { ahead: T0 + 900 * DAY, recent: T0 - DAY, old: T0 - 900 * DAY };
+    expect(pruneLastCommitAt(times, T0)).toEqual({ ahead: T0, recent: T0 - DAY });
+  });
+});
+
 // ── ledger retention ────────────────────────────────────────────────────────
 
 describe("pruneLedger — bounded by construction", () => {
@@ -344,5 +446,17 @@ describe("pruneLedger — bounded by construction", () => {
     expect(l.touches.live).toHaveLength(1);
     expect(l.agents.old).toBeUndefined(); // no touches left → the session goes too
     expect(l.agents.fresh).toBe("codex");
+  });
+
+  it("keeps the agent of a session without a touch as long as it would keep a touch", () => {
+    const start = (sessionId: string, daysAgo: number): SessionEvent => ({
+      kind: "session.start", eventId: `start-${sessionId}`, sessionId, agent: "codex",
+      at: new Date(T0 - daysAgo * DAY).toISOString(), agentVersion: "1",
+      repoId: "0".repeat(64), repoLabel: "r",
+    });
+    const l = applyEventsToLedger(emptyLedger(), [start("old", 91), start("fresh", 89)]);
+    pruneLedger(l, T0, 90);
+    expect(l.agents).toEqual({ fresh: "codex" });
+    expect(Object.keys(l.started)).toEqual(["fresh"]);
   });
 });

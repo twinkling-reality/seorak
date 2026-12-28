@@ -14,12 +14,45 @@
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 72% 58% at 100% 6%, rgba(168, 150, 212, 0.44), transparent 58%),
-    radial-gradient(ellipse 58% 52% at 0% 10%, rgba(212, 154, 174, 0.3), transparent 56%),
-    radial-gradient(ellipse 62% 48% at 100% 94%, rgba(142, 192, 164, 0.4), transparent 58%),
-    radial-gradient(ellipse 48% 42% at 2% 90%, rgba(168, 150, 212, 0.24), transparent 54%),
-    radial-gradient(ellipse 38% 75% at 100% 48%, rgba(168, 150, 212, 0.14), transparent 48%),
-    radial-gradient(ellipse 32% 65% at 0% 52%, rgba(142, 192, 164, 0.12), transparent 46%);
+    radial-gradient(
+      ellipse 72% 58% at 100% 6%,
+      color-mix(in srgb, var(--lum-sky) 34%, transparent),
+      transparent 58%
+    ),
+    radial-gradient(
+      ellipse 58% 52% at 0% 10%,
+      color-mix(in srgb, var(--lum-orchid) 24%, transparent),
+      transparent 56%
+    ),
+    radial-gradient(
+      ellipse 62% 48% at 100% 94%,
+      color-mix(in srgb, var(--lum-mint) 26%, transparent),
+      transparent 58%
+    ),
+    radial-gradient(
+      ellipse 48% 42% at 2% 90%,
+      color-mix(in srgb, var(--lum-sky) 18%, transparent),
+      transparent 54%
+    );
+}
+
+:global([data-theme='dark']) .edgeField {
+  background:
+    radial-gradient(
+      ellipse 72% 58% at 100% 6%,
+      color-mix(in srgb, var(--lum-sky) 14%, transparent),
+      transparent 58%
+    ),
+    radial-gradient(
+      ellipse 58% 52% at 0% 10%,
+      color-mix(in srgb, var(--lum-orchid) 12%, transparent),
+      transparent 56%
+    ),
+    radial-gradient(
+      ellipse 62% 48% at 100% 94%,
+      color-mix(in srgb, var(--lum-mint) 11%, transparent),
+      transparent 58%
+    );
 }
 
 .exitLink {
@@ -103,18 +136,21 @@
   max-width: 16ch;
   margin: 0;
   padding-bottom: 0.15em;
+  padding-inline-end: 0.18em;
   background: linear-gradient(
-    90deg,
-    var(--ink) 0%,
-    color-mix(in srgb, var(--accent) 40%, var(--ink)) 40%,
-    var(--ink) 60%,
+    105deg,
+    color-mix(in srgb, var(--ink) 44%, var(--page-bg)) 0%,
+    var(--ink) 44%,
+    color-mix(in srgb, var(--accent) 72%, var(--ink)) 52%,
+    var(--ink) 64%,
     var(--ink) 100%
   );
-  background-size: 300% 100%;
+  background-size: 240% 100%;
+  background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: shimmer 3s ease-in-out 0.6s 1 both;
+  animation: entryShimmer 2.4s ease-in-out 0.4s 1 both;
 }
 
 .authPane {
@@ -420,5 +456,25 @@
 
   .formTitle {
     font-size: 1.35rem;
+  }
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes entryShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0% 0;
   }
 }

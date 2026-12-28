@@ -1,5 +1,7 @@
 # Seorak design language
 
+> **Scope:** This document governs Seorak across **both Marketing and Product Dashboard** surfaces (`packages/web/src/marketing/`, `packages/web/src/public/`, and the dashboard under `packages/web/src/`). Root [`DESIGN.md`](../../DESIGN.md) summarizes dashboard token bindings, responsive layout rules, and data-viz contracts directly under this same visual system.
+
 ## Iridescent Instrumental Minimalism
 
 **Short name:** Ambient Instrument
@@ -10,7 +12,7 @@ The visual language combines editorial restraint, technical evidence, and a soft
 
 ## Design premise
 
-The product turns activity that is normally invisible into a small set of useful signals: state, cost, progress, outcome, and attention. The design should mirror that reduction.
+The product turns activity that is normally invisible into a small set of useful stats: state, cost, progress, outcome, and attention. The design should mirror that reduction.
 
 - The background is ambient. It creates mood, depth, and a sense of time passing.
 - The interface is instrumental. It names states clearly and gives the user a way to act.
@@ -29,32 +31,41 @@ The core contrast is **soft environment, hard evidence**.
 
 ## Color system
 
-### Ambient chroma drift
+### Noveuis Luminous Optical Spectrum
 
-The near-white field is the visual atmosphere. Lavender, mist-blue, and rose form a low-contrast mesh that moves slowly behind the content. This is called **ambient chroma drift**, not transient color. The color moves through space and time, but it does not carry product meaning.
+Seorak uses one unified brand color system across Marketing, Developer Docs, and the Product Dashboard. Instead of flat pure-white SaaS boilerplate, muddy dark corporate blues, or jarring two-tone clashes, Seorak pairs a **tactile cool mist-silver Light field (`#eceff4`)** and **tactical obsidian Dark field (`#0a0c10`)** with a **wide coded luminous optical glass spectrum**: single-hue backlit **Glacial Sky optical glass** across both halves of the primary CTA (airy `#a4e6ff` -> `#82d5ff` glass with `#091826` ink in Light; backlit translucent obsidian-sky glass with luminous rim and `#eef9ff` ink in Dark), and four coded backlit mode hues (**Glacial Sky**, **Electric Orchid**, **Botanical Mint**, **Solar Coral**) for Docs section pills and code tabs.
 
-Current base values:
+Light mode uses airy sunlit glass with deep midnight/hue-matched ink (`>= 10:1` WCAG AAA). Dark mode never slaps opaque pastel chalk onto `#0a0c10`; every colored CTA and active mode pill switches to **backlit translucent obsidian glass** with a crisp top/perimeter hue rim and high-contrast light ink (`>= 9.6:1` WCAG AAA).
 
-| Role | Current value | Use |
-|---|---:|---|
-| Field | `#fbfbfc` | Primary background |
-| Ink | `#121317` | Headlines, primary actions, technical marks |
-| Lavender | `#a896d4` | Live state, interaction warmth, focused objects |
-| Mist blue | `#96b6de` | Atmospheric mesh only |
-| Rose | `#e4c4d6` | Atmospheric mesh only |
-| Fog blue | `#c4d6ec` | Atmospheric mesh only |
+| Role | Token | Light Mode | Dark Mode | Use |
+|---|---|---|---|---|
+| Canvas ground | `--page-bg` | `#eceff4` | `#0a0c10` | Primary page field (cool mist silver / tactical obsidian) |
+| Elevated surface | `--surface-1` | `#f8fafc` | `#12161f` | Elevated porcelain cards, tables, code panels |
+| Floating island | `--surface-island` | `rgba(248, 250, 252, 0.78)` | `rgba(18, 22, 31, 0.84)` | Floating Noveuis translucent Docs sidebar rail and open setup frames |
+| Recessed surface | `--surface-2` | `#e3e8f0` | `#191f2b` | Code headers, table heads, inline code tokens |
+| Primary ink | `--ink` | `#12151c` | `#f1f4f8` | Headlines, body emphasis, primary prose |
+| Secondary ink | `--muted` | `#4b5362` | `#9ba5b5` | Body copy, descriptions, resting nav links |
+| Tertiary ink | `--soft` | `#5e6778` | `#838e9f` | Mono labels, sidebar group labels, footers, quiet metadata |
+| Primary CTA glass | `--mk-cta-*` | Single-hue Sky glass (`#a4e6ff` -> `#72cbff`, `#091826` ink) | Backlit obsidian-sky glass (`#eef9ff` ink, `#b8eeff` arrow) | Unified single-hue primary split CTA (`>= 10:1` AAA) |
+| Mode: Guides (Sky) | `--lum-sky` | Airy Sky pill (`#0b1826` ink) | Backlit dark Sky glass (`#eaf8ff` ink) | Active `Guides` pill, sidebar fading stroke, TOC wash, code tab pill |
+| Mode: MCP (Orchid) | `--lum-orchid` | Airy Orchid pill (`#1b102e` ink) | Backlit dark Orchid glass (`#f4edff` ink) | Active `MCP` pill, sidebar fading stroke, TOC wash, code tab pill |
+| Mode: API (Mint) | `--lum-mint` | Airy Mint pill (`#0a2113` ink) | Backlit dark Mint glass (`#e8fff0` ink) | Active `API` pill, sidebar fading stroke, TOC wash, code tab pill |
+| Mode: CLI (Coral) | `--lum-coral` | Airy Coral pill (`#261109` ink) | Backlit dark Coral glass (`#fff0e8` ink) | Active `CLI` pill, sidebar fading stroke, TOC wash, code tab pill |
+| Semantic clean | `--success` | `#0f7242` | `#7ef0a6` | Dot-free `clean` / `ready` / `proceed` badges, copy confirmation |
+| Semantic caution | `--warn` | `#945106` | `#ffd466` | Dot-free `stale_verification` / `caution` badges |
+| Semantic blocked | `--danger` | `#ba3226` | `#ff9c86` | Dot-free `hygiene_warning` / `blocked` / `hold` badges |
 
-The mesh may animate, but the semantic accent should remain stable. Lavender means the current, selected, or live object. Do not rotate a semantic state through the entire spectrum.
+### Color and surface discipline
 
-The existing full-spectrum 48-second hue rotation is technically cohesive, but it weakens semantic color. The preferred direction is a restrained 20 to 35 degree drift within the lavender, blue, and rose family. A full-spectrum cycle is appropriate only when the brand explicitly wants color to be non-semantic.
+- **Never ship flat white on white:** The `#eceff4` mist field lets `#f8fafc` reading cards and translucent floating islands lift naturally with zero heavy card borders or chunky drop shadows.
+- **Single-hue split control, coded section pills, calibrated Dark physics:** Both halves of `PrimarySplitAction` (`Get Started` + `->`) stay strictly in one unified Glacial Sky optical glass family (never two competing hues across the `2px` slit). In Dark mode, both `PrimarySplitAction` and all four Docs mode pills shift to backlit translucent dark glass with luminous specular rims so dark surfaces never suffer chalky opaque pastel stickers.
+- **Zero underlined UI chrome:** Never put bottom borders under active tabs (`Guides`, `CLAUDE.md`) or action links (`Read llms.txt`). Use compact backlit luminous pills for active tabs and soft pill washes for hover links.
+- **Zero eyebrows above headings, zero boxes inside boxes, zero status dots:** Let Figtree `300` H1s breathe without micro-kickers above them. Render `Set Up with Your Coding Agent` as ONE open translucent directional-stroke frame with bare hairline-separated monospace text inside. Render verification statuses as clean dot-free semantic monospace capsules (`clean`, `stale_verification`, `hygiene_warning`, `unverified`).
+- **Keep `#5782f0` (default royal blue), dark corporate steel-blue gradients, two-tone cotton-candy splits, opaque pastel stickers on dark surfaces, thick one-sided curved callout bars, and chunky drop shadows permanently banned.**
 
-### Color allocation
+### Release and OG brand banner ("Optical Prism Aperture")
 
-- Use ink for decisions, headings, and the single highest-priority action.
-- Use lavender for live state, selected state, and gentle interactive response.
-- Use blue and rose only in the background or a non-semantic iridescent edge.
-- Do not use color alone to communicate status, outcome, or risk.
-- Keep large content surfaces near-white so evidence remains legible.
+Social and release graphics (`packages/web/public/assets/og-image.svg` and `og-image.png`) combine deep tactical obsidian (`#05070c` -> `#111829`) and whisper-fine optical flutes with a luminous wide-spectrum containment aperture sweeping Glacial Sky (`#8ee2ff`), Periwinkle (`#b4c8ff`), Electric Orchid (`#d8bcff`), and Botanical Mint (`#8df5b0`) into an incandescent white rim, framing a calm dark optical eye around the pure `#ffffff` `SeorakMark` and `seorak` wordmark (`Figtree 500`, `>16:1` contrast, zero cards or drop shadows).
 
 ## Glass system
 
@@ -62,12 +73,12 @@ Glass is a material for small, floating controls. It should feel refractive and 
 
 | Property | Current direction |
 |---|---|
-| Form | Squircle, generally 13 to 14px radius |
-| Fill | White at roughly 46 to 72% opacity with a small lavender tint |
-| Backdrop | 26px blur, 135% saturation |
-| Edge | One-pixel iridescent masked rim |
-| Depth | Soft 14px by 34px shadow, plus restrained inset white highlights |
-| Active state | Warmer lavender fill, soft glow, one-pixel upward lift |
+| Form | Squircle, generally 12 to 16px outer radius with concentric inner controls |
+| Fill | Airy mist porcelain at 66 to 88% opacity on Light, backlit obsidian glass on Dark |
+| Backdrop | 26px blur, 140% saturation |
+| Edge | One-pixel specular optical rim (`glass.rim`) |
+| Depth | Soft layered elevation shadow, plus restrained inset top specular highlight |
+| Active state | Backlit Glacial Sky optical wash (`--lum-sky`), crisp contrast ink, restrained 1px lift |
 
 Use glass for navigation, command controls, tags, menus, segmented choices, and short contextual annotations. Avoid using it for article bodies, full-page containers, dense data tables, or every feature explanation. Once glass becomes the default content surface, the hierarchy collapses.
 
@@ -105,16 +116,30 @@ trailing clip room are tuned against the FACE, not chosen freely. What each is
 worth, how it was measured, and which of them re-derive if the face changes
 again: [`docs/reference/font-substitution-result.md`](../../docs/reference/font-substitution-result.md).
 
-### Voice
+### Voice and capitalization
 
-- Headlines are quiet, direct, and weighted toward 400 or 500. They should feel stated, not advertised.
+- Headlines are quiet, direct, and weighted toward 300, 400, or 500. They should feel stated, not advertised.
 - Body copy should be short, concrete, and able to stand next to a data mark.
 - Mono text should represent something specific: a command, timestamp, measurement, state, or boundary.
-- Use sentence case. Keep labels short.
+- Keep labels short. Never use em dashes or middots in prose (middots are reserved strictly for browser tab `documentTitle` / `META`).
+
+#### Capitalization rule (Title Case for UI and Docs Headings, Sentence Case for Prose)
+
+Use consistent **AP / Apple Title Case** across every UI control, button, navigation link, Docs sidebar item, Docs page H1, Docs section H2/H3, callout title, step title, card title, and pager (`Get Started`, `Copy as Markdown`, `CLI Reference`, `Command Overview`, `MCP Server`, `Agent Rules`, `Drop-in Agent Rules and Prompts`, `Verify Run Handoff`, `Swarms and Survival`). Capitalize principal words; keep short articles, conjunctions, and prepositions (`a`, `an`, `and`, `as`, `at`, `by`, `for`, `from`, `in`, `of`, `on`, `or`, `over`, `the`, `to`, `via`, `vs`, `with`) lowercase unless first or last.
+
+Use **Sentence case** strictly for full-sentence body copy, ledes, table descriptions, and the Home hero thesis sentence (`The performance layer for agentic development.`).
+
+Three explicit exceptions apply:
+
+1. **Proper nouns, brands, acronyms, and formal specs:** `Seorak`, `Claude Code`, `Codex`, `Cursor`, `Gemini CLI`, `Antigravity`, `OpenCode`, `MCP`, `HTTP`, `API`, `CLI`, `TLS`, `SQLite`, `OpenAPI`, `Markdown`, `LaunchAgents`, `macOS`, `TypeScript`, `Python`, `JSON`, `OAuth 2.1`, `PKCE`.
+2. **Tracked uppercase `IBM Plex Mono` micro-chrome (`0.63rem` to `0.68rem`, `+0.08em` to `+0.10em` tracking):** Sidebar group headings (`GET STARTED`, `CONCEPTS`), table column headers (`STATUS`, `HANDOFF VERDICT`), `ON THIS PAGE`, and Noveuis mono outline action buttons (`COPY SETUP PROMPT`, `ALL NOTES`, `PREV`, `NEXT`). Never place eyebrows above page H1s and never apply `text-transform: uppercase` to Figtree prose or headings.
+3. **Verbatim code identifiers and filenames:** `CLAUDE.md`, `AGENTS.md`, `llms.txt`, `seorak verify`, `handoff.verdict`, `testFilesDeleted`.
 
 Native iOS widgets / Live Activities stay on system text styles (Dynamic Type). Terminal uses the host face.
 
-Preferred vocabulary: **signal, trace, state, outcome, surface, derive, ship, survive, stall, notice, attention**.
+Preferred vocabulary: **stat, trace, state, outcome, surface, derive, ship, survive, stall, notice, attention**.
+
+Say **stat**, never "signal", in anything a visitor or user reads (`npm run copy:check` enforces it on product source).
 
 Avoid: **insight, analytics platform, optimize, supercharge, leverage, productivity management, copilot**.
 
@@ -132,25 +157,26 @@ Only one animated focal object should compete for attention in a viewport. Pause
 
 ### Hover and focus language
 
-Every interactive response lives in the Immediate tier and obeys one rule: lavender is what responds, motion stays eased and under 220ms, and nothing scales or bounces. The soft environment responds to the hard evidence; the evidence does not light itself.
+Every interactive response lives in the Immediate tier (`140ms - 220ms`, `cubic-bezier(0.23, 1, 0.32, 1)`) and obeys one rule: the luminous Glacial Sky optical surface responds while data evidence stays anchored in deep ink. Nothing bounces or scales wildly.
 
 | Role | Elements | Response |
 |---|---|---|
-| Glass control | nav marks, menu button, segmented pills | warmer lavender fill, iridescent rim, soft lavender glow, one-pixel lift |
-| Focus-one | the story pill (What / Why / How) | the hovered item holds; its siblings blur and fade |
-| Sliding indicator | menus and lists | a single lavender split-pill glides to the active row |
-| Primary ink action | the Get started controls | one-pixel lift, the arrow brightens, and the arrow marquee-swaps (the leading arrow exits the right edge while the next slides in from the left, clipped by the squircle). |
-| Editorial text | prose, blog, and inline links | a faint underline darkens to ink. No fill, no motion. |
+| Glass control | nav marks, menu button, segmented pills, range toggles | backlit Glacial Sky optical wash, specular rim, soft elevation, 1px lift (`0ms` snap on high-frequency toggles) |
+| Focus-one | charts, treemaps, story pills | hovered item sharpens; siblings dim quietly so evidence isolates |
+| Sliding indicator | menus and lists | a single translucent optical wash tracks the active row |
+| Primary ink action | primary split controls | one-pixel lift, arrow brightens, arrow marquee-swaps cleanly inside the clip |
+| Editorial text | prose, blog, and inline links | faint underline darkens to ink; interactive buttons use pill wash rather than underlines |
 
 The primary action stays clean and recognizable: the arrow advances forward through the button. It must not reach for cursor-following light, magnetic pull, or any effect that reads as a demo trick. Hold the lift and freeze the marquee under `prefers-reduced-motion`.
 
-### Button hierarchy
+### Button hierarchy (Noveuis-evolved luminous optical controls)
 
-The site has three control families. They should not be interchangeable.
+The site has four distinct control families tuned to compact Noveuis precision proportions against oversized `Figtree 300` display type:
 
-- **Primary split action:** the two ink squircles with a label block and arrow block. Use for the single forward commercial or activation action: Get started, install, subscribe, continue. It is the highest-priority command in a view.
-- **Outline action control:** the gradient-stroke text squircle. Use for secondary movement or recovery actions such as previous, next, retry, reload, or returning to an index. It is text-only by default; chevrons are opt-in and should be rare.
-- **Glass peer links:** small refractive pills. Use for sibling choices, filters, tags, surface peers, and low-pressure navigation inside a page.
+- **Primary split action (`PrimarySplitAction`):** Precision `34px` hero (`30px` scrolled sticky header, `8px` / `7px` radius, `2px` slit, zero outer shadow mud) built as ONE unified single-hue Noveuis backlit Glacial Sky optical glass lens: airy sky glass label (`#a4e6ff` -> `#82d5ff`, `#091826` ink) + one-step deeper sky glass arrow cap (`#92dfff` -> `#72cbff`, `#091826` marquee arrow) on Light; backlit translucent obsidian-sky glass (`#eef9ff` ink, `#b8eeff` marquee arrow, glowing sky rim) on Dark. Use strictly for the single forward activation action: `Get Started`.
+- **Outline fading-stroke control (`OutlineActionButton`, `COPY SETUP PROMPT`, `Copy as Markdown`, and Docs pagers):** Noveuis `1px` masked directional fading perimeter stroke (`--mk-stroke-left` / `--mk-stroke-right`), compact `34px` hero / `32px` callout / `28px` utility height over translucent glass wash. Leading edge illuminates in the active bright hue (`--docs-mode-stroke` / `--mk-stroke-hover-left`) on hover.
+- **Luminous coded mode and tab pills (Docs header + code panels):** Compact `28px` header pills and `26px` code panel tabs (`Guides` Sky, `MCP` Orchid, `API` Mint, `CLI` Coral) with sunlit top inner bloom and calibrated dark ink (`>10.5:1`), zero underlines.
+- **Floating Noveuis island and TOC states:** The Docs sidebar floats as a translucent `16px`-radius frosted glass island (`--surface-island`); active rows carry `--docs-mode-wash` with a Noveuis `1px` directional fading mode perimeter stroke (`--docs-mode-stroke`). Active right-rail TOC links lift into a borderless `--docs-mode-wash` pill (zero vertical grey line).
 
 Do not use the outline action control as the primary CTA. Do not put a top-left Home/back control in the marketing chrome. Use the centered nav, breadcrumbs, or in-content controls for orientation instead.
 
@@ -188,7 +214,7 @@ Choose the medium according to the claim being made.
 | Medium | Use it when | Do not use it when |
 |---|---|---|
 | WebGL or shader | The job is atmosphere, material, or an abstract identity gesture | The user needs to understand a product behavior, trust boundary, or number |
-| Real product visualization | The page makes a claim about a signal, session, or outcome | The product does not yet support the shown data or interaction |
+| Real product visualization | The page makes a claim about a stat, session, or outcome | The product does not yet support the shown data or interaction |
 | Diagram | The page explains a mechanism, path, or trust boundary | A screenshot or data trace would be more direct |
 | Product screenshot | The product is visually mature and the exact interface adds proof | It would force a dashboard screenshot into an editorial story |
 | Static illustrative system | The concept needs a durable, responsive fallback | A real product trace can prove the claim better |
@@ -201,34 +227,39 @@ What, Why, and How follow the Pricing page rhythm: centered title, short subtitl
 
 The visual is allowed only when it proves the sentence. No random chart, fake stat strip, decorative icon, glossy device, generic human-machine image, or abstract point-cloud object should carry these pages.
 
-The pages can name built signals: timing, token-derived cost, stalls, commit state, and on-branch line survival. They must also respect the boundary: code and prompts stay local. They should not imply code understanding, prompt analysis, developer scoring, or personalized effectiveness.
+The pages can name built stats: timing, token-derived cost, stalls, commit state, and on-branch line survival. They must also respect the boundary: code and prompts stay local. They should not imply code understanding, prompt analysis, developer scoring, or personalized effectiveness.
 
 Route visuals:
 
-- **What:** Claude Code signals feed the local collector, fan out into real stat categories, become a Seorak record, and return to the developer.
+- **What:** events from Claude Code and Codex feed the local collector, fan out into real stat categories, become a Seorak record, and return to the developer.
 - **Why:** a plain trend visual shows cost, stalls, and durable changes over time. It has no invented numeric values and no benchmark claim.
-- **How:** a local derivation boundary shows machine-local collection and derived signals reaching web, mobile, and terminal.
+- **How:** a local derivation boundary shows machine-local collection, with only derived stats ever crossing it.
 
 ## Route Architecture
 
-The public routes are single-viewport statements. Home is the identity surface.
-What, Why, and How each state one verified idea and then show one proof visual.
-Do not add scrolling merely to make a route feel more complete. Add another route
-only when there is another idea worth stating.
+What, Why, and How are single-viewport statements: each states one verified idea
+and then shows one proof visual. Do not add scrolling to them merely to make a
+route feel more complete. Add another route only when there is another idea
+worth stating.
+
+Home is the exception. It is one pinned scene that plays with the scroll, from
+the headline to the footer (`pages/home/mountain/mountainScene.ts`).
 
 ### Home: identity and invitation
 
 **Purpose:** Make Seorak memorable before explaining everything.
 
-**Primary visual:** The point-cloud figure is appropriate here. It is an emotional, identity-level object, not a literal product demonstration. The question rail gives it a product-adjacent heartbeat.
+**Primary visual:** Seoraksan, the mountain Seorak is named for, drawn as points from real elevation data. It is an emotional, identity-level object, not a literal product demonstration. Nothing is drawn on the mountain: no contours, texture, labels, or peak names.
 
-**Placement:** Large and centered in the middle field. Navigation stays top-center; name, thesis, and surfaces remain bottom-left.
+**Sequence:** The headline stands over the ridge. Three glass panels rise with Insight, Intervention, and Introspection already on them. The panels run together into one pane while the points leave the mountain as six ribbons, one for each agent: "Your agents move fast." The pane opens and draws the ribbons straight into tracks: "Seorak makes it readable." Some of the runs blow away and the rest turn sky blue: "And shows you what lasts." Then the points come down as the mountain in the footer, in front of the thin `seorak` wordmark.
 
-**Medium:** WebGL is allowed on this page because its job is mood and identity. It must have a static fallback, such as a still silhouette, trace contour, or softly layered SVG field. A blank center is not an acceptable fallback.
+**Rules:** Every position comes from scroll and time, so scrolling back plays the scene backwards. Glass always holds words or does something to the points behind it; an empty panel is not decoration. The tracks carry no numbers, labels, or outcomes, because an invented run would read as a real one. Do not add a second scene or a stack of headline-and-picture sections to this page.
 
-**Limit:** Do not add another large animated scene below the fold. The home page should remain one composition.
+**Medium:** Raw WebGL2 with no library, in a lazy chunk. The words are in the startup chunk and the page reads in full without the scene. Reduced motion, missing WebGL2, a software renderer, and a machine that cannot keep up all get the still page: a picture of the mountain, then the same words in order. Between those two, the scene lowers its own detail when frames run long.
 
-**Mobile treatment:** Use a split header with the Seorak mark at left and the menu at right. Hide the segmented navigation. The lockup remains above the figure, and the question reel becomes a horizontal, swipeable rail above the safe area. The mobile figure may use WebGL, but it should render as a single assembled frame rather than a continuous animation.
+**Credit:** The terrain is Copernicus data. Its source and liability notice in the footer is a licence condition and stays wherever the terrain does.
+
+**Mobile treatment:** The same scene with fewer points, stacked panels, and a pane as wide as the screen. The pane does not follow a finger.
 
 ### Surfaces: one object, three contexts
 
@@ -276,7 +307,7 @@ only when there is another idea worth stating.
 
 **Current composition:** Centered statement, then a local derivation boundary.
 
-**Copy:** Say how the record exists: a local collector watches tool-exposed signals, derives counts and state on the machine, and sends only those signals to Seorak.
+**Copy:** Say how the record exists: a local collector watches tool-exposed events, derives counts and state on the machine, and keeps the record there. On Free, nothing is sent to Seorak. When the developer connects a service for remote access, only derived stats travel to it, never code or prompts.
 
 **Medium:** HTML and CSS. No lock icon, no privacy theater, no simulated controls.
 

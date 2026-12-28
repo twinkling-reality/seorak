@@ -110,7 +110,7 @@ export const TWO_PROJECTS = [
     ],
   },
   {
-    project: 'chinmeister',
+    project: 'billing-api',
     repoId: 'r-2',
     byAgent: [
       agent('claude-code', { sessions: 1, toolCalls: 1, lines: { added: 5, removed: 0 } }),

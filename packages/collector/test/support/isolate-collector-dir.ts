@@ -6,16 +6,16 @@
  * install keeps its state. It is also, for a test process, a directory shared
  * with every other test file AND with the developer's own running collector.
  * Measured on 2026-08-05: five files reached it, and the suite wrote
- * `history.sqlite`, `repo-salt`, `repo-identity.json`, and `last-seen-version`
- * into the live `~/.seorak` of the machine running it.
+ * `history.sqlite`, `repo-salt`, and `repo-identity.json` into the live
+ * `~/.seorak` of the machine running it.
  *
- * That is not a slow test, it is an incorrect one. `repo-salt` and
- * `last-seen-version` are read-modify-write files whose CONTENT selects a
- * branch, so two files racing on one copy do not time out, they observe each
- * other and assert the wrong value, and they can equally well pass when they
- * should fail. `repo-identity.json` is worse than either: paths.ts documents it
- * as a ledger that is not a throwaway cache, and the suite was minting fixture
- * repos into the developer's real one.
+ * That is not a slow test, it is an incorrect one. The first to find no
+ * `repo-salt` creates it, and repo and file ids are derived from its CONTENT, so
+ * two files racing on one copy do not time out, they observe each other and
+ * assert the wrong value, and they can equally well pass when they should fail.
+ * `repo-identity.json` is worse: paths.ts documents it as a ledger that is not a
+ * throwaway cache, and the suite was minting fixture repos into the developer's
+ * real one.
  *
  * Registered as a vitest `setupFiles` entry, so it runs once per TEST FILE,
  * before that file is imported, in that file's own worker. Every file therefore

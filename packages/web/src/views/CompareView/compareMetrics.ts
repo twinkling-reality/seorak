@@ -121,12 +121,18 @@ const VERIFICATION_KIND_LABEL: Record<string, string> = {
   lint: 'Lint',
 };
 
+function cleanPathLabel(raw: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/^["']+|["']+$/g, '').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 function fileDisplay(f: { label: string | null; fileId: string }): string {
-  return f.label ?? `file ${f.fileId.slice(0, 6)}`;
+  return cleanPathLabel(f.label) ?? `file ${f.fileId.slice(0, 6)}`;
 }
 
 function dirDisplay(d: { label: string | null; dirId: string }): string {
-  return d.label ?? `dir ${d.dirId.slice(0, 6)}`;
+  return cleanPathLabel(d.label) ?? `dir ${d.dirId.slice(0, 6)}`;
 }
 
 function formatPeakHour(dow: number, hour: number): string {
@@ -180,7 +186,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'repo-size',
     section: 'context',
-    label: 'Repo size',
+    label: 'Repo Size',
     hint: 'Tracked-file count band from git (not the compare window).',
     read: (r) => {
       const shape = r.rollup.character?.repoShape;
@@ -191,7 +197,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'repo-age',
     section: 'context',
-    label: 'Repo age',
+    label: 'Repo Age',
     hint: 'How long the repo has existed, in coarse bands from git.',
     read: (r) => {
       const shape = r.rollup.character?.repoShape;
@@ -231,7 +237,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'file-category',
     section: 'context',
-    label: 'File category',
+    label: 'File Category',
     hint: 'What kind of files saw the most edits (source, test, config, etc.).',
     read: (r) => {
       const mix = r.rollup.workMix?.fileCategoryMix ?? [];
@@ -260,7 +266,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'package-manager',
     section: 'context',
-    label: 'Package manager',
+    label: 'Package Manager',
     hint: 'Latest detected package manager from lockfiles.',
     read: (r) => {
       const pm = r.rollup.character?.packageManager;
@@ -271,7 +277,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'git-context',
     section: 'context',
-    label: 'Git context',
+    label: 'Git Context',
     hint: "Git state at the repo's latest activity snapshot.",
     read: (r) => {
       const ctx = r.momentum?.gitContext;
@@ -308,7 +314,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'tool-calls',
     section: 'volume',
-    label: 'Tool calls',
+    label: 'Tool Calls',
     hint: 'Total tool calls in this repo over the window.',
     read: (r) => valueCell(fmtCount(r.rollup.toolCalls)),
   },
@@ -325,14 +331,14 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'cost-trend',
     section: 'volume',
-    label: 'Cost trend',
+    label: 'Cost Trend',
     hint: 'Period-over-period cost change vs the prior window.',
     read: (r) => costTrendCell(r.rollup),
   },
   {
     id: 'cost-per-edit',
     section: 'volume',
-    label: 'Cost per edit',
+    label: 'Cost per Edit',
     hint: 'Window cost divided by edit-family tool calls.',
     read: (r) => {
       const cpe = costPerEdit(r.rollup);
@@ -345,7 +351,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'cache-reuse',
     section: 'volume',
-    label: 'Cache reuse',
+    label: 'Cache Reuse',
     hint: 'Share of input tokens served from cache.',
     read: (r) =>
       rateCell(
@@ -356,7 +362,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'edit-volume',
     section: 'volume',
-    label: 'Edit volume',
+    label: 'Edit Volume',
     hint: 'Lines added and removed by edit tools in this window.',
     read: (r) => {
       const lines = r.rollup.lines;
@@ -370,7 +376,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'ship-rate',
     section: 'outcomes',
-    label: 'Ship rate',
+    label: 'Ship Rate',
     hint: 'Share of finished sessions that landed a commit.',
     read: (r) =>
       rateCell(r.rollup.shipRate, 'No finished session could be checked for a landed commit yet.'),
@@ -378,7 +384,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'line-survival',
     section: 'outcomes',
-    label: 'Line survival',
+    label: 'Line Survival',
     hint: 'Share of authored lines still on-branch after they matured.',
     read: (r) => {
       const ls = r.rollup.lineSurvival;
@@ -391,9 +397,26 @@ export const COMPARE_METRICS: CompareMetric[] = [
     },
   },
   {
+    id: 'clean-runs',
+    section: 'outcomes',
+    label: 'Clean Runs',
+    hint: 'Share of evaluated sessions that passed verification with zero unverified edits or diff-hygiene warnings.',
+    read: (r) => {
+      const integ = r.rollup.integrity;
+      if (!integ || integ.sessionsEvaluated <= 0) {
+        return emptyCell('No run verification receipts recorded for this repo yet.');
+      }
+      const rate = integ.cleanCount / integ.sessionsEvaluated;
+      return valueCell(fmtPct(rate), {
+        sub: `${fmtCount(integ.cleanCount)} of ${fmtCount(integ.sessionsEvaluated)}`,
+        hint: `${fmtCount(integ.cleanCount)} clean, ${fmtCount(integ.staleVerificationCount)} stale, ${fmtCount(integ.hygieneWarningCount)} hygiene warning, ${fmtCount(integ.unverifiedCount)} unverified.`,
+      });
+    },
+  },
+  {
     id: 'stuck-rate',
     section: 'outcomes',
-    label: 'Stuck rate',
+    label: 'Stuck Rate',
     hint: 'Share of in-flight sessions the watch flagged as looping.',
     read: (r) =>
       rateCell(
@@ -404,7 +427,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'one-shot-rate',
     section: 'outcomes',
-    label: 'One-shot rate',
+    label: 'One-Shot Rate',
     hint: 'Share of sessions that finished without a retry loop.',
     read: (r) =>
       rateCell(r.rollup.oneShotRate, 'No finished session in this repo to read retry cadence yet.'),
@@ -412,7 +435,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'tool-error-rate',
     section: 'outcomes',
-    label: 'Tool error rate',
+    label: 'Tool Error Rate',
     hint: 'Share of tool calls that came back with an error.',
     read: (r) =>
       rateCell(r.rollup.errorRate, 'No tool-call error rate is available for this repo yet.'),
@@ -420,7 +443,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'commits-from-sessions',
     section: 'outcomes',
-    label: 'Commits from sessions',
+    label: 'Commits from Sessions',
     hint: 'Commits landed during tracked sessions (not git ground-truth).',
     read: (r) => {
       const n = r.rollup.commitsFromSessions;
@@ -432,7 +455,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'branch-mix',
     section: 'work-shape',
-    label: 'Branch work',
+    label: 'Branch Work',
     hint: 'Most common branch work type at session start.',
     read: (r) => {
       const mix = r.rollup.workMix?.branchWorkTypeMix ?? [];
@@ -447,7 +470,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-end-reason',
     section: 'work-shape',
-    label: 'How sessions ended',
+    label: 'How Sessions Ended',
     hint: 'The most common way sessions wrapped up (not a completion grade).',
     read: (r) => {
       const reasons = r.rollup.endReasons ?? [];
@@ -466,7 +489,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-verification',
     section: 'work-shape',
-    label: 'Top failing check',
+    label: 'Top Failing Check',
     hint: 'The verification kind that failed most in this repo.',
     read: (r) => {
       const withFailures = (r.rollup.verification ?? [])
@@ -484,7 +507,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-tool',
     section: 'work-shape',
-    label: 'Top tool',
+    label: 'Top Tool',
     hint: 'Most-used tool in this repo over the window.',
     read: (r) => {
       const tools = r.rollup.byTool ?? [];
@@ -497,7 +520,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-model',
     section: 'work-shape',
-    label: 'Top model',
+    label: 'Top Model',
     hint: 'Highest-spend model in this repo when priced.',
     read: (r) => {
       const models = r.rollup.byModel ?? [];
@@ -511,7 +534,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-file',
     section: 'work-shape',
-    label: 'Busiest file',
+    label: 'Busiest File',
     hint: 'The file with the most edits in this repo.',
     read: (r) => {
       const files = r.rollup.codebaseFiles ?? [];
@@ -523,7 +546,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'top-directory',
     section: 'work-shape',
-    label: 'Busiest directory',
+    label: 'Busiest Directory',
     hint: 'Directory with the most attributed edits.',
     read: (r) => {
       const dirs = r.rollup.codebaseDirectories ?? [];
@@ -537,7 +560,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'rework-file',
     section: 'work-shape',
-    label: 'Most reworked file',
+    label: 'Most Reworked File',
     hint: 'File touched across the most sessions.',
     read: (r) => {
       const rework = r.rollup.codebaseRework ?? [];
@@ -552,7 +575,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'peak-time',
     section: 'cadence',
-    label: 'Peak time',
+    label: 'Peak Time',
     hint: 'Hour bucket with the most session starts in this window.',
     read: (r) => {
       const peak = r.rollup.workMix?.peakHour;
@@ -565,7 +588,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'typical-session',
     section: 'cadence',
-    label: 'Typical session',
+    label: 'Typical Session',
     hint: 'Median ended-session duration in this window.',
     read: (r) => {
       const secs = r.rollup.workMix?.sessionDurationMedianSeconds;
@@ -576,7 +599,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'git-commits',
     section: 'cadence',
-    label: 'Git commits',
+    label: 'Git Commits',
     hint: "Commits landed in git's own trailing window (independent of the range above).",
     read: (r) => {
       const m = r.momentum;
@@ -590,7 +613,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
   {
     id: 'last-active',
     section: 'cadence',
-    label: 'Last active',
+    label: 'Last Active',
     hint: 'When Seorak last saw activity in this repo.',
     read: (r) => {
       const rel = formatRelativeTime(r.rollup.lastEventAt);
@@ -605,7 +628,7 @@ export const COMPARE_METRICS: CompareMetric[] = [
     hint: 'Watch-limit trips for this repo in the window (count only).',
     read: (r) => {
       const n = r.rollup.interventionFires;
-      if (n === undefined) return valueCell('0');
+      if (n === undefined) return emptyCell();
       return valueCell(fmtCount(n));
     },
   },
@@ -640,6 +663,7 @@ export function resolveRepo(overview: OverviewSnapshot, requested: string): Reso
 
 export function compareRepoOptions(overview: OverviewSnapshot): CompareRepoOption[] {
   return [...overview.usage.projects]
+    .filter((p) => !p.archived)
     .sort((a, b) => b.sessions - a.sessions)
     .map((p) => ({
       value: p.repoId,

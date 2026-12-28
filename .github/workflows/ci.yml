@@ -25,11 +25,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Measured about 3 minutes (2026-09-27). 20 keeps the deadline bounded with
-  # wide room.
+  # Measured on 2026-12-28 (run 52310814629): all 19 build and gate steps finished
+  # in 2m43s, and 155 of 349 collector test files passed before the old 20 min
+  # deadline cancelled the job. 60 keeps the deadline bounded with room for the
+  # full 349-file collector and 151-file web suites on a hosted Ubuntu runner.
   core:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
+    env:
+      VITEST_MAX_WORKERS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

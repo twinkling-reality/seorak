@@ -17,9 +17,11 @@ The dashboard reads the plane that served it. `seorak init` remains a supported
 compatibility alias for existing global installs and scripts.
 
 The CLI package was renamed from `@seorak/collector` to the unscoped `seorak`,
-so the commands above resolve on that name. `seorak@0.2.0` published to npm on
-2026-08-16 with provenance attesting to `twinkling-reality/seorak`.
-`@seorak/collector@0.1.1` remains the last registry release under the old name.
+so the commands above resolve on that name. `@seorak/dashboard@0.2.0` and
+`seorak@0.4.0` published to npm on 2026-12-28 with provenance attesting to
+`twinkling-reality/seorak`. Earlier releases: `seorak@0.3.0` (2026-09-27),
+`seorak@0.2.0` (2026-08-16), and `@seorak/collector@0.1.1` (last release under
+the old name).
 
 ## What is in it
 

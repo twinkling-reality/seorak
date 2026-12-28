@@ -29,9 +29,9 @@ The CLI's npm package is the unscoped `seorak`, renamed from
 `@seorak/collector` so the command you type names the product rather than one of
 its internal parts. The directory in this tree stays `packages/collector`.
 
-`@seorak/types@0.2.0` and `seorak@0.3.0` published to npm on 2026-09-27 with provenance attesting to this
-repository, so the command above resolves. `seorak@0.2.0` published on 2026-08-16. `@seorak/collector@0.1.1` is the last
-release under the old name.
+`@seorak/types@0.3.0`, `@seorak/dashboard@0.2.0`, and `seorak@0.4.0` published to npm on 2026-12-28 with provenance attesting to this
+repository, so the command above resolves. Earlier releases: `@seorak/types@0.2.0` and `seorak@0.3.0` (2026-09-27), `seorak@0.2.0` (2026-08-16), and `@seorak/collector@0.1.1` (last
+release under the old name).
 Setup keeps the background runtime under Seorak's own state so hooks and capture
 do not depend on npm's temporary execution cache.
 
